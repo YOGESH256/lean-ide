@@ -1,0 +1,329 @@
+{
+  "lessons": [
+    {
+      "id": "01-print",
+      "title": "1. Say hello",
+      "unlocks": [],
+      "steps": [
+        {
+          "title": "Run your first program",
+          "text": "The code in the editor prints a line of text. Press `\u2318\u21a9` (or the Run button) to run it. Every step checks itself when you run.",
+          "starterCode": "print(\"Hello, world!\")\n",
+          "hint": "Run the program first. Output appears in the panel below the editor.",
+          "check": {
+            "stdoutMatches": "Hello, world!"
+          }
+        },
+        {
+          "title": "Change the message",
+          "text": "Change the text inside the quotes to your own message, then run it again. Text in quotes is called a *string*.",
+          "hint": "Edit the words between the quotes, keep the quotes, and run again.",
+          "check": {
+            "stdoutMatches": "\\S",
+            "codeMatches": "print\\((?!\"Hello, world!\")"
+          }
+        },
+        {
+          "title": "Print two lines",
+          "text": "Add a second `print(...)` on a new line. Each print shows one line.",
+          "hint": "Two separate print() calls, each on its own line.",
+          "check": {
+            "stdoutMatches": "\\S+\\n\\S+"
+          }
+        }
+      ]
+    },
+    {
+      "id": "02-variables",
+      "title": "2. Variables",
+      "unlocks": [],
+      "steps": [
+        {
+          "title": "Store a value",
+          "text": "A variable is a name for a value. `name = \"Ada\"` stores the text, and `print(name)` shows it. Run it.",
+          "starterCode": "name = \"Ada\"\nprint(name)\n",
+          "hint": "Run it as-is first.",
+          "check": {
+            "stdoutMatches": "Ada"
+          }
+        },
+        {
+          "title": "Numbers too",
+          "text": "Variables can hold numbers. Make `age = 12` and print `age + 1`. Numbers have no quotes.",
+          "starterCode": "name = \"Ada\"\nage = 12\nprint(name)\n",
+          "hint": "Add print(age + 1) at the bottom.",
+          "check": {
+            "stdoutMatches": "13",
+            "codeMatches": "age\\s*\\+\\s*1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "03-input",
+      "title": "3. Maths and strings",
+      "unlocks": [],
+      "steps": [
+        {
+          "title": "Join text",
+          "text": "Text joins with `+`. `\"Hi \" + name` makes one string. Run it.",
+          "starterCode": "name = \"Ada\"\nprint(\"Hi \" + name)\n",
+          "hint": "Run the starter code.",
+          "check": {
+            "stdoutMatches": "Hi Ada"
+          }
+        },
+        {
+          "title": "Text and numbers do not mix",
+          "text": "Try `print(\"Age: \" + 12)`. It fails with a TypeError. Read the explanation beside the output, then open *Why this happens*.\n\nFix it with `str(12)` so both sides are text.",
+          "starterCode": "print(\"Age: \" + 12)\n",
+          "hint": "Wrap the number: str(12).",
+          "check": {
+            "stdoutMatches": "Age: 12",
+            "noError": true
+          }
+        },
+        {
+          "title": "f-strings",
+          "text": "An f-string puts values inside text: `f\"Age: {age}\"`. Use one to print `Ada is 12`.",
+          "starterCode": "name = \"Ada\"\nage = 12\nprint(f\"...\")\n",
+          "hint": "print(f\"{name} is {age}\")",
+          "check": {
+            "stdoutMatches": "Ada is 12",
+            "codeMatches": "f\""
+          }
+        }
+      ]
+    },
+    {
+      "id": "04-if",
+      "title": "4. Making decisions",
+      "unlocks": [],
+      "steps": [
+        {
+          "title": "if",
+          "text": "`if` runs the indented lines only when the condition is true. Note the colon and the 4 spaces.",
+          "starterCode": "temperature = 30\nif temperature > 25:\n    print(\"Hot\")\n",
+          "hint": "Run it.",
+          "check": {
+            "stdoutMatches": "Hot"
+          }
+        },
+        {
+          "title": "else",
+          "text": "Add an `else:` branch that prints `Cool`, then set temperature to 10 and run.",
+          "hint": "else: on its own line, aligned with if, then an indented print.",
+          "check": {
+            "stdoutMatches": "Cool",
+            "codeMatches": "else\\s*:"
+          }
+        },
+        {
+          "title": "Indentation matters",
+          "text": "Remove the spaces before one `print` and run. You get an IndentationError. Read the explanation, then put the spaces back.",
+          "hint": "Every line inside an if/else needs exactly 4 spaces.",
+          "check": {
+            "codeMatches": "if .*:\\n {4}print",
+            "noError": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "05-lists",
+      "title": "5. Lists",
+      "unlocks": [],
+      "steps": [
+        {
+          "title": "Make a list",
+          "text": "A list holds many values in order: `fruits = [\"apple\", \"pear\"]`. `fruits[0]` is the first item. Positions start at 0.",
+          "starterCode": "fruits = [\"apple\", \"pear\", \"plum\"]\nprint(fruits[0])\n",
+          "hint": "Run it.",
+          "check": {
+            "stdoutMatches": "apple"
+          }
+        },
+        {
+          "title": "Off the end",
+          "text": "Change it to `fruits[3]` and run. There is no position 3, so you get an IndexError. Then fix it to print the last item, `plum`.",
+          "hint": "The last item is at position 2, or use fruits[-1].",
+          "check": {
+            "stdoutMatches": "plum",
+            "noError": true
+          }
+        },
+        {
+          "title": "Add to a list",
+          "text": "`fruits.append(\"kiwi\")` adds an item. Append one, then `print(len(fruits))` to show how many there are.",
+          "hint": "Append, then print(len(fruits)).",
+          "check": {
+            "stdoutMatches": "\\b4\\b",
+            "codeMatches": "\\.append\\("
+          }
+        }
+      ]
+    },
+    {
+      "id": "06-loops",
+      "title": "6. Loops",
+      "unlocks": [],
+      "steps": [
+        {
+          "title": "for",
+          "text": "`for fruit in fruits:` runs the indented block once per item.",
+          "starterCode": "fruits = [\"apple\", \"pear\", \"plum\"]\nfor fruit in fruits:\n    print(fruit)\n",
+          "hint": "Run it.",
+          "check": {
+            "stdoutMatches": "apple\\npear\\nplum"
+          }
+        },
+        {
+          "title": "range",
+          "text": "`range(5)` gives 0,1,2,3,4. Print the numbers 1 to 5 using `range` (hint: `range(1, 6)`).",
+          "starterCode": "for n in range(5):\n    print(n)\n",
+          "hint": "range(1, 6) starts at 1 and stops before 6.",
+          "check": {
+            "stdoutMatches": "1\\n2\\n3\\n4\\n5"
+          }
+        },
+        {
+          "title": "while",
+          "text": "`while` repeats as long as its condition is true. Count down from 3 to 1 with a while loop.",
+          "starterCode": "n = 3\nwhile n > 0:\n    print(n)\n    # make n smaller here\n",
+          "hint": "Add n = n - 1 inside the loop, or the loop never ends. Press Stop if it runs forever.",
+          "check": {
+            "stdoutMatches": "3\\n2\\n1",
+            "codeMatches": "while"
+          }
+        }
+      ]
+    },
+    {
+      "id": "07-functions",
+      "title": "7. Functions",
+      "unlocks": [
+        "format"
+      ],
+      "steps": [
+        {
+          "title": "def",
+          "text": "A function is a named block you can run many times. `def greet():` defines it, `greet()` calls it.",
+          "starterCode": "def greet():\n    print(\"Hello!\")\n\ngreet()\ngreet()\n",
+          "hint": "Run it.",
+          "check": {
+            "stdoutMatches": "Hello!\\nHello!"
+          }
+        },
+        {
+          "title": "Parameters",
+          "text": "Give the function a parameter: `def greet(name):` and print `f\"Hello, {name}!\"`. Call it with two different names.",
+          "hint": "def greet(name): \u2026 then greet(\"Ada\") and greet(\"Bob\").",
+          "check": {
+            "stdoutMatches": "Hello, \\w+!\\nHello, \\w+!",
+            "codeMatches": "def greet\\(\\w+\\)"
+          }
+        },
+        {
+          "title": "return",
+          "text": "`return` sends a value back. Write `def double(n): return n * 2` and print `double(21)`.",
+          "starterCode": "def double(n):\n    return n * 2\n\nprint(double(21))\n",
+          "hint": "Run it, then try other numbers.",
+          "check": {
+            "stdoutMatches": "42",
+            "codeMatches": "return"
+          }
+        }
+      ]
+    },
+    {
+      "id": "08-dicts",
+      "title": "8. Dictionaries",
+      "unlocks": [],
+      "steps": [
+        {
+          "title": "Key and value",
+          "text": "A dictionary maps keys to values: `ages = {\"Ada\": 36}`. Look up with `ages[\"Ada\"]`.",
+          "starterCode": "ages = {\"Ada\": 36, \"Alan\": 41}\nprint(ages[\"Ada\"])\n",
+          "hint": "Run it.",
+          "check": {
+            "stdoutMatches": "36"
+          }
+        },
+        {
+          "title": "Missing key",
+          "text": "Look up `ages[\"Grace\"]`. That key is missing, so you get a KeyError. Then add Grace with `ages[\"Grace\"] = 85` above the lookup.",
+          "hint": "Assign the key before reading it.",
+          "check": {
+            "stdoutMatches": "85",
+            "codeMatches": "ages\\[\"Grace\"\\]\\s*=",
+            "noError": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "09-errors",
+      "title": "9. Handling errors",
+      "unlocks": [],
+      "steps": [
+        {
+          "title": "try / except",
+          "text": "Some errors are expected. `int(\"abc\")` raises a ValueError. Wrap it in `try:` \u2026 `except ValueError:` and print `Not a number` instead of crashing.",
+          "starterCode": "text = \"abc\"\nnumber = int(text)\nprint(number)\n",
+          "hint": "try:\n    number = int(text)\nexcept ValueError:\n    print(\"Not a number\")",
+          "check": {
+            "stdoutMatches": "Not a number",
+            "codeMatches": "except ValueError",
+            "noError": true
+          }
+        },
+        {
+          "title": "Division by zero",
+          "text": "Write a function `safe_divide(a, b)` that returns `a / b`, or `None` when `b` is 0. Print `safe_divide(1, 0)`.",
+          "starterCode": "def safe_divide(a, b):\n    return a / b\n\nprint(safe_divide(1, 0))\n",
+          "hint": "if b == 0: return None, before the division.",
+          "check": {
+            "stdoutMatches": "None",
+            "noError": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "10-project",
+      "title": "10. A small project",
+      "unlocks": [
+        "packages"
+      ],
+      "steps": [
+        {
+          "title": "Shopping total",
+          "text": "Put it together. Given `prices`, loop over the values and print the total, `Total: 9.5`.",
+          "starterCode": "prices = {\"apple\": 1.5, \"bread\": 3.0, \"milk\": 5.0}\ntotal = 0\n# add each price to total\nprint(f\"Total: {total}\")\n",
+          "hint": "for price in prices.values(): total = total + price",
+          "check": {
+            "stdoutMatches": "Total: 9\\.5",
+            "codeMatches": "for"
+          }
+        },
+        {
+          "title": "As a function",
+          "text": "Move the loop into `def total_of(prices):` that returns the total, then print `total_of(prices)`.",
+          "hint": "Define the function above, return total at the end, print the call.",
+          "check": {
+            "stdoutMatches": "9\\.5",
+            "codeMatches": "def total_of\\("
+          }
+        },
+        {
+          "title": "Done",
+          "text": "You have written variables, strings, conditions, lists, loops, functions, dictionaries and error handling. Run once more to finish and unlock package installs.",
+          "hint": "Run once more without errors.",
+          "check": {
+            "noError": true
+          }
+        }
+      ]
+    }
+  ]
+}

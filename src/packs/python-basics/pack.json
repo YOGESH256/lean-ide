@@ -1,0 +1,203 @@
+{
+  "id": "python-basics",
+  "name": "Python basics",
+  "version": "0.2.0",
+  "description": "Python 3 with a runner, plain-language errors, and 10 lessons from print to functions.",
+  "sizeBytes": 28000000,
+  "language": {
+    "grammar": "python",
+    "extensions": [
+      ".py"
+    ],
+    "lineComment": "#",
+    "keywords": [
+      "False",
+      "None",
+      "True",
+      "and",
+      "as",
+      "assert",
+      "async",
+      "await",
+      "break",
+      "class",
+      "continue",
+      "def",
+      "del",
+      "elif",
+      "else",
+      "except",
+      "finally",
+      "for",
+      "from",
+      "global",
+      "if",
+      "import",
+      "in",
+      "is",
+      "lambda",
+      "nonlocal",
+      "not",
+      "or",
+      "pass",
+      "raise",
+      "return",
+      "try",
+      "while",
+      "with",
+      "yield"
+    ],
+    "builtins": [
+      "abs",
+      "all",
+      "any",
+      "bool",
+      "chr",
+      "dict",
+      "dir",
+      "divmod",
+      "enumerate",
+      "filter",
+      "float",
+      "format",
+      "frozenset",
+      "getattr",
+      "hasattr",
+      "hash",
+      "help",
+      "hex",
+      "id",
+      "input",
+      "int",
+      "isinstance",
+      "len",
+      "list",
+      "map",
+      "max",
+      "min",
+      "next",
+      "object",
+      "open",
+      "ord",
+      "pow",
+      "print",
+      "range",
+      "repr",
+      "reversed",
+      "round",
+      "set",
+      "slice",
+      "sorted",
+      "str",
+      "sum",
+      "tuple",
+      "type",
+      "zip"
+    ],
+    "snippets": [
+      {
+        "label": "for",
+        "apply": "for item in items:\n    ",
+        "detail": "loop"
+      },
+      {
+        "label": "while",
+        "apply": "while condition:\n    ",
+        "detail": "loop"
+      },
+      {
+        "label": "if",
+        "apply": "if condition:\n    ",
+        "detail": "branch"
+      },
+      {
+        "label": "def",
+        "apply": "def name():\n    ",
+        "detail": "function"
+      },
+      {
+        "label": "print",
+        "apply": "print()",
+        "detail": "show a value"
+      },
+      {
+        "label": "input",
+        "apply": "input()",
+        "detail": "ask the user"
+      }
+    ]
+  },
+  "runtime": {
+    "label": "Python 3",
+    "command": [
+      "python3",
+      "-u",
+      "{file}"
+    ],
+    "syntaxCheck": [
+      "python3",
+      "-c",
+      "import ast,sys,json\nsrc=sys.stdin.read()\ntry:\n ast.parse(src)\n print('[]')\nexcept SyntaxError as e:\n print(json.dumps([{'line':e.lineno or 1,'col':e.offset or 1,'message':e.msg,'kind':type(e).__name__}]))"
+    ]
+  },
+  "commands": [
+    {
+      "id": "format",
+      "title": "Format file",
+      "feature": "format",
+      "shortcut": "Mod-Shift-f",
+      "needsFile": true,
+      "argv": [
+        "python3",
+        "-m",
+        "black",
+        "-q",
+        "{file}"
+      ],
+      "ifMissing": {
+        "message": "The formatter (black) is not installed yet.",
+        "installArgv": [
+          "python3",
+          "-m",
+          "pip",
+          "install",
+          "--quiet",
+          "black"
+        ]
+      },
+      "reloadsFile": true
+    },
+    {
+      "id": "install",
+      "title": "Install package\u2026",
+      "feature": "packages",
+      "prompt": "Package name to install (for example: requests)",
+      "argv": [
+        "python3",
+        "-m",
+        "pip",
+        "install",
+        "--quiet",
+        "{input}"
+      ]
+    },
+    {
+      "id": "version",
+      "title": "Show Python version",
+      "argv": [
+        "python3",
+        "--version"
+      ]
+    }
+  ],
+  "features": [
+    {
+      "id": "format",
+      "title": "Format file"
+    },
+    {
+      "id": "packages",
+      "title": "Install package"
+    }
+  ]
+}

@@ -1,0 +1,129 @@
+/* CodeMirror, dressed to match. Gutters are quiet, the caret carries the accent, popovers share
+   the menu surface, and find/replace floats as a compact widget. */
+
+#app .editor-host { position: relative; min-height: 0; overflow: hidden; background: var(--sheet); }
+#app .editor-host .cm-editor { height: 100%; background: transparent; color: var(--syn-variable); }
+#app .editor-host .cm-editor.cm-focused { outline: none; }
+#app .editor-host .cm-scroller {
+  font-family: var(--mono); font-size: 13px; line-height: 1.7;
+  font-feature-settings: "calt" 0, "liga" 0; font-variant-ligatures: none;
+  overflow: auto;
+}
+#app .editor-host .cm-content { padding: 10px 0 40vh; caret-color: var(--caret); }
+#app .editor-host .cm-line { padding: 0 24px 0 6px; }
+
+/* gutters */
+#app .editor-host .cm-gutters { background: transparent; border: 0; color: var(--ink-4); padding-left: 10px; }
+#app .editor-host .cm-lineNumbers .cm-gutterElement { min-width: 32px; padding: 0 10px 0 4px; font-size: 12px; font-feature-settings: "tnum"; }
+#app .editor-host .cm-activeLineGutter { background: transparent; color: var(--ink-2); }
+#app .editor-host .cm-activeLine { background: var(--line-hl); }
+#app .editor-host .cm-foldGutter .cm-gutterElement { width: 14px; display: grid; place-items: center; color: var(--ink-4); opacity: 0; transition: opacity var(--t) var(--ease); cursor: default; }
+#app .editor-host .cm-gutters:hover .cm-foldGutter .cm-gutterElement { opacity: 1; }
+#app .editor-host .cm-foldGutter .cm-gutterElement:hover { color: var(--ink); }
+#app .editor-host .cm-foldPlaceholder {
+  margin: 0 3px; padding: 0 6px; border: 0; border-radius: 4px;
+  color: var(--ink-3); background: var(--active); font-family: var(--font); font-size: 11px;
+}
+#app .editor-host .cm-gutter-lint { width: 14px; }
+#app .editor-host .cm-gutter-lint .cm-gutterElement { padding: 0; display: grid; place-items: center; }
+#app .editor-host .cm-lint-marker { width: 7px; height: 7px; border-radius: 50%; content: none; }
+#app .editor-host .cm-lint-marker > svg, #app .editor-host .cm-lint-marker::before { display: none; }
+#app .editor-host .cm-lint-marker-error { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
+#app .editor-host .cm-lint-marker-warning { background: var(--warn); }
+
+/* caret, selection, matches */
+#app .editor-host .cm-cursor, #app .editor-host .cm-dropCursor { border-left: 2px solid var(--caret); margin-left: -1px; }
+#app .editor-host .cm-selectionBackground { background: var(--sel) !important; border-radius: 2px; }
+#app .editor-host .cm-focused .cm-selectionBackground { background: var(--sel) !important; }
+#app .editor-host .cm-selectionMatch { background: var(--sel-match); border-radius: 2px; }
+#app .editor-host .cm-matchingBracket { background: var(--accent-soft); color: inherit !important; border-radius: 2px; box-shadow: inset 0 0 0 1px var(--accent-line); }
+#app .editor-host .cm-nonmatchingBracket { background: var(--err-soft); color: var(--err) !important; }
+#app .editor-host .cm-specialChar { color: var(--err); }
+#app .editor-host .cm-searchMatch { background: rgba(226, 176, 74, 0.22); border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(226, 176, 74, 0.55); }
+#app .editor-host .cm-searchMatch-selected { background: rgba(226, 176, 74, 0.5) !important; }
+#app .editor-host .cm-lintRange-error { background-image: none; text-decoration: underline wavy var(--err); text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
+#app .editor-host .cm-lintRange-warning { background-image: none; text-decoration: underline wavy var(--warn); text-underline-offset: 3px; }
+
+/* tooltips: hover, lint, autocomplete */
+#app .editor-host .cm-tooltip {
+  border: 0; border-radius: var(--r-md);
+  background: var(--overlay); color: var(--ink);
+  box-shadow: var(--shadow-pop);
+  font-family: var(--font); font-size: 12.5px;
+  overflow: hidden;
+}
+#app .editor-host .cm-tooltip-arrow { display: none; }
+#app .editor-host .cm-tooltip-lint { padding: 4px; }
+#app .editor-host .cm-diagnostic { padding: 6px 10px 6px 12px; margin: 0; border-left: 0; border-radius: 6px; position: relative; max-width: 460px; line-height: 1.45; }
+#app .editor-host .cm-diagnostic::before { content: ""; position: absolute; left: 4px; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--ink-4); }
+#app .editor-host .cm-diagnostic-error::before { background: var(--err); }
+#app .editor-host .cm-diagnostic-warning::before { background: var(--warn); }
+#app .editor-host .cm-diagnosticSource { display: none; }
+
+#app .editor-host .cm-tooltip-autocomplete { padding: 4px; min-width: 240px; }
+#app .editor-host .cm-tooltip-autocomplete > ul { font-family: var(--mono); font-size: 12.5px; max-height: 17em; }
+#app .editor-host .cm-tooltip-autocomplete > ul > li {
+  display: flex; align-items: center; gap: 8px;
+  height: 26px; padding: 0 8px 0 5px !important; border-radius: 5px; line-height: 26px;
+  color: var(--ink-2);
+}
+#app .editor-host .cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent-soft); color: var(--ink); }
+#app .editor-host .cm-completionLabel { flex: 1; }
+#app .editor-host .cm-completionMatchedText { text-decoration: none; color: var(--accent-ink); font-weight: 650; }
+#app .editor-host .cm-completionDetail { margin-left: auto; padding-left: 12px; font-family: var(--font); font-style: normal; font-size: 11.5px; color: var(--ink-4); }
+#app .editor-host .cm-completionIcon {
+  display: grid; place-items: center; flex: none;
+  width: 18px; height: 18px; padding: 0; margin: 0; border-radius: 5px; opacity: 1;
+  font: 650 10.5px / 1 var(--mono); color: var(--ink-3); background: var(--active);
+}
+#app .editor-host .cm-completionIcon::after { content: "·"; }
+#app .editor-host .cm-completionIcon-keyword { color: var(--syn-keyword); background: color-mix(in srgb, var(--syn-keyword) 14%, transparent); }
+#app .editor-host .cm-completionIcon-keyword::after { content: "k"; }
+#app .editor-host .cm-completionIcon-function, #app .editor-host .cm-completionIcon-method { color: var(--syn-function); background: color-mix(in srgb, var(--syn-function) 14%, transparent); }
+#app .editor-host .cm-completionIcon-function::after, #app .editor-host .cm-completionIcon-method::after { content: "ƒ"; }
+#app .editor-host .cm-completionIcon-variable { color: var(--syn-property); background: color-mix(in srgb, var(--syn-property) 14%, transparent); }
+#app .editor-host .cm-completionIcon-variable::after { content: "x"; }
+#app .editor-host .cm-completionIcon-class, #app .editor-host .cm-completionIcon-type, #app .editor-host .cm-completionIcon-interface { color: var(--syn-type); background: color-mix(in srgb, var(--syn-type) 16%, transparent); }
+#app .editor-host .cm-completionIcon-class::after, #app .editor-host .cm-completionIcon-type::after, #app .editor-host .cm-completionIcon-interface::after { content: "C"; }
+#app .editor-host .cm-completionIcon-constant { color: var(--syn-number); background: color-mix(in srgb, var(--syn-number) 14%, transparent); }
+#app .editor-host .cm-completionIcon-constant::after { content: "c"; }
+#app .editor-host .cm-completionIcon-property { color: var(--syn-property); background: color-mix(in srgb, var(--syn-property) 14%, transparent); }
+#app .editor-host .cm-completionIcon-property::after { content: "p"; }
+#app .editor-host .cm-completionIcon-namespace::after { content: "m"; }
+#app .editor-host .cm-completionIcon-text::after { content: "t"; }
+#app .editor-host .cm-completionInfo { padding: 8px 10px; max-width: 360px; font-family: var(--font); }
+
+/* find / replace: a floating widget at the top right instead of a full-width bar */
+#app .editor-host .cm-panels { background: transparent; color: var(--ink); border: 0; z-index: 10; }
+#app .editor-host .cm-panels-top { position: absolute !important; top: 8px !important; right: 16px; left: auto !important; border: 0 !important; }
+#app .editor-host .cm-panels-bottom { border-top: 1px solid var(--line); background: var(--panel); }
+#app .editor-host .cm-panel.cm-search {
+  display: grid; grid-template-columns: auto auto auto auto; align-items: center; gap: 6px;
+  padding: 8px 32px 8px 8px !important;
+  background: var(--overlay); border-radius: var(--r-md); box-shadow: var(--shadow-pop);
+  font: var(--fw-regular) var(--fs-sm) / 1 var(--font);
+  animation: pop-in 140ms var(--ease-out);
+}
+#app .editor-host .cm-panel.cm-search br { display: none; }
+#app .editor-host .cm-panel.cm-search input.cm-textfield {
+  grid-column: span 1; height: 26px; width: 200px; margin: 0; padding: 0 8px;
+  font: 12.5px var(--font); color: var(--ink);
+  background: var(--sunken); border: 0; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--line); outline: none;
+}
+#app .editor-host .cm-panel.cm-search input.cm-textfield:focus { box-shadow: var(--ring-inset); background: var(--sheet); }
+#app .editor-host .cm-panel.cm-search .cm-button {
+  height: 26px; margin: 0; padding: 0 8px; border: 0; border-radius: 5px;
+  background: var(--hover); background-image: none; box-shadow: none;
+  font: 500 12px var(--font); color: var(--ink-2); text-transform: capitalize;
+}
+#app .editor-host .cm-panel.cm-search .cm-button:hover { background: var(--active); color: var(--ink); }
+#app .editor-host .cm-panel.cm-search label { display: inline-flex; align-items: center; gap: 5px; margin: 0; font-size: 12px; color: var(--ink-3); text-transform: capitalize; }
+#app .editor-host .cm-panel.cm-search label input { accent-color: var(--accent); margin: 0; }
+#app .editor-host .cm-panel.cm-search [name="close"] {
+  position: absolute; top: 8px; right: 6px; width: 22px; height: 22px; padding: 0;
+  display: grid; place-items: center; border-radius: 5px;
+  font-size: 16px; line-height: 1; color: var(--ink-3); background: transparent;
+}
+#app .editor-host .cm-panel.cm-search [name="close"]:hover { background: var(--hover); color: var(--ink); }
+
+/* indentation guides (@replit/codemirror-indentation-markers) use these through its colours option */
