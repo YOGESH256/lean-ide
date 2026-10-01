@@ -8,6 +8,7 @@ import {
   GraduationCap, Hash, Keyboard, Layers, Lightbulb, LoaderCircle, Lock, Minus, Package, PanelBottom, PanelLeft, Pencil,
   Play, Plus, RefreshCw, Search, Sparkles, Square, SquareTerminal, Trash, TriangleAlert, Undo2, X, Zap, Info,
   CircleX, PartyPopper, Route, PackagePlus, ArrowUp, ArrowDown, Copy, FolderGit2,
+  Pause, ArrowRightToLine, ArrowDownToLine, ArrowUpFromLine, RotateCw, Bug,
 } from "lucide";
 
 type IconNode = [string, Record<string, string | number | undefined>][];
@@ -23,6 +24,7 @@ const ICONS: Record<string, IconNode> = {
   enter: CornerDownLeft, bulb: Lightbulb, loader: LoaderCircle, keyboard: Keyboard, clock: Clock, more: Ellipsis,
   arrowLeft: ArrowLeft, arrowRight: ArrowRight, arrowUp: ArrowUp, arrowDown: ArrowDown, party: PartyPopper, copy: Copy,
   code: CodeXml, braces: Braces, hash: Hash,
+  pause: Pause, stepOver: ArrowRightToLine, stepIn: ArrowDownToLine, stepOut: ArrowUpFromLine, restart: RotateCw, bug: Bug,
 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";

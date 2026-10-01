@@ -130,12 +130,12 @@
   "runtime": {
     "label": "Python 3",
     "command": [
-      "python3",
+      "{env}",
       "-u",
       "{file}"
     ],
     "syntaxCheck": [
-      "python3",
+      "{env}",
       "-c",
       "import ast,sys,json\nsrc=sys.stdin.read()\ntry:\n ast.parse(src)\n print('[]')\nexcept SyntaxError as e:\n print(json.dumps([{'line':e.lineno or 1,'col':e.offset or 1,'message':e.msg,'kind':type(e).__name__}]))"
     ]
@@ -148,7 +148,7 @@
       "shortcut": "Mod-Shift-f",
       "needsFile": true,
       "argv": [
-        "python3",
+        "{env}",
         "-m",
         "black",
         "-q",
@@ -157,7 +157,7 @@
       "ifMissing": {
         "message": "The formatter (black) is not installed yet.",
         "installArgv": [
-          "python3",
+          "{env}",
           "-m",
           "pip",
           "install",
@@ -173,7 +173,7 @@
       "feature": "packages",
       "prompt": "Package name to install (for example: requests)",
       "argv": [
-        "python3",
+        "{env}",
         "-m",
         "pip",
         "install",
@@ -185,7 +185,7 @@
       "id": "version",
       "title": "Show Python version",
       "argv": [
-        "python3",
+        "{env}",
         "--version"
       ]
     }
@@ -199,5 +199,158 @@
       "id": "packages",
       "title": "Install package"
     }
-  ]
+  ],
+  "tooling": {
+    "environments": {
+      "folders": [
+        ".venv",
+        "venv",
+        "env",
+        ".env"
+      ],
+      "binary": "bin/python",
+      "windowsBinary": "Scripts/python.exe",
+      "versionArgv": [
+        "--version"
+      ],
+      "globalCandidates": [
+        "python3",
+        "python"
+      ],
+      "extraRoots": [
+        "~/.pyenv/versions",
+        "~/miniconda3/envs",
+        "~/anaconda3/envs",
+        "~/.conda/envs"
+      ],
+      "createArgv": [
+        "{env}",
+        "-m",
+        "venv",
+        "{root}/.venv"
+      ],
+      "binDir": "bin",
+      "activateEnv": {
+        "VIRTUAL_ENV": "{home}"
+      }
+    },
+    "languageServer": {
+      "argv": [
+        "{env}",
+        "-m",
+        "pyright.langserver",
+        "--stdio"
+      ],
+      "languageId": "python",
+      "settings": {
+        "python": {
+          "analysis": {
+            "typeCheckingMode": "basic",
+            "autoSearchPaths": true,
+            "diagnosticMode": "openFilesOnly"
+          }
+        }
+      },
+      "ifMissing": {
+        "message": "Code intelligence needs pyright in this environment.",
+        "installArgv": [
+          "{env}",
+          "-m",
+          "pip",
+          "install",
+          "--quiet",
+          "pyright"
+        ]
+      }
+    },
+    "formatter": {
+      "argv": [
+        "{env}",
+        "-m",
+        "ruff",
+        "format",
+        "--quiet",
+        "{file}"
+      ],
+      "onSave": true,
+      "ifMissing": {
+        "message": "Formatting needs ruff in this environment.",
+        "installArgv": [
+          "{env}",
+          "-m",
+          "pip",
+          "install",
+          "--quiet",
+          "ruff"
+        ]
+      }
+    },
+    "tests": {
+      "discoverArgv": [
+        "{env}",
+        "-m",
+        "pytest",
+        "--collect-only",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "{root}"
+      ],
+      "discoverFormat": "pytest",
+      "runArgv": [
+        "{env}",
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        "--junitxml={report}",
+        "{tests}"
+      ],
+      "filePatterns": [
+        "test_*.py",
+        "*_test.py"
+      ],
+      "ifMissing": {
+        "message": "Running tests needs pytest in this environment.",
+        "installArgv": [
+          "{env}",
+          "-m",
+          "pip",
+          "install",
+          "--quiet",
+          "pytest"
+        ]
+      }
+    },
+    "debugger": {
+      "adapterArgv": [
+        "{env}",
+        "-m",
+        "debugpy.adapter"
+      ],
+      "launch": {
+        "type": "python",
+        "request": "launch",
+        "name": "Run file",
+        "program": "{file}",
+        "cwd": "{root}",
+        "python": "{env}",
+        "console": "internalConsole",
+        "justMyCode": true,
+        "stopOnEntry": false
+      },
+      "ifMissing": {
+        "message": "Debugging needs debugpy in this environment.",
+        "installArgv": [
+          "{env}",
+          "-m",
+          "pip",
+          "install",
+          "--quiet",
+          "debugpy"
+        ]
+      }
+    }
+  }
 }

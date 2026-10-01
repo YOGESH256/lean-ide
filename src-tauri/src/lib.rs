@@ -2,7 +2,9 @@
 //! and streams their output, keeps track of which packs are installed, and nothing else.
 
 mod git;
+mod envs;
 mod packs;
+mod proc;
 mod run;
 mod workspace;
 mod terminal;
@@ -98,6 +100,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(run::Runs::default())
         .manage(workspace::Watch::default())
+        .manage(proc::Procs::default())
         .manage(terminal::Terminals::default())
         .setup(|app| {
             mark("setup");
@@ -160,6 +163,13 @@ pub fn run() {
             workspace::stat_mtime,
             workspace::watch_dir,
             workspace::unwatch_dir,
+            proc::proc_spawn,
+            proc::proc_write,
+            proc::proc_kill,
+            proc::proc_running,
+            envs::discover_envs,
+            envs::read_text_file,
+            envs::path_exists,
             terminal::term_open,
             terminal::term_write,
             terminal::term_resize,

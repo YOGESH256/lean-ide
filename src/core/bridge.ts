@@ -63,7 +63,7 @@ export async function onTermEvent(handlers: { output: (e: TermOutput) => void; e
 }
 
 export const api = {
-  termOpen: (id: number, cwd: string | null, cols: number, rows: number) => invoke<void>("term_open", { id, cwd, cols, rows }),
+  termOpen: (id: number, cwd: string | null, cols: number, rows: number, env?: Record<string, string>) => invoke<void>("term_open", { id, cwd, cols, rows, env: env ?? null }),
   termWrite: (id: number, data: string) => invoke<void>("term_write", { id, data }),
   termResize: (id: number, cols: number, rows: number) => invoke<void>("term_resize", { id, cols, rows }),
   termClose: (id: number) => invoke<void>("term_close", { id }),
@@ -108,12 +108,55 @@ export const api = {
   renamePath: (from: string, to: string) => invoke<void>("rename_path", { from, to }),
   deletePath: (path: string) => invoke<void>("delete_path", { path }),
   statMtime: (path: string) => invoke<number | null>("stat_mtime", { path }),
+  pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
+  readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
+  // long-lived helper processes (language servers, debug adapters, test runs)
+  procSpawn: (id: string, argv: string[], cwd: string | null, env?: Record<string, string>) => invoke<number>("proc_spawn", { id, argv, cwd, env: env ?? null }),
+  procWrite: (id: string, data: string) => invoke<void>("proc_write", { id, data }),
+  procKill: (id: string) => invoke<void>("proc_kill", { id }),
+  procRunning: (id: string) => invoke<boolean>("proc_running", { id }),
+  discoverEnvs: (root: string | null, spec: EnvSpecWire) => invoke<EnvInfo[]>("discover_envs", { root, spec }),
   watchDir: (root: string) => invoke<void>("watch_dir", { root }),
   unwatchDir: () => invoke<void>("unwatch_dir"),
   startupMs: (label: string) => invoke<number>("startup_ms", { label }),
   debugLog: (level: string, message: string) => invoke<void>("debug_log", { level, message }),
   devOpenFolder: () => invoke<string | null>("dev_open_folder"),
 };
+
+export interface EnvSpecWire {
+  folders: string[];
+  binary: string;
+  windowsBinary?: string;
+  versionArgv?: string[];
+  globalCandidates?: string[];
+  extraRoots?: string[];
+}
+export interface EnvInfo {
+  binary: string;
+  home: string;
+  label: string;
+  version: string;
+  kind: "project" | "user" | "global";
+}
+export interface ProcOut {
+  id: string;
+  stream: "stdout" | "stderr";
+  data: string;
+}
+export interface ProcExit {
+  id: string;
+  code: number | null;
+}
+
+/** Output and exit of helper processes started with api.procSpawn. */
+export async function onProcEvents(h: { out?: (e: ProcOut) => void; exit?: (e: ProcExit) => void }): Promise<() => void> {
+  if (!inTauri()) return () => {};
+  const uns = await Promise.all([
+    h.out ? listen<ProcOut>("proc-out", (e) => h.out!(e.payload)) : Promise.resolve(() => {}),
+    h.exit ? listen<ProcExit>("proc-exit", (e) => h.exit!(e.payload)) : Promise.resolve(() => {}),
+  ]);
+  return () => uns.forEach((u) => u());
+}
 
 /** Paths changed under the watched project root. */
 export async function onFsChanged(handler: (paths: string[]) => void): Promise<() => void> {

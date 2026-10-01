@@ -4,7 +4,7 @@
 import { EditorState, Compartment, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection, highlightSpecialChars, rectangularSelection, crosshairCursor } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment, moveLineUp, moveLineDown, copyLineDown, deleteLine, indentMore, indentLess, selectAll, undo, redo } from "@codemirror/commands";
-import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, type CompletionSource } from "@codemirror/autocomplete";
 import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle, indentUnit, foldGutter, foldKeymap, foldAll, unfoldAll } from "@codemirror/language";
 import { tags as t } from "@lezer/highlight";
 import { searchKeymap, highlightSelectionMatches, selectNextOccurrence, openSearchPanel, selectSelectionMatches } from "@codemirror/search";
@@ -132,7 +132,7 @@ export class Editor {
 
   /** A new EditorState for a document: its own undo history, selection and scroll position. */
   freshState(doc: string): EditorState {
-    return EditorState.create({ doc, extensions: [...this.baseExtensions, this.language.of(this.languageExt), this.lint.of(this.lintExt)] });
+    return EditorState.create({ doc, extensions: [...this.baseExtensions, this.language.of(this.languageExt), this.lint.of(this.lintExt), this.extraExt.of(this.extra)] });
   }
 
   /** Current state, to be stored on the document being left. */
@@ -144,7 +144,7 @@ export class Editor {
   swapState(state: EditorState, baseline: string): void {
     this.view.setState(state);
     this.lastProblems = -1;
-    this.view.dispatch({ effects: [this.language.reconfigure(this.languageExt), this.lint.reconfigure(this.lintExt)] });
+    this.view.dispatch({ effects: [this.language.reconfigure(this.languageExt), this.lint.reconfigure(this.lintExt), this.extraExt.reconfigure(this.extra)] });
     this.baseline = baseline;
     this.dirty.set(this.getCode() !== baseline);
     const head = this.view.state.selection.main.head;
@@ -197,12 +197,13 @@ export class Editor {
   }
 
   /** Swap in a pack's language slot. Passing null removes highlighting and checks. */
-  setLanguage(lang: LanguageSlot | null, checker: SyntaxChecker | null): void {
+  setLanguage(lang: LanguageSlot | null, checker: SyntaxChecker | null, before: CompletionSource[] = []): void {
     this.checker = checker;
     const exts: Extension[] = [];
     if (lang) {
       exts.push(lang.grammar());
-      exts.push(autocompletion({ override: [lang.completions], activateOnTyping: true }));
+      // Language-server completions come first; the pack's static words are the fallback.
+      exts.push(autocompletion({ override: [...before, lang.completions], activateOnTyping: true }));
     }
     this.languageExt = exts;
     this.lintExt = checker ? linter((v) => this.runCheck(v.state.doc.toString()), { delay: 400 }) : [];
@@ -232,6 +233,16 @@ export class Editor {
     return lineNo >= 1 && lineNo <= doc.lines ? doc.line(lineNo).text : null;
   }
 
+  /** Extra extensions appended to every document state (language-server features, debug gutter). */
+  private extraExt = new Compartment();
+  private extra: Extension = [];
+
+  /** Installs extensions that apply to every document; replaces the previous set. */
+  setExtraExtensions(ext: Extension): void {
+    this.extra = ext;
+    this.view.dispatch({ effects: this.extraExt.reconfigure(ext) });
+  }
+
   /** Editor actions exposed to the palette; each returns whether it did something. */
   readonly actions = {
     toggleComment: () => toggleComment(this.view),
@@ -252,11 +263,12 @@ export class Editor {
   };
 
   /** Move the cursor to a line and scroll it into view; used when an error names a line. */
-  goToLine(lineNo: number): void {
+  goToLine(lineNo: number, col = 1): void {
     const doc = this.view.state.doc;
     if (lineNo < 1 || lineNo > doc.lines) return;
     const line = doc.line(lineNo);
-    this.view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true });
+    const anchor = Math.min(line.to, line.from + Math.max(0, col - 1));
+    this.view.dispatch({ selection: { anchor }, scrollIntoView: true });
     this.view.focus();
   }
 }

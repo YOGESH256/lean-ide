@@ -117,6 +117,67 @@ export interface LessonsSlot {
   features: { id: string; title: string }[];
 }
 
+export interface InstallHint {
+  message: string;
+  /** argv run to install the tool; placeholders as in runtime.command plus {env}. */
+  installArgv: string[];
+}
+
+export interface EnvironmentSpec {
+  folders: string[];
+  binary: string;
+  windowsBinary?: string;
+  versionArgv?: string[];
+  globalCandidates?: string[];
+  extraRoots?: string[];
+  /** argv that creates a new environment in the project; {root} and {env} placeholders. */
+  createArgv?: string[];
+  /** Directory under the environment home to prepend to PATH in terminals, e.g. "bin". */
+  binDir?: string;
+  /** Environment variables to export in terminals; values may use {home}. */
+  activateEnv?: Record<string, string>;
+}
+
+/**
+ * Slot 7: Tooling. Everything is argv; the core runs the processes and speaks the protocols
+ * (LSP, DAP) itself. Placeholders: {env} the selected interpreter, {file}, {dir}, {root}, {report}.
+ */
+export interface ToolingSlot {
+  environments?: EnvironmentSpec;
+  languageServer?: {
+    argv: string[];
+    /** LSP languageId, e.g. "python". */
+    languageId: string;
+    initializationOptions?: Record<string, unknown>;
+    /** workspace/didChangeConfiguration payload. */
+    settings?: Record<string, unknown>;
+    ifMissing?: InstallHint;
+  };
+  formatter?: {
+    /** Rewrites {file} in place. */
+    argv: string[];
+    onSave?: boolean;
+    ifMissing?: InstallHint;
+  };
+  tests?: {
+    /** Prints one test id per line; format names the parser in the core registry. */
+    discoverArgv: string[];
+    discoverFormat: "pytest" | "lines";
+    /** Runs tests, writing a junit XML report to {report}. {tests} expands to selected ids. */
+    runArgv: string[];
+    /** Files that may contain tests, as glob-ish suffix/prefix hints for the explorer badge. */
+    filePatterns?: string[];
+    ifMissing?: InstallHint;
+  };
+  debugger?: {
+    /** Debug adapter speaking DAP over stdio. */
+    adapterArgv: string[];
+    /** DAP launch request arguments; string values get placeholders substituted. */
+    launch: Record<string, unknown>;
+    ifMissing?: InstallHint;
+  };
+}
+
 export interface Pack {
   manifest: PackManifest;
   language: LanguageSlot;
@@ -125,6 +186,7 @@ export interface Pack {
   output: OutputRendererSlot;
   commands: CommandsSlot;
   lessons: LessonsSlot;
+  tooling: ToolingSlot;
 }
 
 /** What a command gets to touch. Deliberately narrow: no DOM, no pack internals. */

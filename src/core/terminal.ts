@@ -56,6 +56,7 @@ export class Terminal {
   private active: Session | null = null;
   private nextId = 1;
   private cwd: string | null = null;
+  private env: Record<string, string> = {};
   private listening: Promise<() => void> | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private colorWatch: (() => void) | null = null;
@@ -74,6 +75,11 @@ export class Terminal {
   /** Working directory for sessions opened after this call. */
   setCwd(cwd: string | null): void {
     this.cwd = cwd;
+  }
+
+  /** Extra environment (PATH_PREPEND, VIRTUAL_ENV…) for sessions opened after this call. */
+  setEnv(env: Record<string, string>): void {
+    this.env = env;
   }
 
   /** Open a new shell session in `cwd` (falls back to the last setCwd, then $HOME) and make it active. */
@@ -117,7 +123,7 @@ export class Terminal {
     fit.fit();
 
     try {
-      await api.termOpen(id, session.cwd, term.cols, term.rows);
+      await api.termOpen(id, session.cwd, term.cols, term.rows, this.env);
     } catch (e) {
       term.writeln(`\x1b[31m${String(e)}\x1b[0m`);
       session.exited = true;

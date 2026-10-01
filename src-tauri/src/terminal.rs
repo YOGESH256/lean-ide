@@ -48,7 +48,7 @@ fn sane_path() -> String {
 }
 
 #[tauri::command]
-pub fn term_open(app: AppHandle, terms: State<'_, Terminals>, id: u64, cwd: Option<String>, cols: u16, rows: u16) -> Result<(), String> {
+pub fn term_open(app: AppHandle, terms: State<'_, Terminals>, id: u64, cwd: Option<String>, cols: u16, rows: u16, env: Option<std::collections::HashMap<String, String>>) -> Result<(), String> {
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 })
@@ -67,7 +67,19 @@ pub fn term_open(app: AppHandle, terms: State<'_, Terminals>, id: u64, cwd: Opti
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    cmd.env("PATH", sane_path());
+    // The project's environment (a venv's bin dir, VIRTUAL_ENV) goes in front so the shell starts activated.
+    let mut path = sane_path();
+    if let Some(e) = &env {
+        if let Some(prepend) = e.get("PATH_PREPEND") {
+            path = format!("{prepend}:{path}");
+        }
+        for (k, v) in e {
+            if k != "PATH_PREPEND" {
+                cmd.env(k, v);
+            }
+        }
+    }
+    cmd.env("PATH", path);
     if let Ok(lang) = std::env::var("LANG") {
         cmd.env("LANG", lang);
     } else {

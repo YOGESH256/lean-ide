@@ -1,0 +1,57 @@
+/* Motion language. One easing family, three durations, effects that answer actions.
+   Tokens come from tokens.css; under prefers-reduced-motion they are zero. */
+
+/* a pulse of light around whatever just took focus or finished */
+.flash-accent { animation: flash-accent 720ms var(--ease-out); }
+.flash-ok { animation: flash-ok 900ms var(--ease-out); }
+.flash-err { animation: flash-err 900ms var(--ease-out); }
+@keyframes flash-accent { 0% { box-shadow: 0 0 0 0 var(--accent-glow), inset 0 0 0 1px var(--accent-line); } 100% { box-shadow: 0 0 0 14px transparent, inset 0 0 0 1px transparent; } }
+@keyframes flash-ok { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 55%, transparent); } 100% { box-shadow: 0 0 0 16px transparent; } }
+@keyframes flash-err { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--err) 55%, transparent); } 100% { box-shadow: 0 0 0 16px transparent; } }
+
+/* press ripple on primary actions */
+.ripple { position: absolute; border-radius: 50%; pointer-events: none; background: radial-gradient(circle, rgba(255, 255, 255, 0.45), transparent 60%); animation: ripple 520ms var(--ease-out) forwards; }
+@keyframes ripple { from { transform: scale(0); opacity: 0.9; } to { transform: scale(1); opacity: 0; } }
+
+/* a line the person was taken to */
+.cm-line.beat { animation: beat 1100ms var(--ease-out); }
+@keyframes beat { 0% { background: var(--accent-soft-2); box-shadow: inset 3px 0 0 var(--accent); } 100% { background: transparent; box-shadow: inset 3px 0 0 transparent; } }
+
+/* light sweeping along the top edge while something runs */
+.sweeping { position: relative; }
+.sweeping::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; z-index: 5; pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, var(--accent) 45%, color-mix(in srgb, var(--accent), white 35%) 50%, var(--accent) 55%, transparent 100%);
+  background-size: 40% 100%; background-repeat: no-repeat;
+  animation: sweep 1.1s var(--ease) infinite;
+}
+@keyframes sweep { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+
+/* lists that just (re)filled: rows settle in with a short stagger */
+.settle > * { animation: settle 260ms var(--ease-out) both; }
+.settle > :nth-child(2) { animation-delay: 20ms; } .settle > :nth-child(3) { animation-delay: 40ms; } .settle > :nth-child(4) { animation-delay: 60ms; }
+.settle > :nth-child(5) { animation-delay: 80ms; } .settle > :nth-child(6) { animation-delay: 100ms; } .settle > :nth-child(7) { animation-delay: 120ms; }
+.settle > :nth-child(n + 8) { animation-delay: 140ms; }
+@keyframes settle { from { opacity: 0; transform: translateY(4px); } }
+
+/* the segmented nav icon lifts slightly when selected */
+.nav button.on .icon { animation: lift 320ms var(--ease-spring); }
+@keyframes lift { 0% { transform: translateY(0) scale(1); } 40% { transform: translateY(-2px) scale(1.08); } 100% { transform: translateY(0) scale(1); } }
+
+/* a status chip whose state just changed */
+.pill.changed { animation: pill-pop 360ms var(--ease-spring); }
+@keyframes pill-pop { 0% { transform: scale(0.92); } 60% { transform: scale(1.04); } 100% { transform: scale(1); } }
+
+/* checkmarks draw themselves */
+.draw-check path { stroke-dasharray: 30; stroke-dashoffset: 30; animation: draw 360ms 60ms var(--ease-out) forwards; }
+
+/* the bottom panel and sidebar reveal: content fades as the size animates */
+.bottom > :not(.bottom-bar):not(.resizer) { animation: fade 180ms var(--ease); }
+.pane:not([hidden]) > .pane-body { animation: fade 160ms var(--ease); }
+
+/* the environment menu's version line and the status items fade on change */
+.statusbar .item.changed { animation: fade 240ms var(--ease); }
+
+@media (prefers-reduced-motion: reduce) {
+  .sweeping::before { animation: none; background-size: 100% 100%; background-position: 0 0; }
+}

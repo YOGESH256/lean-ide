@@ -197,7 +197,7 @@ export class Files {
     if (!folder) return this.renderHome();
     this.title.textContent = basename(folder);
     this.title.setAttribute("data-tip", folder);
-    this.list.className = "pane-body tree";
+    this.list.className = "pane-body tree settle";
     if (this.error && !this.children.has(folder)) {
       const reason = /not permitted|permission/i.test(this.error) ? "macOS did not give Lean IDE permission to read it. Allow access in System Settings › Privacy & Security › Files and Folders, then try again." : this.error;
       this.list.append(

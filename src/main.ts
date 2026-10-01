@@ -21,6 +21,14 @@ import { installTooltips } from "./core/tooltip";
 import { openMenu, type MenuEntry } from "./core/menu";
 import { attachResizer } from "./core/resize";
 import { loadFonts } from "./core/fonts";
+import { Environments } from "./core/envs";
+import { Tests } from "./core/tests";
+import { LanguageService } from "./core/lsp/index";
+import { Debugger } from "./core/debug/index";
+import { DebugPane } from "./core/debug/ui";
+import { fillArgv, runOnce, looksMissing, type ToolContext } from "./core/tooling";
+import { flash, ripple, beat, sweep } from "./core/motion";
+import type { InstallHint } from "./core/types";
 import { api, inTauri, askDialog, onDrop, onCloseRequested, onFsChanged, showWindow, watchFullscreen } from "./core/bridge";
 import { catalog } from "./packs/catalog";
 import type { Pack, CommandContext } from "./core/types";
@@ -59,7 +67,13 @@ const docs = new Documents(editor, notify, () => packs.active()?.language.extens
 const tabs = new Tabs(docs, (d) => docs.isDirty(d), () => editor.dirty());
 const output = new OutputPanel();
 output.setRunShortcut(formatShortcut("Mod-Enter"));
-output.setGoToLine((line) => editor.goToLine(line));
+output.setGoToLine((line) => {
+  editor.goToLine(line);
+  requestAnimationFrame(() => {
+    const el = editorHost.querySelector<HTMLElement>(".cm-activeLine");
+    if (el) beat(el);
+  });
+});
 output.setSourceLine((line) => editor.lineText(line));
 const runner = new Runner();
 const terminal = new Terminal();
@@ -95,12 +109,69 @@ const files = new Files(
 const search = new Search((p, line) => docs.open(p, line));
 const packs = new Packs(catalog, (pack) => applyPack(pack), notify);
 const palette = new Palette();
+const envs = new Environments();
+const lsp = new LanguageService({
+  editor,
+  docs,
+  notify,
+  getContext: () => toolCtx(),
+  onMissing: (hint) => offerInstall(hint, "Code intelligence"),
+  openFile: (p, line, col) => docs.open(p, line, col).then(() => {
+    if (line) requestAnimationFrame(() => { const el = editorHost.querySelector<HTMLElement>(".cm-activeLine"); if (el) beat(el); });
+  }),
+  showReferences: (title, items) => {
+    setSegment("search");
+    search.showList(title, items.map((r) => ({ path: r.path, line: r.line, col: r.col, preview: r.preview })), (r) => void docs.open(r.path, r.line, r.col));
+  },
+});
+const dbg = new Debugger({
+  editor,
+  docs,
+  notify,
+  getContext: () => toolCtx(),
+  onMissing: (hint) => offerInstall(hint, "The debugger"),
+  openFile: (p, line) => docs.open(p, line),
+  output: (stream, text) => output.chunk({ kind: "text", stream: stream === "stderr" ? "stderr" : "stdout", text }),
+});
+const debugPane = new DebugPane(dbg);
+const tests = new Tests({
+  notify,
+  getContext: () => toolCtx(),
+  onMissing: (hint) => offerInstall(hint, "The test runner"),
+  openFile: (p, line) => docs.open(p, line).then(() => {
+    if (line) requestAnimationFrame(() => { const el = editorHost.querySelector<HTMLElement>(".cm-activeLine"); if (el) beat(el); });
+  }),
+  showFailure: (t, message) => {
+    showBottom("output");
+    output.start(t.name);
+    output.chunk({ kind: "text", stream: "stderr", text: message.endsWith("\n") ? message : message + "\n" });
+    output.done({ exitCode: 1, stdout: "", stderr: message, durationMs: t.durationMs ?? 0 }, message);
+    flash(bottom, "err");
+  },
+});
+
+/** Everything a pack tool needs filled into its argv. */
+function toolCtx(): ToolContext {
+  return { env: envs.binary(), envHome: envs.home(), root: files.folder(), file: docs.currentPath() };
+}
+
+/** One shared "this tool is missing" path: a note in the output with a one-click install. */
+function offerInstall(hint: InstallHint | undefined, what: string): void {
+  if (!hint) return notify(`${what} is not available in this environment.`, "err");
+  showBottom("output");
+  output.offer(hint.message, "Install now", async () => {
+    await runProgramArgv(fillArgv(hint.installArgv, toolCtx()), "install", undefined);
+    void envs.refresh();
+  });
+}
 
 function onFolderChange(folder: string | null): void {
   docs.persist(folder);
   terminal.setCwd(folder);
+  envs.setRoot(folder);
   void search.setRoot(folder);
   void changes.setRepo(folder);
+  tests.configure(packs.active()?.tooling.tests, folder);
   if (folder) setSegment("files");
 }
 
@@ -112,16 +183,30 @@ output.setInput(
 );
 
 async function resolveArgv(template: string[], pack: Pack, file: string | null): Promise<string[] | null> {
-  const program = template[0];
-  const resolved = inTauri() ? await api.resolveRuntime(pack.manifest.id, program) : program;
+  const filled = fillArgv(template, { ...toolCtx(), file });
+  const program = filled[0];
+  // "{env}" already resolved to an interpreter path; bare names go through bundled-first lookup.
+  const resolved = program.includes("/") || !inTauri() ? program : await api.resolveRuntime(pack.manifest.id, program);
   if (!resolved) {
     output.start(pack.runtime.label);
-    output.message(`${pack.runtime.label} is not available on this computer. Install it, or remove and re-add the ${pack.manifest.name} pack.`);
+    output.message(`${pack.runtime.label} is not available on this computer. Pick an environment from the status bar, or install ${program}.`);
     showBottom("output");
     return null;
   }
-  const dir = file ? dirname(file) : "";
-  return [resolved, ...template.slice(1)].map((a) => a.replace("{file}", file ?? "").replace("{dir}", dir));
+  return [resolved, ...filled.slice(1)];
+}
+
+/** Run an already-filled argv in the output panel (installs, pack commands). */
+async function runProgramArgv(argv: string[], label: string, ifMissing?: InstallHint): Promise<void> {
+  const pack = packs.active();
+  if (!pack) return;
+  showBottom("output");
+  const stop = sweep(bottom);
+  const result = await runner.run(argv, files.folder() ?? null, pack.manifest.id, label);
+  stop();
+  if (result.superseded) return;
+  output.done(result, result.stderrSeen);
+  if (ifMissing && result.exitCode !== 0 && looksMissing(result.stderrSeen)) offerInstall(ifMissing, label);
 }
 
 async function runFile(): Promise<void> {
@@ -142,9 +227,12 @@ async function runFile(): Promise<void> {
   if (!argv) return;
   showBottom("output");
   const cwd = files.folder() ?? dirname(file);
+  const stop = sweep(bottom);
   const result = await runner.run(argv, cwd, pack.manifest.id, basename(file));
+  stop();
   if (result.superseded) return;
   const error = output.done(result, result.stderrSeen);
+  flash(bottom, result.exitCode === 0 ? "ok" : result.exitCode === null ? "accent" : "err");
   lessons.recordRun({ stdout: result.stdout, error, exitCode: result.exitCode, code: snapshot, lessonId });
   void changes.refresh();
 }
@@ -177,6 +265,15 @@ async function runProgram(argv: string[], label: string, ifMissing?: { message: 
   }
 }
 
+async function debugCurrent(): Promise<void> {
+  const doc = docs.current;
+  if (!doc) return;
+  const written = await docs.ensureOnDisk(doc);
+  if (!written) return notify("Could not write the file to debug it.", "err");
+  showBottom("debug");
+  await dbg.start(written.path);
+}
+
 const commandContext: CommandContext = {
   getCode: () => editor.getCode(),
   setCode: (c) => editor.replaceAll(c),
@@ -196,15 +293,27 @@ function syncLanguage(): void {
   const file = docs.currentPath();
   if (!pack || !ownsFile(pack, file)) return editor.setLanguage(null, null);
   const check = pack.runtime.syntaxCheck;
+  const serverReady = lsp.status() === "ready";
+  // With a language server publishing diagnostics, the stdin syntax check would only duplicate them.
   editor.setLanguage(
     pack.language,
-    check && inTauri()
+    check && inTauri() && !serverReady
       ? async (code) => {
           const argv = await resolveArgv(check, pack, docs.currentPath());
           return argv ? api.checkSyntax(argv, code, pack.manifest.id) : [];
         }
       : null,
+    pack.tooling.languageServer ? [lsp.completionSource()] : [],
   );
+}
+
+/** Starts or stops the pack's language server as pack, folder or environment change. */
+function syncLanguageServer(): void {
+  const pack = packs.active();
+  const cfg = pack?.tooling.languageServer;
+  if (!pack || !cfg || !inTauri()) return void lsp.stop();
+  if (!envs.binary() && cfg.argv[0] === "{env}") return void lsp.stop();
+  void lsp.start(cfg, files.folder(), pack.language.extensions);
 }
 
 function applyPack(pack: Pack | null): void {
@@ -213,6 +322,9 @@ function applyPack(pack: Pack | null): void {
     editor.setLanguage(null, null);
     output.setPack(null, null);
     lessons.setPack(null, null);
+    envs.setSpec(null);
+    tests.configure(undefined, files.folder());
+    dbg.configure(undefined);
     switcherName.textContent = "No pack";
     switcherMark.textContent = "–";
     switcherMark.style.removeProperty("--mark");
@@ -221,6 +333,9 @@ function applyPack(pack: Pack | null): void {
   syncLanguage();
   output.setPack(pack.output, pack.diagnostics);
   lessons.setPack(pack.manifest.id, pack.lessons, pack.manifest.name);
+  envs.setSpec(pack.tooling.environments ?? null);
+  tests.configure(pack.tooling.tests, files.folder());
+  dbg.configure(pack.tooling.debugger);
   registerCommands(
     pack.commands.commands.map((c) => ({
       id: `pack.${c.id}`,
@@ -294,8 +409,8 @@ function openPackMenu(anchor: Element): void {
 }
 
 // --- layout: sidebar -----------------------------------------------------
-type Segment = "learn" | "files" | "search" | "changes";
-type Bottom = "output" | "terminal";
+type Segment = "learn" | "files" | "search" | "changes" | "tests";
+type Bottom = "output" | "terminal" | "debug";
 
 interface Layout {
   sidebar: number;
@@ -320,6 +435,7 @@ const NAV: { id: Segment; icon: string; label: string; kbd?: string }[] = [
   { id: "files", icon: "folder", label: "Files", kbd: "Mod-Shift-e" },
   { id: "search", icon: "search", label: "Search", kbd: "Mod-Shift-f" },
   { id: "changes", icon: "branch", label: "Changes", kbd: "Mod-Shift-g" },
+  { id: "tests", icon: "circleCheck", label: "Tests", kbd: "Mod-Shift-t" },
 ];
 const changesDot = h("span", { class: "nav-dot", hidden: true });
 const navButtons = {} as Record<Segment, HTMLButtonElement>;
@@ -327,7 +443,8 @@ for (const n of NAV) {
   navButtons[n.id] = h("button", { ...(n.kbd ? { "data-tip": n.label, "data-kbd": n.kbd } : {}), "aria-label": n.label, role: "tab", onClick: () => setSegment(n.id) }, icon(n.icon, 17), h("span", {}, n.label), n.id === "changes" ? changesDot : null);
 }
 const nav = h("nav", { class: "nav", role: "tablist" }, h("span", { class: "nav-indicator" }), ...NAV.map((n) => navButtons[n.id]));
-const panes: Record<Segment, HTMLElement> = { learn: lessons.root, files: files.root, search: search.root, changes: changes.root };
+nav.style.setProperty("--n", String(NAV.length));
+const panes: Record<Segment, HTMLElement> = { learn: lessons.root, files: files.root, search: search.root, changes: changes.root, tests: tests.root };
 
 function setSegment(which: Segment): void {
   if (L.sidebarHidden) toggleSidebar(false);
@@ -340,11 +457,12 @@ function setSegment(which: Segment): void {
   }
   if (which === "search") search.focus();
   if (which === "changes") void changes.refresh();
+  flash(panes[which]);
   saveLayout();
 }
 
 const sidebarResizer = h("div", { class: "resizer resizer-x", "data-tip": "Drag to resize, double-click to reset" });
-const sidebar = h("aside", { class: "sidebar" }, sidebarTop, nav, lessons.root, files.root, search.root, changes.root, sidebarResizer);
+const sidebar = h("aside", { class: "sidebar" }, sidebarTop, nav, lessons.root, files.root, search.root, changes.root, tests.root, sidebarResizer);
 
 function toggleSidebar(hidden = !L.sidebarHidden): void {
   L.sidebarHidden = hidden;
@@ -363,7 +481,7 @@ const commandPill = h(
   h("span", { class: "grow" }, "Search or run a command"),
   h("span", { class: "kbd-group" }, h("kbd", {}, isMac() ? "⌘" : "Ctrl"), h("kbd", {}, "K")),
 );
-const runBtn = h("button", { class: "primary run-btn", "data-tip": "Run the current file", "data-kbd": "Mod-Enter", onClick: () => void runCommandSafe("run.file") }, icon("play", 12), "Run");
+const runBtn: HTMLButtonElement = h("button", { class: "primary run-btn", "data-tip": "Run the current file", "data-kbd": "Mod-Enter", onClick: (e) => (ripple(runBtn, e as MouseEvent), void runCommandSafe("run.file")) }, icon("play", 12), "Run");
 const stopBtn = h("button", { class: "run-btn running", hidden: true, "data-tip": "Stop the program", "data-kbd": "Mod-.", onClick: () => void runner.stop() }, icon("stop", 12), "Stop");
 const panelBtn = h("button", { class: "icon-btn", "data-tip": "Toggle panel", "data-kbd": "Mod-j", onClick: () => toggleBottom() }, icon("panelBottom", 16));
 const titlebar = h(
@@ -445,12 +563,13 @@ const editorArea = h("div", { class: "editor-area" }, editorHost, welcome.root, 
 const bottomTabs: Record<Bottom, HTMLButtonElement> = {
   output: h("button", { class: "bottom-tab", "data-tip": "Program output", "data-kbd": "Mod-j", onClick: () => showBottom("output") }, "Output"),
   terminal: h("button", { class: "bottom-tab", "data-tip": "Terminal", "data-kbd": "Mod-`", onClick: () => showBottom("terminal") }, "Terminal"),
+  debug: h("button", { class: "bottom-tab", hidden: true, "data-tip": "Debugger: stack and variables", onClick: () => showBottom("debug") }, "Debug"),
 };
 const toolsSlot = h("div", { style: "display:contents" });
 const collapseBtn = h("button", { class: "icon-btn sm collapse", "data-tip": "Hide panel", "data-kbd": "Mod-j", onClick: () => toggleBottom() }, icon("chevron", 14));
-const bottomBar = h("div", { class: "bottom-bar" }, bottomTabs.output, bottomTabs.terminal, toolsSlot, h("span", { class: "grow" }), collapseBtn);
+const bottomBar = h("div", { class: "bottom-bar" }, bottomTabs.output, bottomTabs.terminal, bottomTabs.debug, toolsSlot, h("span", { class: "grow" }), collapseBtn);
 const bottomResizer = h("div", { class: "resizer resizer-y" });
-const bottom = h("div", { class: "bottom" }, bottomResizer, bottomBar, output.root, terminal.root);
+const bottom = h("div", { class: "bottom" }, bottomResizer, bottomBar, output.root, terminal.root, debugPane.root);
 const sheet = h("div", { class: "sheet" }, tabs.root, editorArea, bottom);
 const mainCol = h("main", { class: "main-col" }, titlebar, sheet);
 
@@ -464,8 +583,9 @@ function showBottom(which: Bottom): void {
   }
   output.root.hidden = which !== "output";
   terminal.root.hidden = which !== "terminal";
+  debugPane.root.hidden = which !== "debug";
   for (const k of Object.keys(bottomTabs) as Bottom[]) bottomTabs[k].classList.toggle("on", k === which);
-  toolsSlot.replaceChildren(which === "output" ? output.tools : terminal.tools);
+  toolsSlot.replaceChildren(which === "output" ? output.tools : which === "terminal" ? terminal.tools : debugPane.tools);
   if (which === "terminal") {
     requestAnimationFrame(() => {
       terminal.fit();
@@ -489,6 +609,42 @@ const sbChanges = h("button", { class: "item", "data-tip": "Uncommitted changes"
 const sbProblems = h("button", { class: "item", "data-tip": "Go to the next problem", "data-tip-pos": "top", onClick: () => editor.nextProblem() });
 const sbCursor = h("button", { class: "item", "data-tip": "Go to line", "data-kbd": "Mod-g", "data-tip-pos": "top", onClick: () => palette.open(":") }, "Ln 1, Col 1");
 const sbLang = h("button", { class: "item", "data-tip": "Language pack", "data-tip-pos": "top", onClick: () => openPackMenu(sbLang) });
+const sbEnv = h("button", { class: "item", "data-tip": "Environment used to run, check and complete code", "data-tip-pos": "top", onClick: () => openEnvMenu(sbEnv) });
+const sbLsp = h("button", { class: "item", hidden: true, "data-tip": "Language server: completions, hover, go to definition", "data-tip-pos": "top", onClick: () => void lsp.restart() });
+
+function openEnvMenu(anchor: Element): void {
+  const list = envs.list();
+  const cur = envs.selected();
+  const entries: MenuEntry[] = [{ heading: files.folder() ? `Environment for ${basename(files.folder()!)}` : "Environment" }];
+  const groups: [string, string][] = [["project", "In this project"], ["user", "On this computer"], ["global", "System"]];
+  for (const [kind, label] of groups) {
+    const items = list.filter((e) => e.kind === kind);
+    if (!items.length) continue;
+    entries.push({ heading: label });
+    for (const e of items) entries.push({ label: `${e.version}`, hint: e.kind === "global" ? e.binary : e.label, icon: "package", checked: e === cur, run: () => { envs.select(e); notify(`Using ${envs.label()}`, "ok"); } });
+  }
+  if (!list.length) entries.push({ label: envs.busy() ? "Looking for environments…" : "No interpreter found", disabled: true, run: () => {} });
+  entries.push({ sep: true });
+  if (envs.canCreate()) {
+    entries.push({
+      label: "Create .venv in this project",
+      icon: "plus",
+      run: async () => {
+        const argv = envs.createArgv();
+        if (!argv) return;
+        await runProgramArgv(argv, "create environment");
+        await envs.refresh();
+        const made = envs.list().find((e) => e.kind === "project");
+        if (made) {
+          envs.select(made);
+          notify(`Created and selected ${envs.label()}`, "ok");
+        }
+      },
+    });
+  }
+  entries.push({ label: "Look again", icon: "refresh", run: () => envs.refresh() });
+  openMenu(entries, anchor, { minWidth: 280 });
+}
 const sbMeter = h("i", {});
 const sbLessonsText = h("span", {});
 const sbLessons = h(
@@ -504,8 +660,11 @@ const statusbar = h(
   sbBranch,
   sbChanges,
   sbProblems,
+  tests.tools,
   h("span", { class: "grow" }),
   sbCursor,
+  sbLsp,
+  sbEnv,
   sbLang,
   sbLessons,
 );
@@ -583,6 +742,11 @@ registerCommands([
   { id: "view.files", title: "Show files", group: "Lean IDE", shortcut: "Mod-Shift-e", icon: "folder", run: () => setSegment("files") },
   { id: "view.changes", title: "Show changes", group: "Lean IDE", shortcut: "Mod-Shift-g", icon: "branch", run: () => setSegment("changes") },
   { id: "view.learn", title: "Show lessons", group: "Lean IDE", icon: "learn", run: () => setSegment("learn") },
+  { id: "view.tests", title: "Show tests", group: "Lean IDE", shortcut: "Mod-Shift-t", icon: "circleCheck", run: () => setSegment("tests") },
+  { id: "tests.runAll", title: "Run all tests", group: "Tests", icon: "play", when: () => !!packs.active()?.tooling.tests && !!files.folder(), run: () => { setSegment("tests"); return tests.runAll(); } },
+  { id: "tests.runFile", title: "Run tests in this file", group: "Tests", icon: "play", when: () => !!packs.active()?.tooling.tests && !!docs.currentPath(), run: () => { setSegment("tests"); return tests.runFile(docs.currentPath()!); } },
+  { id: "tests.rerunFailed", title: "Rerun failed tests", group: "Tests", icon: "circleX", when: () => tests.summary().failed > 0, run: () => tests.rerunFailed() },
+  { id: "tests.refresh", title: "Find tests again", group: "Tests", icon: "refresh", when: () => !!packs.active()?.tooling.tests, run: () => tests.discover() },
   { id: "view.focusEditor", title: "Focus editor", group: "Lean IDE", shortcut: "Escape", run: () => (diff.isOpen() ? (diff.hide(), editor.focus()) : editor.focus()) },
   { id: "file.new", title: "New file", group: "Files", shortcut: "Mod-n", icon: "filePlus", run: () => void docs.newUntitled() },
   { id: "file.open", title: "Open file…", group: "Files", shortcut: "Mod-o", run: () => docs.open() },
@@ -605,6 +769,21 @@ registerCommands([
   { id: "lessons.close", title: "Back to all lessons", group: "Lessons", when: () => lessons.current() !== null, run: () => lessons.closeLesson() },
   { id: "lessons.unlockAll", title: "Unlock every feature (skip lessons)", group: "Lessons", icon: "lock", when: () => !lessons.unlockAll(), run: () => { lessons.unlockAll.set(true); notify("All features unlocked.", "ok"); } },
   { id: "lessons.relock", title: "Re-lock features (follow lessons)", group: "Lessons", icon: "lock", when: () => lessons.unlockAll(), run: () => lessons.unlockAll.set(false) },
+  { id: "debug.start", title: "Debug file", group: "Debug", shortcut: "F5", icon: "bug", when: () => dbg.available && !dbg.isActive() && !docs.isEmpty(), run: debugCurrent },
+  { id: "debug.continue", title: "Continue", group: "Debug", shortcut: "F5", icon: "play", when: () => dbg.state() === "paused", run: () => dbg.continue_() },
+  { id: "debug.pause", title: "Pause", group: "Debug", icon: "pause", when: () => dbg.state() === "running", run: () => dbg.pause() },
+  { id: "debug.stepOver", title: "Step over", group: "Debug", shortcut: "F10", icon: "stepOver", when: () => dbg.state() === "paused", run: () => dbg.stepOver() },
+  { id: "debug.stepIn", title: "Step into", group: "Debug", shortcut: "F11", icon: "stepIn", when: () => dbg.state() === "paused", run: () => dbg.stepIn() },
+  { id: "debug.stepOut", title: "Step out", group: "Debug", shortcut: "Shift-F11", icon: "stepOut", when: () => dbg.state() === "paused", run: () => dbg.stepOut() },
+  { id: "debug.stop", title: "Stop debugging", group: "Debug", shortcut: "Shift-F5", icon: "stop", when: () => dbg.isActive(), run: () => dbg.stop() },
+  { id: "debug.restart", title: "Restart debugging", group: "Debug", icon: "restart", when: () => dbg.isActive(), run: () => dbg.restart() },
+  { id: "debug.toggleBreakpoint", title: "Toggle breakpoint", group: "Debug", shortcut: "F9", icon: "dot", when: () => !!docs.currentPath(), run: () => { const p = docs.currentPath(); if (p) dbg.toggleBreakpoint(p, editor.view.state.doc.lineAt(editor.view.state.selection.main.head).number); } },
+  { id: "code.definition", title: "Go to definition", group: "Code", shortcut: "F12", icon: "arrowRight", when: () => lsp.status() === "ready", run: () => lsp.goToDefinition() },
+  { id: "code.references", title: "Find references", group: "Code", shortcut: "Shift-F12", icon: "search", when: () => lsp.status() === "ready", run: () => lsp.findReferences() },
+  { id: "code.rename", title: "Rename symbol…", group: "Code", shortcut: "F2", icon: "pencil", when: () => lsp.status() === "ready", run: () => lsp.rename() },
+  { id: "code.restart", title: "Restart code intelligence", group: "Code", icon: "refresh", when: () => lsp.status() !== "off", run: () => lsp.restart() },
+  { id: "code.format", title: "Format file", group: "Code", shortcut: "Mod-Shift-i", icon: "sparkle", when: () => !!packs.active()?.tooling.formatter, run: () => formatCurrent() },
+  { id: "env.pick", title: "Choose environment…", group: "Code", icon: "package", when: () => !!packs.active()?.tooling.environments, run: () => openEnvMenu(sbEnv) },
   { id: "editor.find", title: "Find and replace", group: "Editor", shortcut: "Mod-f", icon: "search", run: () => void editor.actions.find() },
   { id: "editor.goToLine", title: "Go to line…", group: "Editor", shortcut: "Mod-g", icon: "hash", run: () => palette.open(":") },
   { id: "editor.nextProblem", title: "Go to next problem", group: "Editor", shortcut: "F8", icon: "alert", run: () => editor.nextProblem() },
@@ -656,7 +835,7 @@ async function runCommandSafe(id: string): Promise<void> {
 }
 
 const EDITOR_OWNED = new Set(["Mod-f", "Mod-/", "Mod-d", "Mod-Shift-l", "Alt-ArrowUp", "Alt-ArrowDown", "Shift-Alt-ArrowDown", "Mod-Shift-k", "Mod-]", "Mod-["]);
-const TERMINAL_PASSTHROUGH = ["Mod-k", "Mod-`", "Mod-j", "Mod-p", "Mod-b", "Mod-Shift-e", "Mod-Shift-f", "Mod-Shift-g"];
+const TERMINAL_PASSTHROUGH = ["Mod-k", "Mod-`", "Mod-j", "Mod-p", "Mod-b", "Mod-Shift-e", "Mod-Shift-f", "Mod-Shift-g", "Mod-Shift-t", "F5", "Shift-F5", "F9", "F10", "F11", "Shift-F11"];
 window.addEventListener("keydown", (e) => {
   if (palette.isOpen() && e.key !== "Escape") return;
   if (document.querySelector(".menu")) return; // menus own the keyboard while open
@@ -749,6 +928,81 @@ effect(() => {
   if (empty) welcome.render();
 });
 editor.onCursor((line, col) => (sbCursor.textContent = `Ln ${line}, Col ${col}`));
+editor.setExtraExtensions([lsp.extension(), dbg.extension()]);
+effect(() => {
+  docs.active();
+  dbg.syncEditor();
+});
+effect(() => {
+  const st = dbg.state();
+  bottomTabs.debug.hidden = st === "idle" && !dbg.lastError();
+  if (st === "starting") showBottom("debug");
+  if (st === "paused") flash(bottom, "accent");
+  if (st === "running" || st === "starting") bottomTabs.debug.classList.add("live");
+  else bottomTabs.debug.classList.remove("live");
+});
+effect(() => {
+  packs.active();
+  files.folder();
+  envs.selected();
+  syncLanguageServer();
+});
+effect(() => {
+  const st = lsp.status();
+  const name = lsp.serverName();
+  sbLsp.hidden = st === "off";
+  sbLsp.className = `item${st === "error" ? " err" : ""}`;
+  sbLsp.replaceChildren(
+    st === "starting" ? icon("loader", 13) : icon(st === "ready" ? "sparkle" : "alert", 13),
+    st === "starting" ? "Starting code intelligence" : st === "ready" ? name || "Code intelligence" : "Code intelligence stopped",
+  );
+  sbLsp.querySelector(".icon-loader")?.classList.add("spin");
+  if (st === "ready") flash(editorHost);
+  syncLanguage();
+});
+effect(() => {
+  const e = envs.selected();
+  envs.list();
+  const spec = packs.active()?.tooling.environments;
+  sbEnv.hidden = !spec;
+  sbEnv.replaceChildren(icon(e ? (e.kind === "project" ? "folderGit" : "package") : "alert", 13), e ? envs.label() : envs.busy() ? "Finding environments…" : "No interpreter");
+  sbEnv.classList.toggle("warn", !e && !envs.busy());
+  sbEnv.classList.add("changed");
+  setTimeout(() => sbEnv.classList.remove("changed"), 300);
+  terminal.setEnv(envs.terminalEnv());
+});
+// Format on save, when the pack declares a formatter for it.
+async function formatDoc(doc: import("./core/documents").Doc, force: boolean): Promise<void> {
+  const pack = packs.active();
+  const f = pack?.tooling.formatter;
+  if (!pack || !f || (!f.onSave && !force) || !doc.path || !ownsFile(pack, doc.path) || docs.isDraft(doc.path)) return;
+  const given = doc.saved;
+  const argv = fillArgv(f.argv, { ...toolCtx(), file: doc.path });
+  let res;
+  try {
+    res = await runOnce(argv, files.folder() ?? dirname(doc.path), undefined, 20_000);
+  } catch (e) {
+    return offerInstall(f.ifMissing, "The formatter");
+  }
+  if (res.code !== 0) {
+    if (looksMissing(res.stderr)) offerInstall(f.ifMissing, "The formatter");
+    return;
+  }
+  const text = await api.readFile(doc.path).catch(() => null);
+  if (text !== null && text !== given) {
+    docs.applyRewrite(doc, text, given);
+    if (force) notify("Formatted", "ok");
+  } else if (force) notify("Already formatted", "ok");
+}
+docs.onSaved = (doc) => formatDoc(doc, false);
+async function formatCurrent(): Promise<void> {
+  const doc = docs.current;
+  if (!doc) return;
+  if (!doc.path) return notify("Save the file first, then format.", "info");
+  await docs.saveQuiet(doc);
+  if (docs.isDirty(doc)) return notify("Could not save before formatting. Try again.", "err");
+  await formatDoc(doc, true);
+}
 editor.onProblems((n) => {
   sbProblems.className = `item${n ? " err" : ""}`;
   sbProblems.replaceChildren(icon(n ? "circleX" : "circleCheck", 13), n ? `${n} problem${n === 1 ? "" : "s"}` : "No problems");
@@ -857,11 +1111,29 @@ void (async () => {
   if (!docs.isEmpty()) editor.focus();
   void mark("interactive");
   if (import.meta.env.DEV && inTauri()) {
-    const devFolder = await api.devOpenFolder().catch(() => null);
-    if (devFolder) {
-      await files.openFolder(devFolder);
+    const devMarker = await api.devOpenFolder().catch(() => null);
+    if (devMarker?.trim().startsWith("{")) {
+      const { runScenario } = await import("./core/devscenario");
+      await runScenario(devMarker, {
+        openFolder: (p) => files.openFolder(p),
+        openFile: (p, line, col) => docs.open(p, line, col),
+        currentPath: () => docs.currentPath(),
+        cursor: () => {
+          const head = editor.view.state.selection.main.head;
+          const line = editor.view.state.doc.lineAt(head);
+          return { line: line.number, col: head - line.from + 1 };
+        },
+        lsp,
+        tests,
+        dbg,
+        envLabel: () => envs.label(),
+        format: () => formatCurrent(),
+        codeAt: () => editor.lineText(editor.view.state.doc.lineAt(editor.view.state.selection.main.head).number) ?? "",
+      });
+    } else if (devMarker) {
+      await files.openFolder(devMarker);
       const tree = document.querySelectorAll(".tree-row").length;
-      void api.debugLog("info", `dev open ${devFolder}: ${tree} rows in the tree, git ${changes.status() ? changes.branchLabel() : "none"}`);
+      void api.debugLog("info", `dev open ${devMarker}: ${tree} rows in the tree, git ${changes.status() ? changes.branchLabel() : "none"}`);
     }
   }
 })();

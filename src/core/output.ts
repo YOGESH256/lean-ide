@@ -150,7 +150,8 @@ export class OutputPanel {
 
   private setPill(text: string, cls: string): void {
     this.pill.textContent = text;
-    this.pill.className = `pill ${cls}`;
+    this.pill.className = `pill ${cls} changed`;
+    setTimeout(() => this.pill.classList.remove("changed"), 400);
   }
 
   private hideExplain(): void {

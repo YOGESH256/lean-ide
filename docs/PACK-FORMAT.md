@@ -1,7 +1,7 @@
 # Pack format
 
-A pack is a folder with three JSON files. No code. The core turns them into the six slots
-(language, runtime, diagnostics, output renderer, commands, lessons). Add one from the Packs
+A pack is a folder with three JSON files. No code. The core turns them into seven slots
+(language, runtime, diagnostics, output renderer, commands, lessons, tooling). Add one from the Packs
 panel with "Add pack from folder…", or drop the folder into
 `~/Library/Application Support/com.leanide.app/packs/<id>/` with an empty file named `installed`.
 
@@ -21,6 +21,23 @@ lives in `examples/js-basics/`.
 | `runtime.syntaxCheck` | optional argv; gets the source on stdin, prints a JSON list of `{line, col, message, kind}` |
 | `commands[]` | palette entries: `id`, `title`, `argv`, optional `feature` gate, `shortcut`, `needsFile`, `prompt` (value replaces `{input}`), `ifMissing` (`message` + `installArgv` for a one-click install) |
 | `features[]` | gates that lessons unlock: `{id, title}` |
+
+## pack.json › tooling (optional)
+
+Everything is argv. The core runs the processes and speaks the protocols itself. Placeholders:
+`{env}` the selected interpreter, `{home}` its environment folder, `{root}` the project, `{dir}` the
+current file's folder, `{file}`, `{report}` (tests), `{tests}` (expands to the selected test ids).
+
+| Key | Meaning |
+| --- | --- |
+| `environments` | how to find interpreters: `folders` inside the project (`[".venv", "venv"]`), `binary` inside such a folder (`bin/python`), `windowsBinary`, `versionArgv`, `globalCandidates` on PATH, `extraRoots` (conda, pyenv), `createArgv` to make one, `binDir` and `activateEnv` for terminals |
+| `languageServer` | `argv` of a Language Server Protocol server over stdio, `languageId`, optional `initializationOptions` and `settings`, `ifMissing` |
+| `formatter` | `argv` that rewrites `{file}` in place; `onSave` |
+| `tests` | `discoverArgv` printing one id per line, `discoverFormat` (`pytest` or `lines`), `runArgv` writing a junit XML report to `{report}`, `filePatterns` |
+| `debugger` | `adapterArgv` of a Debug Adapter Protocol adapter over stdio, `launch` request template |
+
+`ifMissing` on any tool is `{ message, installArgv }`: the app shows the message with an
+"Install now" button that runs the argv in the chosen environment.
 
 ## lessons.json
 

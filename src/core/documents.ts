@@ -97,7 +97,7 @@ export class Documents {
     return list.length === 1 && !!list[0].placeholder && !this.isDirty(list[0]);
   }
 
-  async open(path?: string, line?: number): Promise<Doc | null> {
+  async open(path?: string, line?: number, col?: number): Promise<Doc | null> {
     const p = path ?? (await openFileDialog());
     if (!p) return null;
     let doc: Doc | undefined = this.find(p);
@@ -116,9 +116,10 @@ export class Documents {
       if (cur && !cur.path && !this.isDirty(cur) && this.docs().length === 1) this.docs.set([fresh]);
       else this.docs.update((l) => [...l, fresh]);
       this.touchRecent(p);
+      this.onOpened(fresh);
     }
     this.activate(doc);
-    if (line) this.editor.goToLine(line);
+    if (line) this.editor.goToLine(line, col);
     return doc;
   }
 
@@ -181,6 +182,7 @@ export class Documents {
       if (!p) return false;
       doc.path = p;
       this.docs.update((l) => [...l]);
+      this.onPathChanged(doc, null);
     }
     const path = doc.path;
     const text = this.textOf(doc);
@@ -209,6 +211,12 @@ export class Documents {
 
   /** Called when a document leaves the open list; lets the host drop pending autosaves. */
   onClosed: (doc: Doc) => void = () => {};
+  /** Called after a document's text reached disk (save or autosave). Formatters hook here. */
+  onSaved: (doc: Doc) => void | Promise<void> = () => {};
+  /** Called when a document with a path becomes open (first open or restore). */
+  onOpened: (doc: Doc) => void = () => {};
+  /** Called when a document's path changes (save-as, rename). */
+  onPathChanged: (doc: Doc, from: string | null) => void = () => {};
 
   async saveAll(): Promise<void> {
     for (const d of this.docs()) if (d.path) await this.saveQuiet(d);
@@ -240,10 +248,11 @@ export class Documents {
     return { path: p, text };
   }
 
-  private markSaved(doc: Doc, text: string): void {
+  private markSaved(doc: Doc, text: string, notifyHook = true): void {
     doc.saved = text;
     doc.conflict = false;
     doc.deleted = false;
+    if (notifyHook) void this.onSaved(doc);
     if (doc === this.active()) this.editor.markClean(text);
     void this.mtime(doc.path!).then((m) => (doc.mtime = m));
     this.docs.update((l) => [...l]);
@@ -307,7 +316,7 @@ export class Documents {
       this.editor.replaceAll(text);
       this.editor.markClean(text);
     } else doc.state = this.editor.freshState(text);
-    this.markSaved(doc, text);
+    this.markSaved(doc, text, false);
     return true;
   }
 
@@ -316,10 +325,12 @@ export class Documents {
     let changed = false;
     for (const d of this.docs()) {
       if (!d.path) continue;
+      const before = d.path;
       if (d.path === from) d.path = to;
       else if (d.path.startsWith(from + "/")) d.path = to + d.path.slice(from.length);
       else continue;
       changed = true;
+      this.onPathChanged(d, before);
     }
     if (changed) {
       this.docs.update((l) => [...l]);

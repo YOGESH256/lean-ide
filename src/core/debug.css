@@ -1,0 +1,68 @@
+/* Debugger: bottom-panel pane, toolbar, and editor gutter marks. Tokens from styles/tokens.css. */
+
+.dbg { display: flex; flex-direction: column; min-height: 0; flex: 1; background: var(--panel); }
+.dbg-cols { display: grid; grid-template-columns: minmax(200px, 2fr) minmax(0, 3fr); flex: 1; min-height: 0; }
+.dbg-col { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.dbg-col + .dbg-col { border-left: 1px solid var(--line); }
+.dbg-col-head { flex: none; height: 28px; padding: 0 12px; display: flex; align-items: center; font: 560 var(--fs-xs) / 1 var(--font); color: var(--ink-3); }
+.dbg-frames, .dbg-vars { flex: 1; min-height: 0; overflow: auto; padding: 0 6px 10px; }
+.dbg-empty { padding: 8px 8px 12px; color: var(--ink-3); font-size: 12.5px; line-height: 1.5; max-width: 52ch; }
+
+.dbg-frame {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 8px;
+  height: 26px; padding: 0 8px 0 6px; border-radius: 6px;
+  color: var(--ink-2); font-size: 12.5px;
+  transition: background-color var(--t-fast) var(--ease);
+}
+.dbg-frame:hover { background: var(--hover); color: var(--ink); }
+.dbg-frame.on { background: var(--accent-soft); color: var(--ink); }
+.dbg-frame .n { color: var(--ink-4); font: 500 11px var(--mono); text-align: right; }
+.dbg-frame .fn { font-family: var(--mono); font-size: 12px; }
+.dbg-frame .loc { color: var(--ink-4); font-size: var(--fs-xs); font-feature-settings: "tnum"; white-space: nowrap; }
+
+.dbg-scope { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 4px; border-radius: 6px; color: var(--ink-2); font-weight: var(--fw-medium); font-size: 12.5px; }
+.dbg-scope:hover { background: var(--hover); color: var(--ink); }
+.dbg-scope .twisty, .dbg-var .twisty { width: 14px; display: inline-flex; justify-content: center; color: var(--ink-4); transition: transform var(--t) var(--ease); }
+.dbg-scope.open .twisty, .dbg-var.open .twisty { transform: rotate(90deg); }
+.dbg-tree { padding-bottom: 4px; }
+.dbg-var {
+  display: grid; grid-template-columns: 14px auto minmax(0, 1fr); align-items: center; gap: 6px;
+  height: 24px; padding: 0 8px 0 calc(16px + var(--depth, 0) * 14px); border-radius: 5px;
+  font: 12px var(--mono); color: var(--ink-2);
+}
+.dbg-var.expandable { cursor: default; }
+.dbg-var:hover { background: var(--hover); }
+.dbg-var .name { color: var(--syn-property); }
+.dbg-var .name::after { content: " ="; color: var(--ink-4); }
+.dbg-var .val { color: var(--ink-2); }
+.dbg-var .val[data-kind="num"] { color: var(--syn-number); }
+.dbg-var .val[data-kind="str"] { color: var(--syn-string); }
+.dbg-var .val[data-kind="kw"] { color: var(--syn-keyword); }
+
+.dbg-eval { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 6px 12px 10px; border-top: 1px solid var(--line); }
+.dbg-eval .field { height: 30px; }
+.dbg-eval input { font-family: var(--mono); font-size: 12.5px; }
+.dbg-eval-out { display: flex; gap: 8px; align-items: baseline; padding: 0 4px; font: 12px var(--mono); color: var(--ink-2); user-select: text; -webkit-user-select: text; }
+.dbg-eval-out .expr { color: var(--ink-3); }
+.dbg-eval-out .arrow { color: var(--ink-4); }
+.dbg-eval-out .res { color: var(--ink); white-space: pre-wrap; word-break: break-word; }
+.dbg-eval-out.err .res { color: var(--err); }
+
+/* toolbar in the bottom bar */
+.dbg-tools { display: flex; align-items: center; gap: 2px; margin-left: 8px; }
+.dbg-status { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; font: 540 11.5px / 1 var(--font); color: var(--ink-3); white-space: nowrap; }
+.dbg-status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-4); }
+.dbg-status.running .dot { background: var(--accent); animation: pulse 1.1s var(--ease) infinite; }
+.dbg-status.starting .dot { background: var(--accent); animation: pulse 0.7s var(--ease) infinite; }
+.dbg-status.paused { color: var(--warn); }
+.dbg-status.paused .dot { background: var(--warn); }
+.dbg-status.error { color: var(--err); }
+.dbg-status.error .dot { background: var(--err); }
+
+/* editor: breakpoint gutter and paused line */
+#app .editor-host .cm-breakpoint-gutter { width: 14px; }
+#app .editor-host .cm-breakpoint-gutter .cm-gutterElement { display: grid; place-items: center; cursor: default; }
+#app .editor-host .cm-breakpoint-gutter .cm-gutterElement:hover::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--err); opacity: 0.35; }
+#app .editor-host .cm-breakpoint { width: 9px; height: 9px; border-radius: 50%; background: var(--err); box-shadow: 0 0 0 2px var(--err-soft); animation: pop-in 140ms var(--ease-out); }
+#app .editor-host .cm-debug-line { background: color-mix(in srgb, var(--warn) 16%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
+#app .editor-host .cm-debug-line.cm-activeLine { background: color-mix(in srgb, var(--warn) 20%, transparent); }

@@ -4,7 +4,7 @@
 
 import type { Extension } from "@codemirror/state";
 import type { CompletionContext, CompletionResult, Completion } from "@codemirror/autocomplete";
-import type { Pack, PackManifest, Lesson, LessonStep, LessonCheck, RawError, Explanation, OutputChunk, CommandContext } from "./types";
+import type { Pack, PackManifest, Lesson, LessonStep, LessonCheck, RawError, Explanation, OutputChunk, CommandContext, ToolingSlot } from "./types";
 import { h } from "./dom";
 import { appendAnsi, freshState as freshAnsi, type AnsiState } from "./ansi";
 
@@ -46,6 +46,8 @@ export interface PackSpec {
     reloadsFile?: boolean;
   }[];
   features?: { id: string; title: string }[];
+  /** Optional seventh slot; see ToolingSlot. */
+  tooling?: ToolingSlot;
 }
 
 /** errors.json */
@@ -113,6 +115,14 @@ export function validatePack(files: PackFiles): string[] {
   if (!p.runtime?.command?.length) problems.push("pack.json: runtime.command is required");
   if (!Array.isArray(files.lessons?.lessons)) problems.push("lessons.json: lessons must be a list");
   if (!files.errors?.parse?.lastLine) problems.push("errors.json: parse.lastLine is required");
+  const t = p.tooling;
+  if (t) {
+    if (t.environments && (!t.environments.folders || !t.environments.binary)) problems.push("pack.json: tooling.environments needs folders and binary");
+    if (t.languageServer && (!t.languageServer.argv?.length || !t.languageServer.languageId)) problems.push("pack.json: tooling.languageServer needs argv and languageId");
+    if (t.formatter && !t.formatter.argv?.length) problems.push("pack.json: tooling.formatter needs argv");
+    if (t.tests && (!t.tests.discoverArgv?.length || !t.tests.runArgv?.length || !["pytest", "lines"].includes(t.tests.discoverFormat))) problems.push("pack.json: tooling.tests needs discoverArgv, runArgv and a known discoverFormat");
+    if (t.debugger && (!t.debugger.adapterArgv?.length || !t.debugger.launch)) problems.push("pack.json: tooling.debugger needs adapterArgv and launch");
+  }
   const tryRe = (src: string | undefined, where: string) => {
     if (src === undefined) return;
     try {
@@ -230,6 +240,7 @@ export async function buildPack(files: PackFiles): Promise<Pack> {
         },
       })),
     },
+    tooling: spec.tooling ?? {},
     lessons: {
       features: spec.features ?? [],
       lessons: files.lessons.lessons.map(

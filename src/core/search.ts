@@ -29,7 +29,7 @@ export class Search {
   constructor(private open: (path: string, line?: number) => Promise<unknown>) {
     this.input = h("input", { type: "text", placeholder: "Search in project", spellcheck: "false", autocomplete: "off" });
     this.caseBtn = h("button", { class: "toggle-chip", "data-tip": "Match case", onClick: () => this.toggleCase() }, "Aa");
-    this.results = h("div", { class: "search-results" });
+    this.results = h("div", { class: "search-results settle" });
     this.status = h("div", { class: "search-status" });
     this.meta = h("span", { class: "pane-meta" });
     this.input.addEventListener("input", () => this.schedule());
@@ -55,6 +55,24 @@ export class Search {
   focus(): void {
     this.input.focus();
     this.input.select();
+  }
+
+  /** Shows an arbitrary list of locations (references, symbols) in place of search results. */
+  showList(title: string, items: { path: string; line: number; col: number; preview: string }[], open: (item: { path: string; line: number; col: number }) => void): void {
+    clear(this.results);
+    clear(this.status);
+    this.meta.textContent = String(items.length);
+    this.status.append(h("span", {}, title), h("span", { class: "grow" }), h("button", { class: "link small", onClick: () => this.renderIdle() }, "Clear"));
+    const byFile = new Map<string, typeof items>();
+    for (const it of items) byFile.set(it.path, [...(byFile.get(it.path) ?? []), it]);
+    const root = this.root_ ?? "";
+    for (const [path, list] of byFile) {
+      const rel = root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+      const group = h("div", { class: "search-group" }, h("div", { class: "search-file", "data-tip": path }, fileIcon(basename(path), 14), h("span", {}, basename(path)), h("span", { class: "dir" }, dirname(rel)), h("span", { class: "count" }, String(list.length))));
+      for (const it of list) group.append(h("div", { class: "search-hit", onClick: () => open(it) }, h("span", { class: "ln" }, String(it.line)), h("span", { class: "snippet" }, it.preview || `column ${it.col}`)));
+      this.results.append(group);
+    }
+    this.results.classList.add("settle");
   }
 
   async setRoot(root: string | null): Promise<void> {

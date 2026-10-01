@@ -298,7 +298,7 @@ export class Lessons {
         h("div", { class: "callout" }, icon("sparkle", 16), h("div", {}, h("b", {}, "Start with lesson 1"), "Each lesson opens its own practice file. Run it after every change; steps check themselves.")),
       );
     }
-    const list = h("ol", { class: "path" });
+    const list = h("ol", { class: "path settle" });
     for (const [i, l] of lessons.entries()) {
       const done = prog.steps[l.id] ?? 0;
       const state = done >= l.steps.length ? "done" : done > 0 ? "partial" : l === next ? "next" : "";
