@@ -44,9 +44,37 @@ export interface RunEvent {
   chunk: { stream: "stdout" | "stderr"; text: string } | { done: true; exitCode: number | null; durationMs: number };
 }
 
+/**
+ * Runs `fn` once the window has drawn a frame, or right away when the window is hidden and draws
+ * nothing. The timer is for a window that stops drawing after the frame was asked for.
+ */
+function afterFrame(fn: () => void): void {
+  if (document.hidden) return fn();
+  let ran = false;
+  const once = () => {
+    if (ran) return;
+    ran = true;
+    fn();
+  };
+  requestAnimationFrame(once);
+  setTimeout(once, 250);
+}
+
+/**
+ * Output of running programs, in bundles. Each bundle is confirmed to Rust after the frame that
+ * shows it; Rust holds the program back while too many are unconfirmed. So output can never
+ * arrive faster than the window draws it, however fast the program prints.
+ */
 export async function onRunOutput(handler: (e: RunEvent) => void): Promise<() => void> {
   if (!inTauri()) return () => {};
-  return listen<RunEvent>("run-output", (e) => handler(e.payload));
+  return listen<RunEvent>("run-output", (e) => {
+    const { runId, chunk } = e.payload;
+    try {
+      handler(e.payload);
+    } finally {
+      if (!("done" in chunk)) afterFrame(() => void tauriInvoke("run_ack", { runId }).catch(() => {}));
+    }
+  });
 }
 
 export interface TermOutput {
@@ -72,6 +100,8 @@ export async function onTermEvent(handlers: { output: (e: TermOutput) => void; e
 export const api = {
   termOpen: (id: number, cwd: string | null, cols: number, rows: number, env?: Record<string, string>) => invoke<void>("term_open", { id, cwd, cols, rows, env: env ?? null }),
   termWrite: (id: number, data: string) => invoke<void>("term_write", { id, data }),
+  /** Confirms one bundle of terminal output as shown; Rust holds the shell back without these. */
+  termAck: (id: number) => invoke<void>("term_ack", { id }),
   termResize: (id: number, cols: number, rows: number) => invoke<void>("term_resize", { id, cols, rows }),
   termClose: (id: number) => invoke<void>("term_close", { id }),
   readFile: (path: string) => invoke<string>("read_file", { path }),
@@ -118,7 +148,9 @@ export const api = {
   pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
   readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
   // long-lived helper processes (language servers, debug adapters, test runs)
-  procSpawn: (id: string, argv: string[], cwd: string | null, env?: Record<string, string>) => invoke<number>("proc_spawn", { id, argv, cwd, env: withPackEnv(env) }),
+  // With `framed`, stdout is Content-Length framed (LSP, DAP): each proc-out event is one whole message body.
+  procSpawn: (id: string, argv: string[], cwd: string | null, env?: Record<string, string>, framed = false) =>
+    invoke<number>("proc_spawn", { id, argv, cwd, env: withPackEnv(env), framed }),
   procWrite: (id: string, data: string) => invoke<void>("proc_write", { id, data }),
   procKill: (id: string) => invoke<void>("proc_kill", { id }),
   procRunning: (id: string) => invoke<boolean>("proc_running", { id }),

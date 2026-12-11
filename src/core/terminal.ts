@@ -146,6 +146,21 @@ export class Terminal {
     this.active?.term.focus();
   }
 
+  /** Types into the active shell, as the keyboard would. */
+  send(data: string): void {
+    const s = this.active;
+    if (s && !s.exited) void api.termWrite(s.id, data).catch(() => {});
+  }
+
+  /** What the active shell shows, scrollback included. */
+  text(): string {
+    const buf = this.active?.term.buffer.active;
+    if (!buf) return "";
+    const lines: string[] = [];
+    for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+    return lines.join("\n");
+  }
+
   /** Re-measure the active session. Call after the panel is shown or resized. */
   fit(): void {
     const s = this.active;
@@ -213,7 +228,13 @@ export class Terminal {
   private ensureListening(): void {
     if (this.listening) return;
     this.listening = onTermEvent({
-      output: (e) => this.sessions.find((s) => s.id === e.id)?.term.write(e.data),
+      output: (e) => {
+        // Confirm each bundle once xterm has taken it in; that is what paces a flooding shell.
+        const done = () => void api.termAck(e.id).catch(() => {});
+        const s = this.sessions.find((x) => x.id === e.id);
+        if (s) s.term.write(e.data, done);
+        else done();
+      },
       exit: (e) => {
         const s = this.sessions.find((x) => x.id === e.id);
         if (!s || s.exited) return;

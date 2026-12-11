@@ -95,7 +95,10 @@ happens before any of our bytes load, so the 1 s gate leaves about 250 ms for ev
   a core release.
 - A pack's commands are arbitrary argv and the Rust side runs what the window asks for. Fine for
   your own packs; a trust prompt and a Rust-side allowlist are needed before packs are shared.
-- Language server and debugger messages are framed and parsed in the webview, and program output
-  arrives as one event per read. Both belong in Rust, batched.
+- Program and terminal output is held back to what the window can draw (see `src-tauri/src/stream.rs`),
+  so a program that prints a great deal runs slower than it would in a plain terminal. Showing only
+  the newest output and letting the program run at full speed would be the next step.
+- Language server and debugger messages are assembled in Rust but still parsed and routed in the
+  webview.
 - Output renderer handles text; inline matplotlib figures need a small pack-side hook.
 - Only macOS has been run. Paths are built with `/` in several places and file URIs assume a POSIX path.

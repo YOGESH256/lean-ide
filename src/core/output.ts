@@ -112,13 +112,27 @@ export class OutputPanel {
         this.rendered -= len;
       }
     }
-    this.body.scrollTop = this.body.scrollHeight;
+    this.followEnd();
     // A prompt with no newline ("Name? ") means the program is waiting on input(): pull focus there.
     if (c.kind === "text" && c.stream === "stdout") {
       this.lastStdoutEndedLine = c.text.endsWith("\n");
       this.inputRow.classList.toggle("waiting", !this.lastStdoutEndedLine);
       if (!this.lastStdoutEndedLine) this.inputField.focus();
     }
+  }
+
+  /**
+   * Keeps the newest output in view. Once per frame, not once per chunk: reading the height
+   * makes the browser lay out, and doing that for every chunk of a flood freezes the window.
+   */
+  private following = false;
+  private followEnd(): void {
+    if (this.following) return;
+    this.following = true;
+    requestAnimationFrame(() => {
+      this.following = false;
+      this.body.scrollTop = this.body.scrollHeight;
+    });
   }
 
   /** Called with the full run result. Returns the parsed error, if any, so lessons can check it. */

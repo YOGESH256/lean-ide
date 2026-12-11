@@ -1,7 +1,7 @@
-//! Long-lived helper processes: language servers, debug adapters, test runners. Raw stdout and
-//! stderr stream to the webview as `proc-out` events; framing (JSON-RPC Content-Length, DAP) is
-//! done in TypeScript so this stays protocol-agnostic. One process group per child so kill takes
-//! the whole tree.
+//! Long-lived helper processes: language servers, debug adapters, test runners. Output reaches
+//! the webview as `proc-out` events. A helper started with `framed` speaks Content-Length framed
+//! messages (LSP, DAP) on stdout: those are assembled here and arrive whole, one per event.
+//! One process group per child so kill takes the whole tree.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -30,33 +30,24 @@ struct ProcExit {
     code: Option<i32>,
 }
 
-fn pump<R: Read + Send + 'static>(mut reader: R, id: String, stream: &'static str, app: AppHandle) {
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 16384];
-        let mut pending: Vec<u8> = Vec::new();
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    pending.extend_from_slice(&buf[..n]);
-                    let data = crate::run::take_utf8(&mut pending);
-                    if !data.is_empty() {
-                        let _ = app.emit("proc-out", ProcOut { id: id.clone(), stream, data });
-                    }
-                }
-            }
-        }
-        if !pending.is_empty() {
-            let data = String::from_utf8_lossy(&pending).to_string();
-            let _ = app.emit("proc-out", ProcOut { id: id.clone(), stream, data });
-        }
-    });
+/// Sends a stream to the webview as `proc-out` events. Framed streams (LSP, DAP) arrive as one
+/// event per complete message body; anything else arrives as bundled text.
+fn pump<R: Read + Send + 'static>(reader: R, id: String, stream: &'static str, app: AppHandle, framed: bool) {
+    let deliver = move |data: String| {
+        let _ = app.emit("proc-out", ProcOut { id: id.clone(), stream, data });
+    };
+    if framed {
+        crate::stream::frames(reader, deliver);
+    } else {
+        crate::stream::batches(reader, None, deliver);
+    }
 }
 
 /// Starts a helper. `env` entries are added on top of a minimal environment; PATH is the app's
 /// search path (see paths.rs), with `PATH_PREPEND` in front when the caller passes one.
+/// `framed` says stdout carries Content-Length framed messages.
 #[tauri::command(async)]
-pub fn proc_spawn(app: AppHandle, procs: State<'_, Procs>, id: String, argv: Vec<String>, cwd: Option<String>, env: Option<HashMap<String, String>>) -> Result<u32, String> {
+pub fn proc_spawn(app: AppHandle, procs: State<'_, Procs>, id: String, argv: Vec<String>, cwd: Option<String>, env: Option<HashMap<String, String>>, framed: Option<bool>) -> Result<u32, String> {
     if procs.children.lock().unwrap().contains_key(&id) {
         return Err(format!("process {id} already running"));
     }
@@ -94,8 +85,8 @@ pub fn proc_spawn(app: AppHandle, procs: State<'_, Procs>, id: String, argv: Vec
     if let Some(stdin) = child.stdin.take() {
         procs.stdins.lock().unwrap().insert(id.clone(), stdin);
     }
-    pump(stdout, id.clone(), "stdout", app.clone());
-    pump(stderr, id.clone(), "stderr", app.clone());
+    pump(stdout, id.clone(), "stdout", app.clone(), framed.unwrap_or(false));
+    pump(stderr, id.clone(), "stderr", app.clone(), false);
     let slot = Arc::new(Mutex::new(child));
     procs.children.lock().unwrap().insert(id.clone(), slot.clone());
 

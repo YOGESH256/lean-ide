@@ -1,9 +1,11 @@
 //! PTY-backed shell sessions. One session per id; output streams to the webview as
-//! `term-output` events, and `term-exit` fires when the shell process ends.
+//! `term-output` events in bundles the webview confirms (`term_ack`), and `term-exit` fires when
+//! the shell process ends.
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use crate::stream::Gate;
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
@@ -11,6 +13,8 @@ struct Session {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+    /// The brake on this shell's output; see stream.rs.
+    gate: Arc<Gate>,
 }
 
 #[derive(Default)]
@@ -77,38 +81,25 @@ pub fn term_open(app: AppHandle, terms: State<'_, Terminals>, id: u64, cwd: Opti
     let child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start {shell}: {e}"))?;
     drop(pair.slave);
 
-    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let child: Arc<Mutex<Box<dyn Child + Send + Sync>>> = Arc::new(Mutex::new(child));
 
-    // Reader thread: stream bytes as they arrive, holding back a partial UTF-8 tail.
+    // Output goes over in bundles, each confirmed by the webview once xterm has taken it in.
+    let gate = Gate::new();
     let app_out = app.clone();
+    let reading = crate::stream::batches(reader, Some(gate.clone()), move |data| {
+        let _ = app_out.emit("term-output", TermOutput { id, data });
+    });
+    let app_exit = app.clone();
     let child_for_wait = child.clone();
     std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        let mut pending: Vec<u8> = Vec::new();
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    pending.extend_from_slice(&buf[..n]);
-                    let data = crate::run::take_utf8(&mut pending);
-                    if data.is_empty() {
-                        continue;
-                    }
-                    let _ = app_out.emit("term-output", TermOutput { id, data });
-                }
-            }
-        }
-        if !pending.is_empty() {
-            let data = String::from_utf8_lossy(&pending).to_string();
-            let _ = app_out.emit("term-output", TermOutput { id, data });
-        }
+        let _ = reading.join();
         let code = child_for_wait.lock().ok().and_then(|mut c| c.wait().ok()).map(|s| s.exit_code());
-        let _ = app_out.emit("term-exit", TermExit { id, code });
+        let _ = app_exit.emit("term-exit", TermExit { id, code });
     });
 
-    terms.sessions.lock().unwrap().insert(id, Session { master: pair.master, writer, child });
+    terms.sessions.lock().unwrap().insert(id, Session { master: pair.master, writer, child, gate });
     Ok(())
 }
 
@@ -118,6 +109,14 @@ pub fn term_write(terms: State<'_, Terminals>, id: u64, data: String) -> Result<
     let s = map.get_mut(&id).ok_or("No such terminal")?;
     s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
     s.writer.flush().map_err(|e| e.to_string())
+}
+
+/// The webview has shown one bundle of this shell's output.
+#[tauri::command]
+pub fn term_ack(terms: State<'_, Terminals>, id: u64) {
+    if let Some(s) = terms.sessions.lock().unwrap().get(&id) {
+        s.gate.confirm();
+    }
 }
 
 #[tauri::command]
@@ -132,6 +131,7 @@ pub fn term_resize(terms: State<'_, Terminals>, id: u64, cols: u16, rows: u16) -
 #[tauri::command]
 pub fn term_close(terms: State<'_, Terminals>, id: u64) -> Result<(), String> {
     if let Some(s) = terms.sessions.lock().unwrap().remove(&id) {
+        s.gate.close();
         if let Ok(mut c) = s.child.lock() {
             let _ = c.kill();
         }

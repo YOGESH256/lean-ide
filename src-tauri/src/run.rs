@@ -1,7 +1,9 @@
 //! Running programs. Output is streamed to the webview as `run-output` events so the editor
-//! never waits on a process; a run can be killed by id.
+//! never waits on a process; a run can be killed by id. Output travels in bundles, and the webview
+//! confirms each one (`run_ack`), so a program that prints without end cannot bury the UI.
 
 use std::collections::HashMap;
+use crate::stream::Gate;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -17,6 +19,8 @@ pub struct Runs {
     children: Mutex<HashMap<u64, Arc<Mutex<Option<Child>>>>>,
     /// Open stdin pipes, so the learner can answer `input()` from the output panel.
     stdins: Mutex<HashMap<u64, ChildStdin>>,
+    /// The brake on each run's output; see stream.rs.
+    gates: Mutex<HashMap<u64, Arc<Gate>>>,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -79,29 +83,10 @@ fn base_command(argv: &[String], cwd: Option<&str>, env: Option<&HashMap<String,
     Ok(cmd)
 }
 
-fn pump<R: Read + Send + 'static>(mut reader: R, stream: &'static str, run_id: u64, app: AppHandle, collect: Arc<Mutex<String>>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        let mut pending: Vec<u8> = Vec::new();
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    pending.extend_from_slice(&buf[..n]);
-                    let text = take_utf8(&mut pending);
-                    if text.is_empty() {
-                        continue;
-                    }
-                    push_bounded(&collect, &text);
-                    let _ = app.emit("run-output", RunEvent { run_id, chunk: Chunk::Text { stream, text } });
-                }
-            }
-        }
-        if !pending.is_empty() {
-            let text = String::from_utf8_lossy(&pending).to_string();
-            push_bounded(&collect, &text);
-            let _ = app.emit("run-output", RunEvent { run_id, chunk: Chunk::Text { stream, text } });
-        }
+fn pump<R: Read + Send + 'static>(reader: R, stream: &'static str, run_id: u64, app: AppHandle, collect: Arc<Mutex<String>>, gate: Arc<Gate>) -> std::thread::JoinHandle<()> {
+    crate::stream::batches(reader, Some(gate), move |text| {
+        push_bounded(&collect, &text);
+        let _ = app.emit("run-output", RunEvent { run_id, chunk: Chunk::Text { stream, text } });
     })
 }
 
@@ -172,8 +157,10 @@ pub async fn run_program(app: AppHandle, runs: State<'_, Runs>, run_id: u64, arg
 
     let out_buf = Arc::new(Mutex::new(String::new()));
     let err_buf = Arc::new(Mutex::new(String::new()));
-    let t_out = pump(stdout, "stdout", run_id, app.clone(), out_buf.clone());
-    let t_err = pump(stderr, "stderr", run_id, app.clone(), err_buf.clone());
+    let gate = Gate::new();
+    runs.gates.lock().unwrap().insert(run_id, gate.clone());
+    let t_out = pump(stdout, "stdout", run_id, app.clone(), out_buf.clone(), gate.clone());
+    let t_err = pump(stderr, "stderr", run_id, app.clone(), err_buf.clone(), gate);
 
     let status = tauri::async_runtime::spawn_blocking(move || {
         let _ = t_out.join();
@@ -199,6 +186,7 @@ pub async fn run_program(app: AppHandle, runs: State<'_, Runs>, run_id: u64, arg
 
     runs.children.lock().unwrap().remove(&run_id);
     runs.stdins.lock().unwrap().remove(&run_id);
+    runs.gates.lock().unwrap().remove(&run_id);
     let duration_ms = start.elapsed().as_millis();
     let _ = app.emit("run-output", RunEvent { run_id, chunk: Chunk::Done { done: true, exit_code: status, duration_ms } });
     let stdout = out_buf.lock().unwrap().clone();
@@ -222,9 +210,20 @@ pub fn close_stdin(runs: State<'_, Runs>, run_id: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// The webview has shown one bundle of this run's output.
+#[tauri::command]
+pub fn run_ack(runs: State<'_, Runs>, run_id: u64) {
+    if let Some(gate) = runs.gates.lock().unwrap().get(&run_id) {
+        gate.confirm();
+    }
+}
+
 #[tauri::command]
 pub fn kill_run(runs: State<'_, Runs>, run_id: u64) -> Result<(), String> {
     runs.stdins.lock().unwrap().remove(&run_id);
+    if let Some(gate) = runs.gates.lock().unwrap().get(&run_id) {
+        gate.close();
+    }
     let slot = runs.children.lock().unwrap().get(&run_id).cloned();
     if let Some(slot) = slot {
         if let Some(child) = slot.lock().unwrap().as_mut() {

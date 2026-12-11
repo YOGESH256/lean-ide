@@ -77,6 +77,22 @@ function span(text: string, st: AnsiState): Node {
 // eslint-disable-next-line no-control-regex
 const ESC = /\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\r(?!\n)/g;
 
+/**
+ * Output is kept in blocks of about this many characters, each closed at a line end. Appending
+ * then makes the browser lay out one small block, not everything printed so far.
+ */
+export const BLOCK_CHARS = 8_000;
+
+/**
+ * How much of `text` goes into a block that has `room` characters left: all of it when it fits,
+ * otherwise up to the first line end at or past the room (a line is never split over two blocks).
+ */
+export function takeForBlock(text: string, room: number): number {
+  if (text.length <= room) return text.length;
+  const nl = text.indexOf("\n", Math.max(0, room - 1));
+  return nl < 0 ? text.length : nl + 1;
+}
+
 /** Appends `text` to `into`, interpreting ANSI codes. `st` carries styling across chunks. */
 export function appendAnsi(into: HTMLElement, text: string, st: AnsiState): void {
   let last = 0;

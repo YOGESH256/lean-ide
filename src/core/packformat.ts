@@ -6,7 +6,7 @@ import type { Extension } from "@codemirror/state";
 import type { CompletionContext, CompletionResult, Completion } from "@codemirror/autocomplete";
 import type { Pack, PackManifest, Lesson, LessonStep, LessonCheck, RawError, Explanation, OutputChunk, CommandContext, ToolingSlot } from "./types";
 import { h } from "./dom";
-import { appendAnsi, freshState as freshAnsi, type AnsiState } from "./ansi";
+import { appendAnsi, freshState as freshAnsi, takeForBlock, BLOCK_CHARS, type AnsiState } from "./ansi";
 
 /** pack.json */
 export interface PackSpec {
@@ -230,14 +230,27 @@ export async function buildPack(files: PackFiles): Promise<Pack> {
     output: {
       render(chunk: OutputChunk, into: HTMLElement) {
         if (chunk.kind === "image") return void into.append(h("img", { src: `data:${chunk.mime};base64,${chunk.base64}`, alt: "figure" }));
-        // Consecutive chunks of one stream share a <pre>, so colours and partial lines carry over.
-        let pre = into.lastElementChild as (HTMLElement & { ansi?: AnsiState }) | null;
-        if (!pre || pre.tagName !== "PRE" || !pre.classList.contains(chunk.stream)) {
-          pre = h("pre", { class: chunk.stream }) as HTMLElement & { ansi?: AnsiState };
-          pre.ansi = freshAnsi();
+        // Consecutive chunks of one stream continue in the same <pre>, so colours and partial
+        // lines carry over; a full block is closed at a line end and the next one started.
+        type Block = HTMLElement & { ansi?: AnsiState; size?: number; lineEnd?: boolean };
+        const add = (ansi: AnsiState): Block => {
+          const pre = h("pre", { class: chunk.stream }) as Block;
+          pre.ansi = ansi;
+          pre.size = 0;
           into.append(pre);
+          return pre;
+        };
+        let pre = into.lastElementChild as Block | null;
+        if (!pre || pre.tagName !== "PRE" || !pre.classList.contains(chunk.stream) || !pre.ansi) pre = add(freshAnsi());
+        let text = chunk.text;
+        while (text) {
+          if ((pre.size ?? 0) >= BLOCK_CHARS && pre.lineEnd) pre = add(pre.ansi!);
+          const take = takeForBlock(text, BLOCK_CHARS - (pre.size ?? 0));
+          appendAnsi(pre, text.slice(0, take), pre.ansi!);
+          pre.size = (pre.size ?? 0) + take;
+          pre.lineEnd = text[take - 1] === "\n";
+          text = text.slice(take);
         }
-        appendAnsi(pre, chunk.text, pre.ansi ?? (pre.ansi = freshAnsi()));
       },
     },
     commands: {

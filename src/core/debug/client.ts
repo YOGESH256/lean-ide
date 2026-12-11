@@ -1,5 +1,5 @@
-// Debug Adapter Protocol over stdio. Content-Length framing is done here, byte-correct, on top of
-// the raw text chunks the Rust process bridge streams. Nothing in this file knows a language.
+// Debug Adapter Protocol over stdio. The Rust side assembles the adapter's Content-Length framed
+// messages and delivers one whole body per proc-out event. Nothing in this file knows a language.
 
 import { api, onProcEvents } from "../bridge";
 
@@ -15,52 +15,9 @@ export interface DapMessage {
   arguments?: unknown;
 }
 
-/**
- * Splits `buf` (raw bytes) into complete framed JSON bodies. Returns the parsed bodies and the
- * unconsumed tail. Pure, so it can be unit-tested without a process.
- */
-export function splitFrames(buf: Uint8Array): { frames: string[]; rest: Uint8Array } {
-  const frames: string[] = [];
-  let offset = 0;
-  const decoder = new TextDecoder();
-  for (;;) {
-    const headerEnd = indexOf(buf, "\r\n\r\n", offset);
-    if (headerEnd < 0) break;
-    const header = decoder.decode(buf.subarray(offset, headerEnd));
-    const m = header.match(/Content-Length:\s*(\d+)/i);
-    if (!m) {
-      // Malformed header: skip it so one bad line cannot wedge the stream.
-      offset = headerEnd + 4;
-      continue;
-    }
-    const length = Number(m[1]);
-    const bodyStart = headerEnd + 4;
-    if (buf.length < bodyStart + length) break;
-    frames.push(decoder.decode(buf.subarray(bodyStart, bodyStart + length)));
-    offset = bodyStart + length;
-  }
-  return { frames, rest: buf.subarray(offset) };
-}
-
-function indexOf(buf: Uint8Array, needle: string, from: number): number {
-  const n = new TextEncoder().encode(needle);
-  outer: for (let i = from; i <= buf.length - n.length; i++) {
-    for (let j = 0; j < n.length; j++) if (buf[i + j] !== n[j]) continue outer;
-    return i;
-  }
-  return -1;
-}
-
 export function frame(body: string): string {
   const bytes = new TextEncoder().encode(body).length;
   return `Content-Length: ${bytes}\r\n\r\n${body}`;
-}
-
-function concat(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(new ArrayBuffer(a.length + b.length));
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
 }
 
 type Handler = (body: unknown) => void;
@@ -69,8 +26,6 @@ export class DapClient {
   private seq = 1;
   private pending = new Map<number, { resolve: (b: unknown) => void; reject: (e: Error) => void; command: string }>();
   private handlers = new Map<string, Set<Handler>>();
-  private buf: Uint8Array = new Uint8Array(0);
-  private encoder = new TextEncoder();
   private unlisten: (() => void) | null = null;
   private exited = false;
   stderr = "";
@@ -86,10 +41,7 @@ export class DapClient {
           this.stderr = (this.stderr + e.data).slice(-8000);
           return;
         }
-        this.buf = concat(this.buf, this.encoder.encode(e.data));
-        const { frames, rest } = splitFrames(this.buf);
-        this.buf = new Uint8Array(rest);
-        for (const f of frames) this.dispatch(f);
+        this.dispatch(e.data);
       },
       exit: (e) => {
         if (e.id !== this.id) return;
@@ -100,7 +52,7 @@ export class DapClient {
       },
     });
     try {
-      await api.procSpawn(this.id, argv, cwd, env);
+      await api.procSpawn(this.id, argv, cwd, env, true);
     } catch (e) {
       this.unlisten?.();
       this.unlisten = null;

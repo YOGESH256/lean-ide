@@ -7,6 +7,7 @@ mod packs;
 mod paths;
 mod proc;
 mod run;
+mod stream;
 mod workspace;
 mod terminal;
 
@@ -135,6 +136,7 @@ pub fn run() {
             dev_open_folder,
             run::run_program,
             run::kill_run,
+            run::run_ack,
             run::write_stdin,
             run::close_stdin,
             run::check_syntax,
@@ -176,6 +178,7 @@ pub fn run() {
             terminal::term_write,
             terminal::term_resize,
             terminal::term_close,
+            terminal::term_ack,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lean IDE");
