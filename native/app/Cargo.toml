@@ -1,0 +1,11 @@
+[package]
+name = "editor"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+text = { path = "../crates/text" }
+motion = { path = "../crates/motion" }
+syntax = { path = "../crates/syntax" }
