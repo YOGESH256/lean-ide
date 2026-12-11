@@ -29,6 +29,24 @@ interface Session {
   active: string | null;
 }
 
+/** Where the text of untitled documents is kept between launches. */
+export interface BackupStore {
+  read(): Promise<string | null>;
+  write(json: string): Promise<void>;
+}
+
+const backupFile = async () => `${await api.scratchPath()}/unsaved.json`;
+const diskBackup: BackupStore = {
+  async read() {
+    if (!inTauri()) return null;
+    return api.readFile(await backupFile()).catch(() => null);
+  },
+  async write(json) {
+    if (inTauri()) await api.writeFile(await backupFile(), json);
+  },
+};
+const NO_BACKUP = JSON.stringify({ docs: [] });
+
 export class Documents {
   readonly docs = signal<Doc[]>([]);
   readonly active = signal<Doc | null>(null);
@@ -45,7 +63,59 @@ export class Documents {
     private editor: Editor,
     private notify: (text: string, kind?: "ok" | "err" | "info") => void,
     private defaultExt: () => string,
+    private backup: BackupStore = diskBackup,
   ) {}
+
+  // ---- untitled backup ----------------------------------------------------
+  // A named file is autosaved; an untitled one has nowhere to go, so a crash or a forced quit
+  // used to lose it. Its text is copied to the app's data folder and brought back by restore().
+  private backupTimer = 0;
+  private lastBackup = NO_BACKUP;
+
+  /** Call when an untitled document was edited. */
+  noteUntitledEdit(): void {
+    clearTimeout(this.backupTimer);
+    this.backupTimer = window.setTimeout(() => void this.backupUntitled(), 1000) as unknown as number;
+  }
+
+  async backupUntitled(): Promise<void> {
+    if (this.restoring) return;
+    clearTimeout(this.backupTimer);
+    const texts = this.docs().filter((d) => !d.path).map((d) => this.textOf(d)).filter((t) => t.length > 0);
+    await this.writeBackup(JSON.stringify({ docs: texts.map((text) => ({ text })) }));
+  }
+
+  /** The user chose to quit without keeping their untitled work. */
+  async discardUntitledBackup(): Promise<void> {
+    clearTimeout(this.backupTimer);
+    await this.writeBackup(NO_BACKUP);
+  }
+
+  private async writeBackup(json: string): Promise<void> {
+    if (json === this.lastBackup) return;
+    this.lastBackup = json;
+    await this.backup.write(json).catch(() => {});
+  }
+
+  private async restoreUntitled(): Promise<Doc | null> {
+    const raw = await this.backup.read().catch(() => null);
+    if (!raw) return null;
+    let texts: string[] = [];
+    try {
+      const parsed = JSON.parse(raw) as { docs?: { text?: unknown }[] };
+      texts = (parsed.docs ?? []).map((d) => d.text).filter((t): t is string => typeof t === "string" && t.length > 0);
+    } catch {
+      return null;
+    }
+    let last: Doc | null = null;
+    for (const text of texts) {
+      last = { id: this.nextId++, path: null, saved: "", state: this.editor.freshState(text), mtime: null, conflict: false };
+      const doc = last;
+      this.docs.update((l) => [...l, doc]);
+    }
+    this.lastBackup = JSON.stringify({ docs: texts.map((text) => ({ text })) });
+    return last;
+  }
 
   private queueWrite(doc: Doc, fn: () => Promise<void>): Promise<void> {
     const prev = this.writes.get(doc.id) ?? Promise.resolve();
@@ -415,6 +485,7 @@ export class Documents {
       open: this.docs().map((d) => d.path).filter((p): p is string => !!p),
       active: this.active()?.path ?? null,
     });
+    void this.backupUntitled();
   }
 
   sessionFolder(): string | null {
@@ -425,9 +496,11 @@ export class Documents {
   async restore(): Promise<boolean> {
     const s = this.session();
     if (inTauri()) for (const p of s.open) await this.open(p);
+    const untitled = await this.restoreUntitled();
     const active = s.active && this.find(s.active);
     if (active) this.activate(active);
-    const restored = this.docs().some((d) => d.path);
+    else if (untitled) this.activate(untitled);
+    const restored = this.docs().some((d) => d.path) || !!untitled;
     if (!this.docs().length) this.newUntitled(true);
     this.restoring = false;
     this.persist();

@@ -36,6 +36,9 @@ export interface ScenarioHost {
   undo(): void;
   save(): Promise<void>;
   dirty(): boolean;
+  newFile(): void;
+  /** Text of every untitled document that is open. */
+  untitled(): string[];
 }
 
 type Step =
@@ -56,6 +59,8 @@ type Step =
   | { type: string }
   | { undo: number }
   | { save: true }
+  | { newFile: true }
+  | { untitled: true }
   | { waitDiagnostics: number; atLeast?: number };
 
 interface Scenario {
@@ -148,6 +153,11 @@ export async function runScenario(raw: string, host: ScenarioHost): Promise<void
       } else if ("save" in step) {
         await host.save();
         await log(`save; dirty ${host.dirty()}`);
+      } else if ("newFile" in step) {
+        host.newFile();
+        await log("newFile");
+      } else if ("untitled" in step) {
+        await log(`untitled ${JSON.stringify(host.untitled())}`);
       } else if ("waitDiagnostics" in step) {
         const want = step.atLeast ?? 1;
         const count = () => host.lsp.allDiagnostics().length;

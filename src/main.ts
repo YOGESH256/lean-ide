@@ -1025,6 +1025,7 @@ docs.onClosed = (doc) => {
 editor.onChange(() => {
   const doc = docs.current;
   if (!doc) return;
+  if (!doc.path) docs.noteUntitledEdit();
   clearTimeout(autosaveTimers.get(doc.id));
   autosaveTimers.set(
     doc.id,
@@ -1057,7 +1058,10 @@ void onCloseRequested(async () => {
   const dirty = docs.docs().filter((d) => docs.isDirty(d));
   if (!dirty.length) return true;
   const save = await askDialog(`Save ${dirty.length === 1 ? "your untitled file" : `${dirty.length} unsaved files`} before closing?`, "Unsaved changes");
-  if (!save) return true;
+  if (!save) {
+    await docs.discardUntitledBackup();
+    return true;
+  }
   for (const d of dirty) if (!(await docs.save(d))) return false;
   return true;
 });
@@ -1150,6 +1154,8 @@ void (async () => {
         undo: () => void editor.actions.undo(),
         save: () => docs.save().then(() => {}),
         dirty: () => editor.dirty(),
+        newFile: () => void docs.newUntitled(),
+        untitled: () => docs.docs().filter((d) => !d.path && !d.placeholder).map((d) => docs.textOf(d)),
       });
     } else if (devMarker) {
       await files.openFolder(devMarker);

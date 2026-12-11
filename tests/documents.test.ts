@@ -84,3 +84,59 @@ test("applyRewrite refuses when the buffer moved on since the tool ran", async (
   assert.equal(docs.applyRewrite(a, "x = 1\n", "x = 1"), true);
   assert.equal(ed.getCode(), "x = 1\n");
 });
+
+function memoryBackup(initial: string | null = null) {
+  const store = { json: initial, writes: 0 };
+  return { store, read: async () => store.json, write: async (j: string) => void ((store.json = j), store.writes++) };
+}
+
+test("untitled text is backed up and comes back on the next launch", async () => {
+  const backup = memoryBackup();
+  const ed = fakeEditor();
+  const docs = new Documents(ed as never, () => {}, () => ".py", backup);
+  await docs.restore();
+  ed.text("print('not saved anywhere')\n");
+  await docs.backupUntitled();
+  assert.deepEqual(JSON.parse(backup.store.json!), { docs: [{ text: "print('not saved anywhere')\n" }] });
+
+  // Next launch: a new model reading the same store.
+  const ed2 = fakeEditor();
+  const docs2 = new Documents(ed2 as never, () => {}, () => ".py", backup);
+  assert.equal(await docs2.restore(), true);
+  assert.equal(docs2.docs().length, 1);
+  assert.equal(docs2.current?.path, null);
+  assert.equal(ed2.getCode(), "print('not saved anywhere')\n");
+  assert.equal(docs2.isDirty(), true);
+});
+
+test("the backup empties when the untitled document is closed or discarded at quit", async () => {
+  const backup = memoryBackup();
+  const ed = fakeEditor();
+  const docs = new Documents(ed as never, () => {}, () => ".py", backup);
+  await docs.restore();
+  ed.text("scratch");
+  await docs.backupUntitled();
+  await docs.close(); // confirm() is false: discard
+  await docs.backupUntitled();
+  assert.deepEqual(JSON.parse(backup.store.json!), { docs: [] });
+
+  ed.text("again");
+  await docs.backupUntitled();
+  await docs.discardUntitledBackup();
+  assert.deepEqual(JSON.parse(backup.store.json!), { docs: [] });
+});
+
+test("an unchanged backup is not rewritten, and a broken backup file is ignored", async () => {
+  const backup = memoryBackup();
+  const ed = fakeEditor();
+  const docs = new Documents(ed as never, () => {}, () => ".py", backup);
+  await docs.restore();
+  ed.text("x");
+  await docs.backupUntitled();
+  await docs.backupUntitled();
+  assert.equal(backup.store.writes, 1);
+
+  const broken = new Documents(fakeEditor() as never, () => {}, () => ".py", memoryBackup("{not json"));
+  assert.equal(await broken.restore(), false);
+  assert.equal(broken.docs().length, 1);
+});
