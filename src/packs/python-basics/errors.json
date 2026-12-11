@@ -1,6 +1,6 @@
 {
   "parse": {
-    "lastLine": "^([A-Za-z_][\\w.]*?(?:Error|Exception|Interrupt|Exit|Warning))(?::\\s*(.*))?$",
+    "lastLine": "^((?:[A-Za-z_]\\w*\\.)*(?:[A-Za-z_]\\w*(?:Error|Exception|Interrupt|Exit|Warning)|[A-Z]\\w*(?=: )))(?::\\s*(.*))?$",
     "fileLine": "File \"([^\"]+)\", line (\\d+)",
     "ignorePaths": [
       "<frozen",

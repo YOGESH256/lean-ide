@@ -14,11 +14,12 @@ lives in `examples/js-basics/`.
 | --- | --- |
 | `id` | lowercase letters, digits, dashes. Folder name on install. |
 | `name`, `version`, `description` | shown in the Packs panel |
-| `language.grammar` | `python`, `javascript` or `plain`. Highlighting is loaded by name from the core's registry. |
+| `language.grammar` | `python`, `javascript`, `typescript`, `jsx`, `tsx` or `plain`. Highlighting is loaded by name from the core's registry. |
 | `language.extensions` | files the pack owns, e.g. `[".py"]`. Others open as plain text. |
 | `language.keywords`, `builtins`, `snippets` | completion source |
 | `runtime.command` | argv to run the current file. `{file}` and `{dir}` are substituted. `argv[0]` resolves to `packs/<id>/runtime/bin/<name>` first, then PATH. |
 | `runtime.syntaxCheck` | optional argv; gets the source on stdin, prints a JSON list of `{line, col, message, kind}` |
+| `runtime.env` | optional map of environment variables set on every process the pack starts (run, syntax check, language server, tests, debugger), e.g. `{"PYTHONUNBUFFERED": "1"}` |
 | `commands[]` | palette entries: `id`, `title`, `argv`, optional `feature` gate, `shortcut`, `needsFile`, `prompt` (value replaces `{input}`), `ifMissing` (`message` + `installArgv` for a one-click install) |
 | `features[]` | gates that lessons unlock: `{id, title}` |
 
@@ -49,8 +50,10 @@ the editor), `noError` (last run exited 0). Steps check automatically after ever
 ## errors.json
 
 `parse.lastLine`: regex over the last non-empty stderr line, group 1 = error class, group 2 = message.
-`parse.fileLine`: regex that finds `path` (group 1) and `line` (group 2) in a traceback frame; the last
-match not under `parse.ignorePaths` is the learner's line.
+`parse.fileLine`: regex that finds `path` (group 1) and `line` (group 2) in a traceback frame. Frames
+under `parse.ignorePaths` are skipped.
+`parse.frame`: which remaining frame is the failing line. `"last"` (default) for runtimes that print
+the deepest frame last, like Python; `"first"` for those that print it first, like Node.
 `explanations`: keyed by error class, each `{summary, why, fix}`. Templates take `{message}` and
 `{name}` (the first quoted token in the message). `fallback` covers everything else.
 

@@ -50,7 +50,7 @@ pub struct SyntaxIssue {
     kind: String,
 }
 
-fn base_command(argv: &[String], cwd: Option<&str>) -> Result<Command, String> {
+fn base_command(argv: &[String], cwd: Option<&str>, env: Option<&HashMap<String, String>>) -> Result<Command, String> {
     let (program, args) = argv.split_first().ok_or("Empty command")?;
     let mut cmd = Command::new(program);
     cmd.args(args);
@@ -58,15 +58,18 @@ fn base_command(argv: &[String], cwd: Option<&str>) -> Result<Command, String> {
         cmd.current_dir(dir);
     }
     // A minimal, predictable environment: the pack's runtime should not pick up the user's
-    // shell customisations. PATH is kept so system runtimes resolve their own helpers.
+    // shell customisations. PATH is the app's search path so runtimes resolve their own helpers;
+    // anything language-specific comes from the pack (`runtime.env`).
     cmd.env_clear();
-    for key in ["PATH", "HOME", "USER", "LANG", "TMPDIR", "SystemRoot", "USERPROFILE", "TEMP"] {
+    for key in ["HOME", "USER", "LANG", "TMPDIR", "SystemRoot", "USERPROFILE", "TEMP"] {
         if let Ok(v) = std::env::var(key) {
             cmd.env(key, v);
         }
     }
-    cmd.env("PYTHONIOENCODING", "utf-8");
-    cmd.env("PYTHONUNBUFFERED", "1");
+    cmd.env("PATH", crate::paths::path_env(None));
+    for (k, v) in env.into_iter().flatten() {
+        cmd.env(k, v);
+    }
     // Own process group, so Stop can take the whole tree (a script that spawned helpers) with it.
     #[cfg(unix)]
     {
@@ -152,10 +155,10 @@ fn kill_tree(child: &mut Child) {
 }
 
 #[tauri::command]
-pub async fn run_program(app: AppHandle, runs: State<'_, Runs>, run_id: u64, argv: Vec<String>, cwd: Option<String>, pack_id: String) -> Result<RunResult, String> {
+pub async fn run_program(app: AppHandle, runs: State<'_, Runs>, run_id: u64, argv: Vec<String>, cwd: Option<String>, pack_id: String, env: Option<HashMap<String, String>>) -> Result<RunResult, String> {
     let _ = pack_id; // Reserved: per-pack sandbox policy lands with third-party packs.
     let start = Instant::now();
-    let mut cmd = base_command(&argv, cwd.as_deref())?;
+    let mut cmd = base_command(&argv, cwd.as_deref(), env.as_ref())?;
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", argv[0]))?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
@@ -233,10 +236,10 @@ pub fn kill_run(runs: State<'_, Runs>, run_id: u64) -> Result<(), String> {
 
 /// Runs a pack's syntax checker with the code on stdin. The checker prints a JSON list of issues.
 #[tauri::command]
-pub async fn check_syntax(argv: Vec<String>, code: String, pack_id: String) -> Result<Vec<SyntaxIssue>, String> {
+pub async fn check_syntax(argv: Vec<String>, code: String, pack_id: String, env: Option<HashMap<String, String>>) -> Result<Vec<SyntaxIssue>, String> {
     let _ = pack_id;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cmd = base_command(&argv, None)?;
+        let mut cmd = base_command(&argv, None, env.as_ref())?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
         if let Some(mut stdin) = child.stdin.take() {

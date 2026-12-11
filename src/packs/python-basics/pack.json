@@ -138,7 +138,11 @@
       "{env}",
       "-c",
       "import ast,sys,json\nsrc=sys.stdin.read()\ntry:\n ast.parse(src)\n print('[]')\nexcept SyntaxError as e:\n print(json.dumps([{'line':e.lineno or 1,'col':e.offset or 1,'message':e.msg,'kind':type(e).__name__}]))"
-    ]
+    ],
+    "env": {
+      "PYTHONIOENCODING": "utf-8",
+      "PYTHONUNBUFFERED": "1"
+    }
   },
   "commands": [
     {
@@ -169,7 +173,7 @@
     },
     {
       "id": "install",
-      "title": "Install package\u2026",
+      "title": "Install package…",
       "feature": "packages",
       "prompt": "Package name to install (for example: requests)",
       "argv": [

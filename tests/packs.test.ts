@@ -156,6 +156,8 @@ suite("python-basics", {
     { name: "AttributeError", code: "x = None\nx.go()\n", kind: "AttributeError", line: 2, explained: true },
     { name: "RecursionError", code: "def f():\n    return f()\n\nf()\n", kind: "RecursionError", line: 2, explained: true },
     { name: "input() with stdin closed", code: 'name = input("name? ")\n', kind: "EOFError", line: 1, explained: true },
+    { name: "the learner's own exception class", code: "class Boom(Exception):\n    pass\n\nraise Boom('x')\n", kind: "Boom", line: 4, explained: false },
+    { name: "an exception with no message still gets its line", code: "class Boom(Exception):\n    pass\n\nraise Boom\n", kind: "Error", line: 4 },
   ],
   syntax: { good: "x = 1\nprint(x)\n", bad: 'x = 1\nprint("hi"\n', badLine: 2 },
 });
@@ -175,6 +177,34 @@ suite("js-basics", {
     { name: "SyntaxError", code: 'console.log("a");\nconsole.log("hi";\n', kind: "SyntaxError", line: 2, explained: true },
     { name: "throw new Error", code: 'const a = 1;\nthrow new Error("boom");\n', kind: "Error", line: 2 },
     { name: "RangeError", code: "const a = 1;\nnew Array(-1);\n", kind: "RangeError", line: 2 },
+    // Node prints the deepest frame first; the line is where it failed, not where it was called from.
+    { name: "error inside a called function", code: "function f() {\n  return nope + 1;\n}\n\nconsole.log(f());\n", kind: "ReferenceError", line: 2, explained: true },
+    { name: "rejected promise", code: 'async function g() {\n  throw new TypeError("bad");\n}\ng();\n', kind: "TypeError", line: 2, explained: true },
   ],
   syntax: { good: "const x = 1;\nconsole.log(x);\n", bad: 'const x = 1;\nconsole.log("hi";\n', badLine: 2 },
+});
+
+test("a program that only writes to stderr is not mistaken for an exception class", async () => {
+  const python = await buildPack(readPack("src/packs/python-basics"));
+  const e = python.diagnostics.parse("Oops\n")!;
+  assert.equal(e.kind, "Error");
+  assert.equal(e.message, "Oops");
+});
+
+test("{env} comes from the selected environment, then the pack's fallback, and is never guessed", () => {
+  const base = { envHome: null, root: null, file: "/p/a.rb" };
+  assert.deepEqual(fillArgv(["{env}", "{file}"], { ...base, env: "/p/.venv/bin/ruby", envFallback: "ruby" }), ["/p/.venv/bin/ruby", "/p/a.rb"]);
+  assert.deepEqual(fillArgv(["{env}", "{file}"], { ...base, env: null, envFallback: "ruby" }), ["ruby", "/p/a.rb"]);
+  assert.deepEqual(fillArgv(["{env}", "{file}"], { ...base, env: null }), ["{env}", "/p/a.rb"]);
+});
+
+test("a pack can name the TypeScript grammars and set variables for its processes", async () => {
+  const files = readPack("examples/js-basics");
+  for (const grammar of ["typescript", "jsx", "tsx"]) {
+    const pack = await buildPack({ ...files, pack: { ...files.pack, language: { ...files.pack.language, grammar }, runtime: { ...files.pack.runtime, env: { NODE_NO_WARNINGS: "1" } } } });
+    assert.deepEqual(pack.runtime.env, { NODE_NO_WARNINGS: "1" });
+  }
+  const bad = { ...files, errors: { ...files.errors, parse: { ...files.errors.parse, frame: "middle" as "first" } } };
+  assert.ok(validatePack(bad).some((p) => p.includes("parse.frame")));
+  assert.deepEqual((await buildPack(readPack("src/packs/python-basics"))).runtime.env, { PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" });
 });

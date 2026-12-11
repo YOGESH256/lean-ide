@@ -1,4 +1,4 @@
-// The domain pack contract. A pack fills exactly these six slots and nothing else.
+// The domain pack contract. A pack fills exactly these seven slots and nothing else.
 // The core knows no language: everything domain-specific lives behind these interfaces.
 
 import type { Extension } from "@codemirror/state";
@@ -31,6 +31,8 @@ export interface RuntimeSlot {
   syntaxCheck: string[] | null;
   /** Human-readable name, e.g. "Python 3.13". */
   label: string;
+  /** Environment variables for every process the pack starts. */
+  env: Record<string, string>;
 }
 
 export interface RawError {

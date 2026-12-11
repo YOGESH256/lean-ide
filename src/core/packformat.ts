@@ -1,5 +1,5 @@
 // Data-only pack format. A pack is a folder with pack.json, lessons.json and errors.json.
-// No code ships in a pack: the core turns these files into the six slots. Grammars are
+// No code ships in a pack: the core turns these files into the seven slots. Grammars are
 // loaded lazily by name from a small registry, so the core bundle carries none of them.
 
 import type { Extension } from "@codemirror/state";
@@ -16,7 +16,7 @@ export interface PackSpec {
   description: string;
   sizeBytes?: number;
   language: {
-    /** Registry key: "python", "javascript", or "plain". */
+    /** Registry key; see GRAMMARS below ("python", "javascript", "typescript", "jsx", "tsx", "plain"). */
     grammar: string;
     extensions: string[];
     lineComment?: string;
@@ -29,6 +29,8 @@ export interface PackSpec {
     /** argv with {file} and {dir} placeholders; argv[0] is resolved bundled-first, then PATH. */
     command: string[];
     syntaxCheck?: string[] | null;
+    /** Environment variables set on every process the pack starts (run, syntax check, tools). */
+    env?: Record<string, string>;
   };
   commands?: {
     id: string;
@@ -55,8 +57,13 @@ export interface ErrorsSpec {
   parse: {
     /** Regex with groups: 1 = error class, 2 = message. Tested against the last non-empty stderr line. */
     lastLine: string;
-    /** Regex with groups: 1 = file path, 2 = line number. Last match in the user's file wins. */
+    /** Regex with groups: 1 = file path, 2 = line number, matched against every stderr line. */
     fileLine: string;
+    /**
+     * Which matching frame is the failing line. Python prints the deepest frame last ("last", the
+     * default); JavaScript runtimes print it first ("first").
+     */
+    frame?: "first" | "last";
     /** Substrings marking frames that belong to the runtime, not the learner. */
     ignorePaths: string[];
   };
@@ -84,6 +91,9 @@ export interface PackFiles {
 const GRAMMARS: Record<string, () => Promise<Extension>> = {
   python: () => import("@codemirror/lang-python").then((m) => m.python()),
   javascript: () => import("@codemirror/lang-javascript").then((m) => m.javascript()),
+  typescript: () => import("@codemirror/lang-javascript").then((m) => m.javascript({ typescript: true })),
+  jsx: () => import("@codemirror/lang-javascript").then((m) => m.javascript({ jsx: true })),
+  tsx: () => import("@codemirror/lang-javascript").then((m) => m.javascript({ typescript: true, jsx: true })),
   plain: async () => [],
 };
 
@@ -115,6 +125,10 @@ export function validatePack(files: PackFiles): string[] {
   if (!p.runtime?.command?.length) problems.push("pack.json: runtime.command is required");
   if (!Array.isArray(files.lessons?.lessons)) problems.push("lessons.json: lessons must be a list");
   if (!files.errors?.parse?.lastLine) problems.push("errors.json: parse.lastLine is required");
+  const frame = files.errors?.parse?.frame;
+  if (frame !== undefined && frame !== "first" && frame !== "last") problems.push('errors.json: parse.frame must be "first" or "last"');
+  const env = p.runtime?.env;
+  if (env !== undefined && (typeof env !== "object" || env === null || Object.values(env).some((v) => typeof v !== "string"))) problems.push("pack.json: runtime.env must map names to strings");
   const t = p.tooling;
   if (t) {
     if (t.environments && (!t.environments.folders || !t.environments.binary)) problems.push("pack.json: tooling.environments needs folders and binary");
@@ -164,7 +178,8 @@ export async function buildPack(files: PackFiles): Promise<Pack> {
 
   const lastLine = new RegExp(files.errors.parse.lastLine);
   const fileLine = new RegExp(files.errors.parse.fileLine);
-  const ignore = files.errors.parse.ignorePaths;
+  const ignore = files.errors.parse.ignorePaths ?? [];
+  const firstFrame = files.errors.parse.frame === "first";
 
   const manifest: PackManifest = { id: spec.id, name: spec.name, version: spec.version, description: spec.description, sizeBytes: spec.sizeBytes ?? 0 };
 
@@ -184,7 +199,7 @@ export async function buildPack(files: PackFiles): Promise<Pack> {
         return { from: word.from, options: [...completions, ...[...local].map((l) => ({ label: l, type: "variable" }))], validFor: /^\w*$/ };
       },
     },
-    runtime: { label: spec.runtime.label, command: spec.runtime.command, syntaxCheck: spec.runtime.syntaxCheck ?? null },
+    runtime: { label: spec.runtime.label, command: spec.runtime.command, syntaxCheck: spec.runtime.syntaxCheck ?? null, env: spec.runtime.env ?? {} },
     diagnostics: {
       parse(stderr: string): RawError | null {
         const text = stderr.trim();
@@ -193,14 +208,17 @@ export async function buildPack(files: PackFiles): Promise<Pack> {
         // The class line is usually last, but some runtimes append a footer (Node prints its version).
         let m: RegExpMatchArray | null = null;
         for (let i = lines.length - 1; i >= 0 && !m; i--) m = lines[i].trim().match(lastLine);
-        if (!m) {
-          const last = [...lines].reverse().find((l) => l.trim())?.trim() ?? "";
-          return { kind: "Error", message: last, line: null, raw: text };
-        }
+        // The failing line is found whether or not the class was recognised.
         let line: number | null = null;
         for (const l of lines) {
           const fm = l.match(fileLine);
-          if (fm && !ignore.some((p) => fm[1].includes(p))) line = Number(fm[2]);
+          if (!fm || ignore.some((p) => fm[1].includes(p))) continue;
+          line = Number(fm[2]);
+          if (firstFrame) break;
+        }
+        if (!m) {
+          const last = [...lines].reverse().find((l) => l.trim())?.trim() ?? "";
+          return { kind: "Error", message: last, line, raw: text };
         }
         return { kind: m[1].split(".").pop()!, message: m[2] ?? "", line, raw: text };
       },

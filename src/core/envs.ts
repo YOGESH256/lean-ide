@@ -80,7 +80,8 @@ export class Environments {
 
   createArgv(): string[] | null {
     if (!this.spec?.createArgv || !this.root) return null;
-    const base = this.list().find((e) => e.kind !== "project")?.binary ?? this.binary() ?? "python3";
+    const base = this.list().find((e) => e.kind !== "project")?.binary ?? this.binary() ?? this.spec.globalCandidates?.[0];
+    if (!base) return null;
     return this.spec.createArgv.map((a) => a.replace(/\{root\}/g, this.root!).replace(/\{env\}/g, base));
   }
 

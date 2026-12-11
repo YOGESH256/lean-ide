@@ -4,6 +4,7 @@
 mod git;
 mod envs;
 mod packs;
+mod paths;
 mod proc;
 mod run;
 mod workspace;
@@ -104,6 +105,7 @@ pub fn run() {
         .manage(terminal::Terminals::default())
         .setup(|app| {
             mark("setup");
+            paths::warm();
             // The page reveals the window after its first painted frame (no white or dark flash).
             // If the page never gets there, show it anyway so the app is not invisible.
             if let Some(win) = app.get_webview_window("main") {

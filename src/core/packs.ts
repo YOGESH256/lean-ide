@@ -76,7 +76,11 @@ export class Packs {
     this.busy.set(id);
     this.render();
     try {
-      if (inTauri()) await api.installPack(id);
+      if (inTauri()) {
+        const pack = await this.load(entry);
+        if (!(await this.runtimeFound(pack))) throw new Error(`no ${pack.runtime.label} was found on this computer. Install it, then try again.`);
+        await api.installPack(id);
+      }
       this.installed.update((l) => (l.includes(id) ? l : [...l, id]));
       this.notify(`Installed ${entry.manifest.name}`, "ok");
       if (!this.active()) await this.switchTo(id);
@@ -147,14 +151,30 @@ export class Packs {
     }
   }
 
-  async switchTo(id: string): Promise<void> {
-    const entry = this.catalog.find((c) => c.manifest.id === id);
-    if (!entry) return;
+  private async load(entry: CatalogEntry): Promise<Pack> {
+    const id = entry.manifest.id;
     let pack = this.loaded.get(id);
     if (!pack) {
       pack = await entry.load();
       this.loaded.set(id, pack);
     }
+    return pack;
+  }
+
+  /** Whether the program the pack runs files with exists: its bundled copy, or one of its names on PATH. */
+  private async runtimeFound(pack: Pack): Promise<boolean> {
+    const program = pack.runtime.command[0];
+    const names = program === "{env}" ? pack.tooling.environments?.globalCandidates ?? [] : [program];
+    for (const name of names) {
+      if (name.includes("/") || (await api.resolveRuntime(pack.manifest.id, name))) return true;
+    }
+    return names.length === 0;
+  }
+
+  async switchTo(id: string): Promise<void> {
+    const entry = this.catalog.find((c) => c.manifest.id === id);
+    if (!entry) return;
+    const pack = await this.load(entry);
     this.activeId.set(id);
     this.active.set(pack);
     this.onSwitch(pack);

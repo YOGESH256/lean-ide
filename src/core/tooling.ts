@@ -5,6 +5,8 @@
 export interface ToolContext {
   /** Selected environment's interpreter, or null when none is chosen. */
   env: string | null;
+  /** Program to use for {env} when no environment is selected: the pack's first global candidate. */
+  envFallback?: string | null;
   /** The environment's home folder (bin dir parent), or null. */
   envHome: string | null;
   /** Project root, or null when no folder is open. */
@@ -17,7 +19,10 @@ export interface ToolContext {
   tests?: string[];
 }
 
-/** Fills {env} {home} {root} {dir} {file} {report} {tests}. Unknown placeholders are left as is. */
+/**
+ * Fills {env} {home} {root} {dir} {file} {report} {tests}. Unknown placeholders are left as is, and so
+ * is {env} when there is neither a selected environment nor a fallback from the pack.
+ */
 export function fillArgv(argv: string[], ctx: ToolContext): string[] {
   const dir = ctx.file ? ctx.file.slice(0, Math.max(ctx.file.lastIndexOf("/"), ctx.file.lastIndexOf("\\"))) : ctx.root ?? "";
   const out: string[] = [];
@@ -28,7 +33,7 @@ export function fillArgv(argv: string[], ctx: ToolContext): string[] {
     }
     out.push(
       a
-        .replace(/\{env\}/g, ctx.env ?? "python3")
+        .replace(/\{env\}/g, ctx.env ?? ctx.envFallback ?? "{env}")
         .replace(/\{home\}/g, ctx.envHome ?? "")
         .replace(/\{root\}/g, ctx.root ?? dir)
         .replace(/\{dir\}/g, dir)

@@ -29,7 +29,7 @@ import { DebugPane } from "./core/debug/ui";
 import { fillArgv, runOnce, looksMissing, type ToolContext } from "./core/tooling";
 import { flash, ripple, beat, sweep } from "./core/motion";
 import type { InstallHint } from "./core/types";
-import { api, inTauri, askDialog, onDrop, onCloseRequested, onFsChanged, showWindow, watchFullscreen } from "./core/bridge";
+import { api, inTauri, askDialog, onDrop, onCloseRequested, onFsChanged, showWindow, watchFullscreen, setPackEnv } from "./core/bridge";
 import { catalog } from "./packs/catalog";
 import type { Pack, CommandContext } from "./core/types";
 
@@ -152,7 +152,8 @@ const tests = new Tests({
 
 /** Everything a pack tool needs filled into its argv. */
 function toolCtx(): ToolContext {
-  return { env: envs.binary(), envHome: envs.home(), root: files.folder(), file: docs.currentPath() };
+  const envFallback = packs.active()?.tooling.environments?.globalCandidates?.[0] ?? null;
+  return { env: envs.binary(), envHome: envs.home(), envFallback, root: files.folder(), file: docs.currentPath() };
 }
 
 /** One shared "this tool is missing" path: a note in the output with a one-click install. */
@@ -318,6 +319,7 @@ function syncLanguageServer(): void {
 
 function applyPack(pack: Pack | null): void {
   unregisterOwner("pack");
+  setPackEnv(pack?.runtime.env ?? {});
   if (!pack) {
     editor.setLanguage(null, null);
     output.setPack(null, null);

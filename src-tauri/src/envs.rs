@@ -42,7 +42,6 @@ pub struct EnvInfo {
 fn version_of(binary: &Path, argv: &[String]) -> Option<String> {
     let mut cmd = Command::new(binary);
     cmd.args(argv);
-    cmd.env("PYTHONIOENCODING", "utf-8");
     let child = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
     // Bounded: a hung interpreter must not freeze discovery.
     let start = std::time::Instant::now();
@@ -126,13 +125,8 @@ pub fn discover_envs(root: Option<String>, spec: EnvSpec) -> Vec<EnvInfo> {
             }
         }
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/Library/Frameworks/Python.framework/Versions/Current/bin"] {
-        dirs.push(PathBuf::from(extra));
-    }
     for name in &spec.global_candidates {
-        for d in &dirs {
+        for d in crate::paths::dirs() {
             let bin = d.join(name);
             if bin.is_file() {
                 push(bin, d.clone(), "global", name.clone());

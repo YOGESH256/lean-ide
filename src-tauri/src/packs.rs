@@ -36,11 +36,9 @@ pub fn install_pack(app: AppHandle, pack_id: String) -> Result<(), String> {
     valid_id(&pack_id)?;
     let dir = packs_dir(&app)?.join(&pack_id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // A bundled runtime would be downloaded and unpacked into `dir/runtime` here.
-    // Until the registry exists, the pack uses a runtime found on PATH, and install verifies one exists.
-    if pack_id == "python-basics" && find_on_path("python3").is_none() && !dir.join("runtime/bin/python3").exists() {
-        return Err("No Python 3 found on this machine. Install Python from python.org, then try again.".into());
-    }
+    // A bundled runtime would be downloaded and unpacked into `dir/runtime` here. Until then the
+    // pack uses a runtime found on the search path; the frontend checks one exists before calling
+    // this, from the pack's own data (see Packs.install).
     std::fs::write(dir.join("installed"), b"1").map_err(|e| e.to_string())
 }
 
@@ -129,24 +127,5 @@ pub fn resolve_runtime(app: AppHandle, pack_id: String, program: String) -> Resu
     if bundled.exists() {
         return Ok(Some(bundled.to_string_lossy().to_string()));
     }
-    Ok(find_on_path(&program).map(|p| p.to_string_lossy().to_string()))
-}
-
-fn find_on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    // GUI apps on macOS get a minimal PATH; add the usual install locations.
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/Library/Frameworks/Python.framework/Versions/Current/bin"] {
-        dirs.push(PathBuf::from(extra));
-    }
-    let names: Vec<String> = if cfg!(windows) { vec![format!("{program}.exe"), program.to_string()] } else { vec![program.to_string()] };
-    for dir in dirs {
-        for name in &names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    Ok(crate::paths::find_program(&program).map(|p| p.to_string_lossy().to_string()))
 }

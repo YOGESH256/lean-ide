@@ -37,16 +37,6 @@ fn default_shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".to_string())
 }
 
-fn sane_path() -> String {
-    let mut parts: Vec<String> = std::env::var("PATH").map(|p| p.split(':').map(String::from).collect()).unwrap_or_default();
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
-        if !parts.iter().any(|p| p == extra) {
-            parts.push(extra.to_string());
-        }
-    }
-    parts.join(":")
-}
-
 #[tauri::command]
 pub fn term_open(app: AppHandle, terms: State<'_, Terminals>, id: u64, cwd: Option<String>, cols: u16, rows: u16, env: Option<std::collections::HashMap<String, String>>) -> Result<(), String> {
     let pty_system = native_pty_system();
@@ -68,11 +58,8 @@ pub fn term_open(app: AppHandle, terms: State<'_, Terminals>, id: u64, cwd: Opti
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     // The project's environment (a venv's bin dir, VIRTUAL_ENV) goes in front so the shell starts activated.
-    let mut path = sane_path();
+    let path = crate::paths::path_env(env.as_ref().and_then(|e| e.get("PATH_PREPEND")).map(String::as_str));
     if let Some(e) = &env {
-        if let Some(prepend) = e.get("PATH_PREPEND") {
-            path = format!("{prepend}:{path}");
-        }
         for (k, v) in e {
             if k != "PATH_PREPEND" {
                 cmd.env(k, v);

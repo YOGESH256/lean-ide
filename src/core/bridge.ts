@@ -17,6 +17,13 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return tauriInvoke<T>(cmd, args);
 }
 
+/** Variables the active pack sets on every process it starts (pack.json runtime.env). */
+let packEnv: Record<string, string> = {};
+export function setPackEnv(env: Record<string, string>): void {
+  packEnv = env;
+}
+const withPackEnv = (env?: Record<string, string>): Record<string, string> => ({ ...packEnv, ...(env ?? {}) });
+
 export interface GitFile {
   path: string;
   /** "M" modified, "A" added, "D" deleted, "R" renamed, "?" untracked, "C" conflict. */
@@ -72,12 +79,12 @@ export const api = {
   listDir: (path: string) => invoke<{ name: string; path: string; isDir: boolean }[]>("list_dir", { path }),
   /** Starts a program. Output arrives on the "run-output" event; the promise resolves with the final result. */
   runProgram: (runId: number, argv: string[], cwd: string | null, packId: string) =>
-    invoke<RunResult>("run_program", { runId, argv, cwd, packId }),
+    invoke<RunResult>("run_program", { runId, argv, cwd, packId, env: withPackEnv() }),
   killRun: (runId: number) => invoke<void>("kill_run", { runId }),
   writeStdin: (runId: number, text: string) => invoke<void>("write_stdin", { runId, text }),
   closeStdin: (runId: number) => invoke<void>("close_stdin", { runId }),
   checkSyntax: (argv: string[], code: string, packId: string) =>
-    invoke<SyntaxIssue[]>("check_syntax", { argv, code, packId }),
+    invoke<SyntaxIssue[]>("check_syntax", { argv, code, packId, env: withPackEnv() }),
   installedPacks: () => invoke<string[]>("installed_packs"),
   installPack: (packId: string) => invoke<void>("install_pack", { packId }),
   removePack: (packId: string) => invoke<void>("remove_pack", { packId }),
@@ -111,7 +118,7 @@ export const api = {
   pathExists: (path: string) => invoke<boolean>("path_exists", { path }),
   readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
   // long-lived helper processes (language servers, debug adapters, test runs)
-  procSpawn: (id: string, argv: string[], cwd: string | null, env?: Record<string, string>) => invoke<number>("proc_spawn", { id, argv, cwd, env: env ?? null }),
+  procSpawn: (id: string, argv: string[], cwd: string | null, env?: Record<string, string>) => invoke<number>("proc_spawn", { id, argv, cwd, env: withPackEnv(env) }),
   procWrite: (id: string, data: string) => invoke<void>("proc_write", { id, data }),
   procKill: (id: string) => invoke<void>("proc_kill", { id }),
   procRunning: (id: string) => invoke<boolean>("proc_running", { id }),

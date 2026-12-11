@@ -2,8 +2,8 @@
   "parse": {
     "lastLine": "^([A-Za-z]*Error)(?::\\s*(.*))?$",
     "fileLine": "(?:^\\s*at .*?\\(?|^)([^()\\s]+?\\.m?js):(\\d+)(?::\\d+)?\\)?$",
+    "frame": "first",
     "ignorePaths": [
-    
       "node:internal",
       "node_modules"
     ]

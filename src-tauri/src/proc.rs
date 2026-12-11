@@ -53,8 +53,8 @@ fn pump<R: Read + Send + 'static>(mut reader: R, id: String, stream: &'static st
     });
 }
 
-/// Starts a helper. `env` entries are added on top of a minimal environment; PATH gets the
-/// usual extra bins so tools installed by Homebrew or pip resolve for a GUI app.
+/// Starts a helper. `env` entries are added on top of a minimal environment; PATH is the app's
+/// search path (see paths.rs), with `PATH_PREPEND` in front when the caller passes one.
 #[tauri::command(async)]
 pub fn proc_spawn(app: AppHandle, procs: State<'_, Procs>, id: String, argv: Vec<String>, cwd: Option<String>, env: Option<HashMap<String, String>>) -> Result<u32, String> {
     if procs.children.lock().unwrap().contains_key(&id) {
@@ -72,16 +72,8 @@ pub fn proc_spawn(app: AppHandle, procs: State<'_, Procs>, id: String, argv: Vec
             cmd.env(key, v);
         }
     }
-    let base_path = std::env::var("PATH").unwrap_or_default();
-    let mut path = format!("/opt/homebrew/bin:/usr/local/bin:{base_path}");
-    if let Some(e) = &env {
-        if let Some(extra) = e.get("PATH_PREPEND") {
-            path = format!("{extra}:{path}");
-        }
-    }
-    cmd.env("PATH", path);
-    cmd.env("PYTHONIOENCODING", "utf-8");
-    cmd.env("PYTHONUNBUFFERED", "1");
+    let prepend = env.as_ref().and_then(|e| e.get("PATH_PREPEND")).map(String::as_str);
+    cmd.env("PATH", crate::paths::path_env(prepend));
     if let Some(e) = env {
         for (k, v) in e {
             if k != "PATH_PREPEND" {

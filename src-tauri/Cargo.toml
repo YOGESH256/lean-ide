@@ -22,6 +22,9 @@ notify = "7"
 trash = "5"
 portable-pty = "0.8"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Binary size first (release gate: installer under 15 MB).
 [profile.release]
 opt-level = "s"
