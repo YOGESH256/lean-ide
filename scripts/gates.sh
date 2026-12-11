@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Release gates from the product brief. Fails if any is missed.
-#   installer under 15 MB (excluding packs), cold start under 500 ms, idle memory under 100 MB.
+# Release gates from docs/BRIEF-v2.md. Fails if any is missed.
+#   installer under 20 MB (excluding packs), cold start to interactive under 1 s, idle memory under 150 MB.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
-MAX_INSTALLER_MB=15
-MAX_START_MS=500
-MAX_IDLE_MB=100
+MAX_INSTALLER_MB=20
+MAX_START_MS=1000
+MAX_IDLE_MB=150
 
 echo "== build release"
 pnpm exec tauri build --no-bundle >/dev/null 2>&1 || pnpm exec tauri build --no-bundle
