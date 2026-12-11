@@ -318,6 +318,9 @@ function syncLanguageServer(): void {
   const pack = packs.active();
   const cfg = pack?.tooling.languageServer;
   if (!pack || !cfg || !inTauri()) return void lsp.stop();
+  // While environments are being looked up the selection still belongs to the previous folder.
+  // Starting now would start the server twice, and requests in between hit one being replaced.
+  if (pack.tooling.environments && envs.busy()) return;
   if (!envs.binary() && cfg.argv[0] === "{env}") return void lsp.stop();
   void lsp.start(cfg, files.folder(), pack.language.extensions);
 }
@@ -952,6 +955,7 @@ effect(() => {
   packs.active();
   files.folder();
   envs.selected();
+  envs.busy();
   syncLanguageServer();
 });
 effect(() => {

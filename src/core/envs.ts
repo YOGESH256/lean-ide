@@ -30,6 +30,7 @@ export class Environments {
     if (!this.spec || !inTauri()) {
       this.list.set([]);
       this.selected.set(null);
+      this.busy.set(false);
       return;
     }
     this.busy.set(true);
