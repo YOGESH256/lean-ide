@@ -39,6 +39,10 @@ export interface ScenarioHost {
   newFile(): void;
   /** Text of every untitled document that is open. */
   untitled(): string[];
+  /** Stops the running program, as the Stop button does. */
+  stop(): Promise<void>;
+  /** Shows the terminal panel with a shell open; `send` types into it, `text` is what it shows. */
+  terminal: { show(): Promise<void>; send(data: string): void; text(): string };
 }
 
 type Step =
@@ -61,7 +65,9 @@ type Step =
   | { save: true }
   | { newFile: true }
   | { untitled: true }
-  | { waitDiagnostics: number; atLeast?: number };
+  | { waitDiagnostics: number; atLeast?: number }
+  | { flood: number }
+  | { terminal: string; expect: string; wait: number };
 
 interface Scenario {
   folder: string;
@@ -77,6 +83,32 @@ async function until(fn: () => boolean, ms: number): Promise<boolean> {
     await new Promise((r) => setTimeout(r, 100));
   }
   return fn();
+}
+
+/**
+ * Measures how responsive the UI thread is by asking Rust a trivial question over and over: each
+ * answer needs a turn on the UI thread, so the slowest round trip is the longest the app would
+ * have ignored a click. (Timers are no use here: WebKit throttles them in a background window.)
+ */
+function watchResponsiveness(): { end(): Promise<{ pings: number; slowest: number }> } {
+  let pings = 0;
+  let slowest = 0;
+  let on = true;
+  const loop = (async () => {
+    while (on) {
+      const t = performance.now();
+      await api.procRunning("scenario-ping").catch(() => false);
+      slowest = Math.max(slowest, performance.now() - t);
+      pings++;
+    }
+  })();
+  return {
+    async end() {
+      on = false;
+      await loop;
+      return { pings, slowest: Math.round(slowest) };
+    },
+  };
 }
 
 export async function runScenario(raw: string, host: ScenarioHost): Promise<void> {
@@ -158,6 +190,30 @@ export async function runScenario(raw: string, host: ScenarioHost): Promise<void
         await log("newFile");
       } else if ("untitled" in step) {
         await log(`untitled ${JSON.stringify(host.untitled())}`);
+      } else if ("flood" in step) {
+        // Runs the current file (meant to print without end), lets it flood for a while, then
+        // stops it. Reports how responsive the UI thread stayed and how long Stop took.
+        const watch = watchResponsiveness();
+        const t0 = performance.now();
+        const running = host.run();
+        await new Promise((r) => setTimeout(r, step.flood));
+        const waited = Math.round(performance.now() - t0);
+        const t1 = performance.now();
+        await host.stop();
+        await running;
+        const stopMs = Math.round(performance.now() - t1);
+        const w = await watch.end();
+        await log(`flood asked ${step.flood} ms, took ${waited} ms; ${w.pings} round trips to Rust, slowest ${w.slowest} ms; stop took ${stopMs} ms`);
+      } else if ("terminal" in step) {
+        // Types a command into the shell and waits for `expect` to show. The command should
+        // compute the marker (echo done-$((1+1))) so the echo of the typed line does not match.
+        await host.terminal.show();
+        const watch = watchResponsiveness();
+        const t0 = performance.now();
+        host.terminal.send(step.terminal + "\r");
+        const ok = await until(() => host.terminal.text().includes(step.expect), step.wait);
+        const w = await watch.end();
+        await log(`terminal ${JSON.stringify(step.terminal)}: ${ok ? "saw" : "did not see"} ${JSON.stringify(step.expect)} after ${Math.round(performance.now() - t0)} ms; ${w.pings} round trips to Rust, slowest ${w.slowest} ms`);
       } else if ("waitDiagnostics" in step) {
         const want = step.atLeast ?? 1;
         const count = () => host.lsp.allDiagnostics().length;

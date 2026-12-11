@@ -1160,6 +1160,16 @@ void (async () => {
         dirty: () => editor.dirty(),
         newFile: () => void docs.newUntitled(),
         untitled: () => docs.docs().filter((d) => !d.path && !d.placeholder).map((d) => docs.textOf(d)),
+        stop: () => runner.stop(),
+        terminal: {
+          show: async () => {
+            showBottom("terminal");
+            if (!terminal.hasSession()) await terminal.open();
+            await new Promise((r) => setTimeout(r, 1500)); // let the shell print its prompt
+          },
+          send: (data) => terminal.send(data),
+          text: () => terminal.text(),
+        },
       });
     } else if (devMarker) {
       await files.openFolder(devMarker);
