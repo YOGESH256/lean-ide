@@ -210,7 +210,11 @@ async function runProgramArgv(argv: string[], label: string, ifMissing?: Install
   if (ifMissing && result.exitCode !== 0 && looksMissing(result.stderrSeen)) offerInstall(ifMissing, label);
 }
 
+/** What the last Run concluded; read by dev scenarios. */
+let lastRun: { exitCode: number | null; stdout: string; errorKind: string | null; errorLine: number | null } | null = null;
+
 async function runFile(): Promise<void> {
+  lastRun = null;
   const pack = packs.active();
   if (!pack) return notify("Install a pack first.", "err");
   if (docs.isEmpty()) return notify("Open or create a file to run it.", "info");
@@ -233,6 +237,7 @@ async function runFile(): Promise<void> {
   stop();
   if (result.superseded) return;
   const error = output.done(result, result.stderrSeen);
+  lastRun = { exitCode: result.exitCode, stdout: result.stdout, errorKind: error?.kind ?? null, errorLine: error?.line ?? null };
   flash(bottom, result.exitCode === 0 ? "ok" : result.exitCode === null ? "accent" : "err");
   lessons.recordRun({ stdout: result.stdout, error, exitCode: result.exitCode, code: snapshot, lessonId });
   void changes.refresh();
@@ -1131,6 +1136,20 @@ void (async () => {
         envLabel: () => envs.label(),
         format: () => formatCurrent(),
         codeAt: () => editor.lineText(editor.view.state.doc.lineAt(editor.view.state.selection.main.head).number) ?? "",
+        installPack: async (dir) => {
+          await packs.addFromDir(dir, false);
+          return packs.activeId() ?? "";
+        },
+        switchPack: (id) => packs.switchTo(id),
+        activePack: () => packs.activeId(),
+        run: async () => {
+          await runFile();
+          return lastRun;
+        },
+        type: (text) => editor.view.dispatch(editor.view.state.replaceSelection(text), { userEvent: "input.type" }),
+        undo: () => void editor.actions.undo(),
+        save: () => docs.save().then(() => {}),
+        dirty: () => editor.dirty(),
       });
     } else if (devMarker) {
       await files.openFolder(devMarker);

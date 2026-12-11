@@ -1,8 +1,8 @@
 // Dev builds only. A scenario file in the temp dir drives the real desktop app end to end
-// (open a project, wait for the language server, hover, go to definition, run tests, debug) and
-// reports through the Rust debug log, so the native window can be checked without clicking in it.
-// The file is `$TMPDIR/lean-ide-dev-scenario.json`, read once by `dev_open_folder` next to the
-// plain folder marker. Never built into release.
+// (open a project, switch pack, run a file, type, wait for the language server, go to definition,
+// run tests, debug) and reports through the Rust debug log, so the native window can be checked
+// without clicking in it. The scenario is JSON in the LEAN_DEV_OPEN variable, or in the file
+// `$TMPDIR/lean-ide-dev-open` (read once by `dev_open_folder`). Never built into release.
 
 import { api } from "./bridge";
 import type { Signal } from "./store";
@@ -26,6 +26,16 @@ export interface ScenarioHost {
   envLabel(): string;
   format(): Promise<void>;
   codeAt(): string;
+  /** Copies a pack folder into the packs directory without the confirmation dialog, and switches to it. */
+  installPack(dir: string): Promise<string>;
+  switchPack(id: string): Promise<void>;
+  activePack(): string | null;
+  /** Runs the current file and reports what the output panel concluded. */
+  run(): Promise<{ exitCode: number | null; stdout: string; errorKind: string | null; errorLine: number | null } | null>;
+  type(text: string): void;
+  undo(): void;
+  save(): Promise<void>;
+  dirty(): boolean;
 }
 
 type Step =
@@ -39,7 +49,14 @@ type Step =
   | { continue: true }
   | { stopDebug: true }
   | { format: true }
-  | { sleep: number };
+  | { sleep: number }
+  | { installPack: string }
+  | { pack: string }
+  | { run: true }
+  | { type: string }
+  | { undo: number }
+  | { save: true }
+  | { waitDiagnostics: number; atLeast?: number };
 
 interface Scenario {
   folder: string;
@@ -113,6 +130,30 @@ export async function runScenario(raw: string, host: ScenarioHost): Promise<void
         await log("format done");
       } else if ("sleep" in step) {
         await new Promise((r) => setTimeout(r, step.sleep));
+      } else if ("installPack" in step) {
+        const id = await host.installPack(step.installPack);
+        await log(`installPack ${id}; active ${host.activePack()}`);
+      } else if ("pack" in step) {
+        await host.switchPack(step.pack);
+        await log(`pack ${host.activePack()}; env ${host.envLabel() || "(none)"}`);
+      } else if ("run" in step) {
+        const r = await host.run();
+        await log(r ? `run exit ${r.exitCode} stdout ${JSON.stringify(r.stdout.slice(0, 120))} error ${r.errorKind ?? "none"}${r.errorLine ? ` line ${r.errorLine}` : ""}` : "run did not start");
+      } else if ("type" in step) {
+        host.type(step.type);
+        await log(`type ${JSON.stringify(step.type)}; dirty ${host.dirty()}`);
+      } else if ("undo" in step) {
+        for (let i = 0; i < step.undo; i++) host.undo();
+        await log(`undo x${step.undo}; dirty ${host.dirty()}`);
+      } else if ("save" in step) {
+        await host.save();
+        await log(`save; dirty ${host.dirty()}`);
+      } else if ("waitDiagnostics" in step) {
+        const want = step.atLeast ?? 1;
+        const count = () => host.lsp.allDiagnostics().length;
+        const ok = await until(() => (want === 0 ? count() === 0 : count() >= want), step.waitDiagnostics);
+        const first = host.lsp.allDiagnostics()[0] as { line: number; message: string } | undefined;
+        await log(`diagnostics ${count()}${ok ? "" : " (timeout)"}${first ? `: line ${first.line} ${first.message.split("\n")[0]}` : ""}`);
       }
     } catch (e) {
       await log(`step failed ${JSON.stringify(step)}: ${String(e)}`);

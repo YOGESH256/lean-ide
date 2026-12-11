@@ -95,7 +95,11 @@ export class Packs {
   /** Pick a folder holding pack.json, lessons.json and errors.json; validate; copy in; switch to it. */
   async addFromFolder(): Promise<void> {
     const dir = await openFolderDialog();
-    if (!dir) return;
+    if (dir) await this.addFromDir(dir);
+  }
+
+  /** Installs the pack in `dir`. `confirm` false skips the dialog (dev scenarios only). */
+  async addFromDir(dir: string, confirm = true): Promise<void> {
     let files;
     try {
       files = await api.readPackDir(dir);
@@ -106,7 +110,7 @@ export class Packs {
     if (problems.length) return this.notify(`Not a valid pack. ${problems[0]}`, "err");
     const spec = files.pack;
     const runs = spec.runtime.command[0];
-    if (!(await askDialog(`Install "${spec.name}" v${spec.version}? It runs files with "${runs}" and adds ${(spec.commands ?? []).length} commands and ${files.lessons.lessons.length} lessons.`, "Add pack"))) return;
+    if (confirm && !(await askDialog(`Install "${spec.name}" v${spec.version}? It runs files with "${runs}" and adds ${(spec.commands ?? []).length} commands and ${files.lessons.lessons.length} lessons.`, "Add pack"))) return;
     this.busy.set(spec.id);
     this.render();
     try {
