@@ -5,8 +5,8 @@
 // is "ready" the host turns the pack's syntax checker off (editor.setLanguage with a null
 // checker); the server reports syntax errors too.
 
-import { EditorView } from "@codemirror/view";
-import type { Extension } from "@codemirror/state";
+import { EditorView, type ViewUpdate } from "@codemirror/view";
+import type { Extension, Text } from "@codemirror/state";
 import type { CompletionSource } from "@codemirror/autocomplete";
 import { api, inTauri } from "../bridge";
 import { signal, type Signal } from "../store";
@@ -16,8 +16,8 @@ import type { Documents, Doc } from "../documents";
 import type { InstallHint, ToolingSlot } from "../types";
 import { RpcClient } from "./client";
 import {
-  applyDiagnostics, completionSource, definitionClickExtension, firstLocation, fromUri, hoverExtension, offsetToPos, posToOffset, toUri,
-  type Link, type LspDiagnostic, type LspLocation, type LspRange,
+  applyDiagnostics, completionSource, contentChanges, definitionClickExtension, firstLocation, fromUri, hoverExtension, offsetToPos, posToOffset, toUri,
+  type Link, type LspContentChange, type LspDiagnostic, type LspLocation, type LspRange,
 } from "./features";
 import "../lsp.css";
 
@@ -51,7 +51,13 @@ export class LanguageService {
   /** uri -> version for documents the server knows about */
   private open = new Map<string, number>();
   private changeTimer = 0;
-  private pendingChange: { uri: string; text: string } | null = null;
+  /**
+   * Edits not yet sent for one document: range edits when the server takes them, otherwise the
+   * document to send whole. The text is only flattened when the message goes out, not per keystroke.
+   */
+  private pendingChange: { uri: string; edits: LspContentChange[]; full: Text | null } | null = null;
+  /** The server accepts range edits (TextDocumentSyncKind.Incremental). */
+  private incremental = false;
   private diagnostics = new Map<string, LspDiagnostic[]>();
   private missingReported = false;
   private hooked = false;
@@ -99,7 +105,7 @@ export class LanguageService {
 
     try {
       await client.start(fillArgv(config.argv, ctx), root, {});
-      const init = await client.request<{ serverInfo?: { name?: string } }>("initialize", {
+      const init = await client.request<{ serverInfo?: { name?: string }; capabilities?: { textDocumentSync?: number | { change?: number } } }>("initialize", {
         processId: null,
         rootUri: root ? toUri(root) : null,
         rootPath: root,
@@ -122,6 +128,8 @@ export class LanguageService {
       });
       if (this.client !== client) return; // superseded while initializing
       this.serverName.set(init?.serverInfo?.name ?? config.argv[0]);
+      const sync = init?.capabilities?.textDocumentSync;
+      this.incremental = (typeof sync === "number" ? sync : sync?.change) === 2;
       client.notify("initialized", {});
       if (config.settings) client.notify("workspace/didChangeConfiguration", { settings: config.settings });
       this.status.set("ready");
@@ -219,13 +227,21 @@ export class LanguageService {
 
   private closeUri(uri: string): void {
     if (!this.open.has(uri)) return;
+    if (this.pendingChange?.uri === uri) this.pendingChange = null;
     this.open.delete(uri);
     this.diagnostics.delete(uri);
     this.client?.notify("textDocument/didClose", { textDocument: { uri } });
   }
 
-  private scheduleChange(uri: string, text: string): void {
-    this.pendingChange = { uri, text };
+  private scheduleChange(uri: string, u: ViewUpdate): void {
+    // One document at a time: edits to another file send what is waiting first.
+    if (this.pendingChange && this.pendingChange.uri !== uri) this.flushChange();
+    const p = (this.pendingChange ??= { uri, edits: [], full: null });
+    if (this.incremental && !p.full) p.edits.push(...contentChanges(u.changes, u.startState.doc));
+    else {
+      p.full = u.state.doc;
+      p.edits = [];
+    }
     clearTimeout(this.changeTimer);
     this.changeTimer = window.setTimeout(() => this.flushChange(), 150);
   }
@@ -233,10 +249,13 @@ export class LanguageService {
   private flushChange(): void {
     const p = this.pendingChange;
     this.pendingChange = null;
+    clearTimeout(this.changeTimer);
     if (!p || !this.client?.running || !this.open.has(p.uri)) return;
+    const contentChanges = p.full ? [{ text: p.full.toString() }] : p.edits;
+    if (!contentChanges.length) return;
     const version = (this.open.get(p.uri) ?? 1) + 1;
     this.open.set(p.uri, version);
-    this.client.notify("textDocument/didChange", { textDocument: { uri: p.uri, version }, contentChanges: [{ text: p.text }] });
+    this.client.notify("textDocument/didChange", { textDocument: { uri: p.uri, version }, contentChanges });
   }
 
   private activeUri(): string | null {
@@ -292,7 +311,7 @@ export class LanguageService {
           if (d) this.openDoc(d);
           this.applyActiveDiagnostics();
         }
-        if (u.docChanged && uri && this.open.has(uri)) this.scheduleChange(uri, u.state.doc.toString());
+        if (u.docChanged && uri && this.open.has(uri)) this.scheduleChange(uri, u);
       }),
       hoverExtension(link),
       definitionClickExtension(link),
@@ -386,8 +405,8 @@ export class LanguageService {
           if (uri !== activeUri) docs.activate(open);
           const v = this.opts.editor.view;
           const changes = edits.map((e) => ({ from: posToOffset(v.state.doc, e.range.start), to: posToOffset(v.state.doc, e.range.end), insert: e.newText }));
+          // The editor's update listener queues this edit for the server.
           v.dispatch({ changes, userEvent: "input" });
-          this.scheduleChange(uri, v.state.doc.toString());
         } else {
           const text = await api.readFile(path);
           await api.writeFile(path, applyTextEdits(text, edits));

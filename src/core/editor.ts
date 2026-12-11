@@ -1,7 +1,7 @@
 // CodeMirror 6 editor. The core loads no grammar; the active pack supplies one via a compartment,
 // so switching packs swaps highlighting and completions without recreating the editor.
 
-import { EditorState, Compartment, type Extension } from "@codemirror/state";
+import { EditorState, Compartment, Text, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection, highlightSpecialChars, rectangularSelection, crosshairCursor } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment, moveLineUp, moveLineDown, copyLineDown, deleteLine, indentMore, indentLess, selectAll, undo, redo } from "@codemirror/commands";
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap, type CompletionSource } from "@codemirror/autocomplete";
@@ -54,7 +54,12 @@ export class Editor {
   private languageExt: Extension = [];
   private lintExt: Extension = [];
   private checker: SyntaxChecker | null = null;
-  private baseline = "";
+  /**
+   * The on-disk revision as a document. Whenever the editor's text equals what was written this is
+   * the editor's own document object, so later edits share most of its tree and the comparison on
+   * each keystroke only looks at what changed instead of flattening the whole file.
+   */
+  private baselineDoc: Text = Text.empty;
   private cursorListener: ((line: number, col: number) => void) | null = null;
   private problemsListener: ((count: number) => void) | null = null;
   private lastProblems = -1;
@@ -110,7 +115,7 @@ export class Editor {
         ]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
-            this.dirty.set(u.state.doc.toString() !== this.baseline);
+            this.dirty.set(!u.state.doc.eq(this.baselineDoc));
             this.changeListener?.();
           }
           if ((u.selectionSet || u.docChanged) && this.cursorListener) {
@@ -145,8 +150,7 @@ export class Editor {
     this.view.setState(state);
     this.lastProblems = -1;
     this.view.dispatch({ effects: [this.language.reconfigure(this.languageExt), this.lint.reconfigure(this.lintExt), this.extraExt.reconfigure(this.extra)] });
-    this.baseline = baseline;
-    this.dirty.set(this.getCode() !== baseline);
+    this.setBaseline(baseline);
     const head = this.view.state.selection.main.head;
     const line = this.view.state.doc.lineAt(head);
     this.cursorListener?.(line.number, head - line.from + 1);
@@ -181,9 +185,18 @@ export class Editor {
   }
 
   /** Marks `written` as the on-disk revision. If the editor moved on since, it stays dirty. */
-  markClean(written: string = this.getCode()): void {
-    this.baseline = written;
-    this.dirty.set(this.getCode() !== written);
+  markClean(written?: string): void {
+    if (written === undefined) {
+      this.baselineDoc = this.view.state.doc;
+      this.dirty.set(false);
+    } else this.setBaseline(written);
+  }
+
+  private setBaseline(written: string): void {
+    const doc = this.view.state.doc;
+    const same = doc.length === written.length && doc.toString() === written;
+    this.baselineDoc = same ? doc : Text.of(written.split("\n"));
+    this.dirty.set(!same);
   }
 
   /** Replace the whole document as one undoable edit (formatter output, reloads). */

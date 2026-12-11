@@ -3,7 +3,7 @@
 // the running service so the extension can be built once and survive restarts.
 
 import { EditorView, hoverTooltip, type Tooltip } from "@codemirror/view";
-import type { Text } from "@codemirror/state";
+import type { ChangeSet, Text } from "@codemirror/state";
 import { setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import type { CompletionContext, CompletionResult, Completion } from "@codemirror/autocomplete";
 
@@ -41,6 +41,24 @@ export function toUri(path: string): string {
 }
 export function fromUri(uri: string): string {
   return decodeURI(uri.replace(/^file:\/\//, ""));
+}
+
+export interface LspContentChange {
+  range: LspRange;
+  text: string;
+}
+
+/**
+ * A change set as range edits against `before`, the document it applies to. Servers apply the
+ * list one after another, so it is ordered last position first: no edit shifts a range that
+ * comes after it in the list.
+ */
+export function contentChanges(changes: ChangeSet, before: Text): LspContentChange[] {
+  const out: LspContentChange[] = [];
+  changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    out.push({ range: { start: offsetToPos(before, fromA), end: offsetToPos(before, toA) }, text: inserted.toString() });
+  });
+  return out.reverse();
 }
 
 export function posToOffset(doc: Text, p: LspPosition): number {
