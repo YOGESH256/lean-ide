@@ -66,6 +66,10 @@ impl Edit {
     fn is_deleted_char(&self) -> bool {
         self.inserted.is_empty() && self.removed.chars().count() == 1
     }
+    /// A selection replaced by a single typed character (typing over a selection).
+    fn is_char_over_selection(&self) -> bool {
+        !self.removed.is_empty() && self.inserted.chars().count() == 1
+    }
 }
 
 /// The position just after `text` if it were inserted at `at`.
@@ -81,6 +85,9 @@ pub struct Buffer {
     /// The file used Windows line ends (CR LF) when it was opened; it is saved the same way.
     crlf: bool,
     version: u64,
+    /// Length of `undo_list` when the text was last saved, or `None` when that state can no
+    /// longer be reached by undo or redo (the user undid past it and then made a new edit).
+    saved_len: Option<usize>,
     /// Changes that can be undone, oldest first.
     undo_list: Vec<Edit>,
     /// Changes that were undone and can be redone; the next one to redo is last.
@@ -97,12 +104,45 @@ impl Buffer {
         if lines.is_empty() {
             lines.push(String::new());
         }
-        Self { lines, crlf: text.contains("\r\n"), version: 0, undo_list: Vec::new(), redo_list: Vec::new(), next_group: 0, group_open: false }
+        Self { lines, crlf: text.contains("\r\n"), version: 0, saved_len: Some(0), undo_list: Vec::new(), redo_list: Vec::new(), next_group: 0, group_open: false }
     }
 
     /// The whole text with `\n` between lines. This is what the editor works with.
     pub fn text(&self) -> String {
         self.lines.join("\n")
+    }
+
+    /// Replaces the text in `range` with `text` (the range may run either way).
+    /// Returns the position after the new text.
+    ///
+    /// This is one undo step: one undo puts the old text back (and returns the end of the
+    /// restored text as the cursor), one redo puts the new text in again. With an empty range it
+    /// behaves exactly like `insert`, with empty `text` exactly like `delete`.
+    /// Typing a single character over a selection starts an undo group that the following typed
+    /// characters join, so one undo takes back the whole word and restores the selection's text.
+    pub fn replace(&mut self, range: Range<Pos>, text: &str) -> Pos {
+        let start = self.clamp(range.start.min(range.end));
+        let end = self.clamp(range.start.max(range.end));
+        let removed = self.raw_delete(start..end);
+        let after = if text.is_empty() { start } else { self.raw_insert(start, text) };
+        if !removed.is_empty() || !text.is_empty() {
+            self.record(Edit { at: start, removed, inserted: text.to_string(), group: 0 });
+        }
+        after
+    }
+
+    /// Remembers the current text as the saved one. Also ends the current undo group, so undo
+    /// can always come back to exactly this text.
+    pub fn mark_saved(&mut self) {
+        self.saved_len = Some(self.undo_list.len());
+        self.group_open = false;
+    }
+
+    /// Whether the text differs from the saved one. Undoing back to the saved text makes this
+    /// false again; redoing forward makes it true. If the saved text was undone and then a new
+    /// edit was made, it stays true until the next `mark_saved`.
+    pub fn is_modified(&self) -> bool {
+        self.saved_len != Some(self.undo_list.len())
     }
 
     /// The whole text as it should be written to disk: with the line ends the file came with.
@@ -176,15 +216,26 @@ impl Buffer {
 
     /// Takes back the last change. Returns where the cursor should go,
     /// or `None` when there is nothing to undo.
+    ///
+    /// The cursor goes to the end of the text that was put back (for a replace: the end of the
+    /// restored old text; for a run of Delete-key presses: the end of all the restored characters).
     pub fn undo(&mut self) -> Option<Pos> {
         let group = self.undo_list.last()?.group;
         let mut cursor = None;
+        let mut count = 0;
         while self.undo_list.last().is_some_and(|e| e.group == group) {
             let edit = self.undo_list.pop().unwrap();
             self.raw_delete(edit.at..edit.inserted_end());
             self.raw_insert(edit.at, &edit.removed);
             cursor = Some(edit.removed_end());
             self.redo_list.push(edit);
+            count += 1;
+        }
+        // A run of forward deletes all share one `at`; the restored text is all of them together.
+        let undone = &self.redo_list[self.redo_list.len() - count..];
+        if count > 1 && undone.iter().all(|e| e.inserted.is_empty() && e.at == undone[0].at) {
+            let restored: String = undone.iter().rev().map(|e| e.removed.as_str()).collect();
+            cursor = Some(end_of(undone[0].at, &restored));
         }
         self.group_open = false;
         cursor
@@ -234,10 +285,20 @@ impl Buffer {
     /// and forgets anything that could have been redone.
     fn record(&mut self, mut edit: Edit) {
         self.redo_list.clear();
+        // The saved text was undone and is now gone for good.
+        if self.saved_len.is_some_and(|n| n > self.undo_list.len()) {
+            self.saved_len = None;
+        }
         let joins = match self.undo_list.last() {
             Some(last) if self.group_open => {
-                (last.is_typed_char() && edit.is_typed_char() && edit.at == last.inserted_end())
+                // Typing, also right after typing over a selection.
+                ((last.is_typed_char() || last.is_char_over_selection())
+                    && edit.is_typed_char()
+                    && edit.at == last.inserted_end())
+                    // Backspace: each deleted character ends where the last one started.
                     || (last.is_deleted_char() && edit.is_deleted_char() && edit.removed_end() == last.at)
+                    // Delete key: each deleted character starts where the last one did.
+                    || (last.is_deleted_char() && edit.is_deleted_char() && edit.at == last.at)
             }
             _ => false,
         };
@@ -248,8 +309,14 @@ impl Buffer {
             self.next_group += 1;
         }
         // Whitespace closes the group it ends, so one undo takes back about a word.
-        let ends_word = edit.inserted.chars().chain(edit.removed.chars()).any(char::is_whitespace);
-        self.group_open = !ends_word && (edit.is_typed_char() || edit.is_deleted_char());
+        // (Typing over a selection only looks at what was typed, not at what it replaced.)
+        let ends_word = if edit.is_char_over_selection() {
+            edit.inserted.chars().any(char::is_whitespace)
+        } else {
+            edit.inserted.chars().chain(edit.removed.chars()).any(char::is_whitespace)
+        };
+        self.group_open =
+            !ends_word && (edit.is_typed_char() || edit.is_deleted_char() || edit.is_char_over_selection());
         self.undo_list.push(edit);
     }
 
@@ -488,5 +555,145 @@ mod tests {
         assert_eq!(h[0].inserted, "hi");
         assert_eq!(h[1].removed, "h");
         assert_eq!(h[1].at, Pos::new(0, 0));
+    }
+
+    #[test]
+    fn replace_round_trips_multi_line_and_non_ascii() {
+        let mut b = Buffer::new("héllo\nनमस्ते\nend");
+        let end = b.replace(Pos::new(0, 1)..Pos::new(1, 6), "ü\nza\n→");
+        assert_eq!(b.text(), "hü\nza\n→स्ते\nend");
+        assert_eq!(end, Pos::new(2, "→".len()));
+        assert_eq!(b.history_len(), 1);
+        assert_eq!(b.undo(), Some(Pos::new(1, 6)));
+        assert_eq!(b.text(), "héllo\nनमस्ते\nend");
+        assert_eq!(b.redo(), Some(end));
+        assert_eq!(b.text(), "hü\nza\n→स्ते\nend");
+        assert_eq!(b.undo(), Some(Pos::new(1, 6)));
+        assert_eq!(b.text(), "héllo\nनमस्ते\nend");
+    }
+
+    #[test]
+    fn replace_is_one_undo() {
+        let mut b = Buffer::new("one two three");
+        b.replace(Pos::new(0, 4)..Pos::new(0, 7), "2");
+        assert_eq!(b.text(), "one 2 three");
+        assert_eq!(b.history_len(), 1);
+        assert_eq!(b.history()[0].removed, "two");
+        assert_eq!(b.history()[0].inserted, "2");
+        assert_eq!(b.undo(), Some(Pos::new(0, 7)));
+        assert_eq!(b.text(), "one two three");
+        assert_eq!(b.undo(), None);
+    }
+
+    #[test]
+    fn replace_accepts_a_backwards_range_and_empty_parts() {
+        let mut b = Buffer::new("abcd");
+        assert_eq!(b.replace(Pos::new(0, 3)..Pos::new(0, 1), "X"), Pos::new(0, 2));
+        assert_eq!(b.text(), "aXd");
+        assert_eq!(b.replace(Pos::new(0, 1)..Pos::new(0, 2), ""), Pos::new(0, 1));
+        assert_eq!(b.text(), "ad");
+        assert_eq!(b.replace(Pos::new(0, 1)..Pos::new(0, 1), "bc"), Pos::new(0, 3));
+        assert_eq!(b.text(), "abcd");
+        let v = b.version();
+        b.replace(Pos::new(0, 1)..Pos::new(0, 1), "");
+        assert_eq!(b.version(), v);
+        assert_eq!(b.history_len(), 3);
+    }
+
+    #[test]
+    fn typing_over_a_selection_then_on_is_one_undo() {
+        let mut b = Buffer::new("say hello there");
+        let at = b.replace(Pos::new(0, 4)..Pos::new(0, 9), "w");
+        type_text(&mut b, at, "orld");
+        assert_eq!(b.text(), "say world there");
+        assert_eq!(b.history_len(), 1);
+        assert_eq!(b.undo(), Some(Pos::new(0, 9)));
+        assert_eq!(b.text(), "say hello there");
+    }
+
+    #[test]
+    fn version_rises_on_replace_and_its_undo() {
+        let mut b = Buffer::new("abc");
+        let v0 = b.version();
+        b.replace(Pos::new(0, 0)..Pos::new(0, 1), "z");
+        let v1 = b.version();
+        assert!(v1 > v0);
+        b.undo();
+        let v2 = b.version();
+        assert!(v2 > v1);
+        b.redo();
+        assert!(b.version() > v2);
+    }
+
+    #[test]
+    fn modified_follows_the_history() {
+        let mut b = Buffer::new("a");
+        assert!(!b.is_modified());
+        type_text(&mut b, Pos::new(0, 1), "bc");
+        assert!(b.is_modified());
+        b.mark_saved();
+        assert!(!b.is_modified());
+        type_text(&mut b, Pos::new(0, 3), "d"); // must not join the group from before the save
+        assert!(b.is_modified());
+        b.undo();
+        assert_eq!(b.text(), "abc");
+        assert!(!b.is_modified());
+        b.undo();
+        assert_eq!(b.text(), "a");
+        assert!(b.is_modified());
+        b.redo();
+        assert!(!b.is_modified());
+        b.redo();
+        assert!(b.is_modified());
+        b.undo();
+        assert!(!b.is_modified());
+    }
+
+    #[test]
+    fn undo_past_save_then_edit_stays_modified() {
+        let mut b = Buffer::new("");
+        b.insert(Pos::new(0, 0), "saved");
+        b.mark_saved();
+        b.undo();
+        assert!(b.is_modified());
+        b.insert(Pos::new(0, 0), "other");
+        assert!(b.is_modified());
+        b.undo();
+        assert_eq!(b.text(), "");
+        assert!(b.is_modified());
+        b.insert(Pos::new(0, 0), "x"); // back to the saved history length, but not the saved text
+        assert!(b.is_modified());
+        b.mark_saved();
+        assert!(!b.is_modified());
+    }
+
+    #[test]
+    fn forward_deletes_group_together() {
+        let mut b = Buffer::new("hello world");
+        for _ in 0..3 {
+            b.delete(Pos::new(0, 2)..Pos::new(0, 3));
+        }
+        assert_eq!(b.text(), "he world");
+        assert_eq!(b.history_len(), 1);
+        assert_eq!(b.undo(), Some(Pos::new(0, 5)));
+        assert_eq!(b.text(), "hello world");
+        assert_eq!(b.redo(), Some(Pos::new(0, 2)));
+        assert_eq!(b.text(), "he world");
+    }
+
+    #[test]
+    fn forward_deletes_stop_at_whitespace_and_handle_non_ascii() {
+        let mut b = Buffer::new("éé ab");
+        let e = "é".len();
+        b.delete(Pos::new(0, 0)..Pos::new(0, e));
+        b.delete(Pos::new(0, 0)..Pos::new(0, e));
+        b.delete(Pos::new(0, 0)..Pos::new(0, 1)); // the space joins, then closes the group
+        b.delete(Pos::new(0, 0)..Pos::new(0, 1));
+        assert_eq!(b.text(), "b");
+        assert_eq!(b.history_len(), 2);
+        b.undo();
+        assert_eq!(b.text(), "ab");
+        assert_eq!(b.undo(), Some(Pos::new(0, 2 * e + 1)));
+        assert_eq!(b.text(), "éé ab");
     }
 }

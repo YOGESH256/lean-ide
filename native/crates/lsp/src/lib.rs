@@ -1,0 +1,386 @@
+//! Talks to a language server (pyright) over its standard input and output. No screen code here.
+//!
+//! One `Client` owns one server process. Calls from the app (`open`, `change`, `close`) become
+//! notifications; a reader thread assembles the server's messages, answers its requests and turns
+//! `textDocument/publishDiagnostics` into `Event::Diagnostics` for the app.
+
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
+impl Severity {
+    /// The protocol's number (1 error .. 4 hint). Missing or unknown counts as an error.
+    pub fn from_lsp(n: Option<u64>) -> Self {
+        match n {
+            Some(2) => Severity::Warning,
+            Some(3) => Severity::Info,
+            Some(4) => Severity::Hint,
+            _ => Severity::Error,
+        }
+    }
+}
+
+/// One problem in one file. Columns are counted the way the protocol counts them, in UTF-16
+/// units; `utf16_to_byte` turns one into a byte offset inside its line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub start_line: usize,
+    pub start_utf16: usize,
+    pub end_line: usize,
+    pub end_utf16: usize,
+    pub message: String,
+    pub severity: Severity,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// The complete, current list of problems for one file (replaces the previous list).
+    Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
+}
+
+/// The id of our `initialize` request; its reply means the server is ready.
+const INIT_ID: u64 = 0;
+const SHUTDOWN_ID: u64 = 1;
+/// How long a dropped client waits for the server to leave on its own before killing it.
+const EXIT_GRACE: Duration = Duration::from_millis(1500);
+
+/// The one way bytes reach the server. Until the reply to `initialize` arrives, notifications
+/// from the app wait in `queue`, in order.
+struct Writer {
+    stdin: Option<ChildStdin>,
+    ready: bool,
+    queue: Vec<Value>,
+}
+
+impl Writer {
+    fn write(&mut self, msg: &Value) {
+        if let Some(stdin) = &mut self.stdin {
+            let body = msg.to_string();
+            let framed = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
+            // A dead server shows up as a failed write; there is nothing useful to do about it here.
+            let _ = stdin.write_all(framed.as_bytes()).and_then(|_| stdin.flush());
+        }
+    }
+
+    /// Sends now if the server is ready, otherwise keeps the message for later.
+    fn send_or_queue(&mut self, msg: Value) {
+        if self.ready {
+            self.write(&msg);
+        } else {
+            self.queue.push(msg);
+        }
+    }
+
+    /// The server answered `initialize`: say `initialized`, then send what waited.
+    fn become_ready(&mut self) {
+        self.write(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+        for msg in std::mem::take(&mut self.queue) {
+            self.write(&msg);
+        }
+        self.ready = true;
+    }
+}
+
+pub struct Client {
+    writer: Arc<Mutex<Writer>>,
+    child: Child,
+    /// Document version per open file; bumped on every change.
+    versions: HashMap<PathBuf, i64>,
+}
+
+impl Client {
+    /// Starts `program --stdio` for the project at `root`. `on_event` is called on a background
+    /// thread each time the server reports something.
+    pub fn start(program: &Path, root: &Path, on_event: impl Fn(Event) + Send + 'static) -> io::Result<Self> {
+        let mut command = Command::new(program);
+        command
+            .arg("--stdio")
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        // Its own process group, so a forced stop also reaches helpers it starts (the pip
+        // `pyright-langserver` is a Python script that runs node as a child).
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn()?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().expect("stdout is piped");
+
+        let writer = Arc::new(Mutex::new(Writer { stdin, ready: false, queue: Vec::new() }));
+        let root_uri = path_to_uri(root);
+        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        writer.lock().unwrap().write(&json!({
+            "jsonrpc": "2.0",
+            "id": INIT_ID,
+            "method": "initialize",
+            "params": {
+                "processId": std::process::id(),
+                "rootUri": root_uri,
+                "workspaceFolders": [{ "uri": root_uri, "name": name }],
+                "capabilities": {
+                    "textDocument": {
+                        "synchronization": { "dynamicRegistration": false, "didSave": false },
+                        "publishDiagnostics": { "relatedInformation": false },
+                    },
+                    "workspace": { "configuration": true, "workspaceFolders": true },
+                },
+            },
+        }));
+
+        let reader_writer = writer.clone();
+        std::thread::spawn(move || read_loop(stdout, reader_writer, on_event));
+        Ok(Self { writer, child, versions: HashMap::new() })
+    }
+
+    /// Tells the server a file is open, with its text.
+    pub fn open(&mut self, path: &Path, text: &str) {
+        self.versions.insert(path.to_path_buf(), 1);
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": {
+                "uri": path_to_uri(path), "languageId": "python", "version": 1, "text": text,
+            }}),
+        );
+    }
+
+    /// Tells the server the file's whole new text.
+    pub fn change(&mut self, path: &Path, text: &str) {
+        let version = self.versions.entry(path.to_path_buf()).or_insert(1);
+        *version += 1;
+        let version = *version;
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": path_to_uri(path), "version": version },
+                "contentChanges": [{ "text": text }],
+            }),
+        );
+    }
+
+    /// Tells the server the file is closed.
+    pub fn close(&mut self, path: &Path) {
+        self.versions.remove(path);
+        self.notify("textDocument/didClose", json!({ "textDocument": { "uri": path_to_uri(path) } }));
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        self.writer.lock().unwrap().send_or_queue(msg);
+    }
+}
+
+impl Drop for Client {
+    /// Asks the server to leave (`shutdown`, `exit`), and kills it if it has not after a moment.
+    fn drop(&mut self) {
+        if let Ok(mut w) = self.writer.lock() {
+            w.write(&json!({ "jsonrpc": "2.0", "id": SHUTDOWN_ID, "method": "shutdown" }));
+            w.write(&json!({ "jsonrpc": "2.0", "method": "exit" }));
+            w.stdin = None; // closing stdin is a second hint to leave
+        }
+        let deadline = Instant::now() + EXIT_GRACE;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        #[cfg(unix)]
+        {
+            // The whole group: the server and anything it started.
+            let _ = Command::new("kill")
+                .args(["-KILL", &format!("-{}", self.child.id())])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Runs on the reader thread until the server's output ends.
+fn read_loop(mut stdout: impl Read, writer: Arc<Mutex<Writer>>, on_event: impl Fn(Event)) {
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut pending = Vec::new();
+    loop {
+        match stdout.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                pending.extend_from_slice(&chunk[..n]);
+                for body in take_frames(&mut pending) {
+                    if let Ok(msg) = serde_json::from_str::<Value>(&body) {
+                        handle(&msg, &writer, &on_event);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Deals with one message from the server.
+fn handle(msg: &Value, writer: &Mutex<Writer>, on_event: &impl Fn(Event)) {
+    let id = msg.get("id");
+    let method = msg.get("method").and_then(Value::as_str);
+    match (id, method) {
+        // A request: the server waits for our answer.
+        (Some(id), Some(method)) => {
+            let result = if method == "workspace/configuration" {
+                let count = msg["params"]["items"].as_array().map_or(0, Vec::len);
+                Value::Array(vec![Value::Null; count])
+            } else {
+                Value::Null
+            };
+            writer.lock().unwrap().write(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        }
+        // A reply to one of ours.
+        (Some(id), None) => {
+            if id.as_u64() == Some(INIT_ID) {
+                writer.lock().unwrap().become_ready();
+            }
+        }
+        (None, Some(_)) => {
+            if let Some(event) = parse_diagnostics(msg) {
+                on_event(event);
+            }
+        }
+        (None, None) => {}
+    }
+}
+
+/// Turns a `textDocument/publishDiagnostics` notification into an event; anything else is None.
+pub fn parse_diagnostics(msg: &Value) -> Option<Event> {
+    if msg.get("method")?.as_str()? != "textDocument/publishDiagnostics" {
+        return None;
+    }
+    let params = msg.get("params")?;
+    let path = uri_to_path(params.get("uri")?.as_str()?)?;
+    let num = |v: &Value| v.as_u64().unwrap_or(0) as usize;
+    let items = params
+        .get("diagnostics")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|d| Diagnostic {
+                    start_line: num(&d["range"]["start"]["line"]),
+                    start_utf16: num(&d["range"]["start"]["character"]),
+                    end_line: num(&d["range"]["end"]["line"]),
+                    end_utf16: num(&d["range"]["end"]["character"]),
+                    message: d["message"].as_str().unwrap_or_default().to_string(),
+                    severity: Severity::from_lsp(d.get("severity").and_then(Value::as_u64)),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Event::Diagnostics { path, items })
+}
+
+/// Takes every complete framed body out of `buf`; an unfinished message stays for the next read.
+/// Lengths are bytes, as the protocol defines them.
+pub fn take_frames(buf: &mut Vec<u8>) -> Vec<String> {
+    const SEP: &[u8] = b"\r\n\r\n";
+    let mut bodies = Vec::new();
+    let mut pos = 0;
+    while let Some(found) = buf[pos..].windows(SEP.len()).position(|w| w == SEP) {
+        let header_end = pos + found;
+        let body_start = header_end + SEP.len();
+        let Some(len) = content_length(&buf[pos..header_end]) else {
+            // A header block without a length: skip it, so one bad line cannot wedge the stream.
+            pos = body_start;
+            continue;
+        };
+        if buf.len() < body_start + len {
+            break;
+        }
+        bodies.push(String::from_utf8_lossy(&buf[body_start..body_start + len]).into_owned());
+        pos = body_start + len;
+    }
+    buf.drain(..pos);
+    bodies
+}
+
+fn content_length(header: &[u8]) -> Option<usize> {
+    let header = String::from_utf8_lossy(header);
+    header.split("\r\n").find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse().ok()
+        } else {
+            None
+        }
+    })
+}
+
+/// `file://` URI for an absolute path. Every byte outside the unreserved set and '/' is
+/// percent-encoded, so spaces, '#' and non-ASCII names survive.
+pub fn path_to_uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for &b in path.to_string_lossy().as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
+}
+
+/// The path a `file://` URI names (percent escapes decoded), or None for other schemes.
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// Where the server program is: `<root>/.venv/bin/pyright-langserver`, else on PATH, else None.
+pub fn find_server(root: &Path) -> Option<PathBuf> {
+    const NAME: &str = "pyright-langserver";
+    let local = root.join(".venv").join("bin").join(NAME);
+    if local.is_file() {
+        return Some(local);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|dir| dir.join(NAME)).find(|p| p.is_file())
+}
+
+/// Byte offset inside `line` of the position `utf16` units in. Past the end gives the line length.
+pub fn utf16_to_byte(line: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (byte, ch) in line.char_indices() {
+        if units >= utf16 {
+            return byte;
+        }
+        units += ch.len_utf16();
+    }
+    line.len()
+}
+
+#[cfg(test)]
+mod tests;

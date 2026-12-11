@@ -9,3 +9,5 @@ gpui_platform.workspace = true
 text = { path = "../crates/text" }
 motion = { path = "../crates/motion" }
 syntax = { path = "../crates/syntax" }
+files = { path = "../crates/files" }
+lsp = { path = "../crates/lsp" }

@@ -9,11 +9,12 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextRun,
+    MouseUpEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextRun, UnderlineStyle,
     UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::Instant;
 use syntax::{LineState, TokenKind};
 use text::{Buffer, Pos, Selection};
 
@@ -28,23 +29,47 @@ actions!(
 );
 
 /// Sent when the text or the cursor changes, so the window around the editor can update.
+/// A problem reported for a stretch of text, for example by the language server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub range: std::ops::Range<Pos>,
+    pub message: String,
+    /// Errors are drawn in the error colour, everything else in the warning colour.
+    pub is_error: bool,
+}
+
 pub enum EditorEvent {
     Changed,
 }
 
-/// Left padding of the text area, right of the gutter.
+/// Gap between the gutter edge and the first character of a line.
 const TEXT_PAD: f32 = 16.0;
+/// Gap on either side of the line numbers inside the gutter.
+const GUTTER_NUM_PAD: f32 = 8.0;
+/// Width of the caret bar.
+const CARET_W: f32 = 2.0;
+/// Width of the tail painted past a line end inside a multi-line selection, as a fraction of the font size.
+const EOL_TAIL_EM: f32 = 0.5;
+/// How far the caret stays from the left/right edge of the text area when scrolling sideways.
+const H_SCROLL_MARGIN: f32 = 32.0;
+/// Time constant of the caret glide; it is visually settled after about three of these (~90 ms).
+const CARET_GLIDE_TAU_MS: f32 = 30.0;
+/// Thickness of the diagnostic squiggle (the wave is three times as tall).
+const DIAG_THICKNESS: f32 = 1.0;
 
 pub struct EditorView {
     pub buffer: Buffer,
     pub selection: Selection,
     pub path: Option<PathBuf>,
-    /// Buffer version at the last save; differs from the buffer's when there are unsaved changes.
-    saved_version: u64,
+    diagnostics: Vec<Diagnostic>,
     focus: FocusHandle,
     /// Vertical scroll offset in pixels.
     scroll_y: f32,
-    /// Column (byte) that up/down try to keep; reset by any other movement.
+    /// Horizontal scroll offset of the text area in pixels (the gutter does not scroll).
+    scroll_x: f32,
+    /// Set when the caret moved: the next paint scrolls sideways to keep it visible.
+    autoscroll_x: bool,
+    /// Character column that up/down try to keep; reset by any other movement.
     goal_col: Option<usize>,
     /// Syntax state at the START of each line, valid for `states_version`.
     states: Vec<LineState>,
@@ -59,6 +84,8 @@ pub struct EditorView {
     dragging: bool,
     /// Caret position as last painted (content coordinates), for the glide animation.
     caret_drawn: Option<(f32, f32)>,
+    /// When the caret was last painted, so the glide runs on time, not on frame count.
+    caret_time: Option<Instant>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -73,14 +100,15 @@ impl EditorView {
     pub fn new(text: &str, path: Option<PathBuf>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::bind_keys(cx);
         let buffer = Buffer::new(text);
-        let saved_version = buffer.version();
         Self {
             buffer,
             selection: Selection::default(),
             path,
-            saved_version,
+            diagnostics: Vec::new(),
             focus: cx.focus_handle(),
             scroll_y: 0.0,
+            scroll_x: 0.0,
+            autoscroll_x: false,
             goal_col: None,
             states: Vec::new(),
             states_version: u64::MAX,
@@ -90,6 +118,7 @@ impl EditorView {
             layouts: Vec::new(),
             dragging: false,
             caret_drawn: None,
+            caret_time: None,
         }
     }
 
@@ -138,23 +167,50 @@ impl EditorView {
         ]);
     }
 
+    /// Replaces the problems shown in this editor (drawn as squiggles under their ranges).
+    pub fn set_diagnostics(&mut self, items: Vec<Diagnostic>, cx: &mut Context<Self>) {
+        self.diagnostics = items;
+        cx.notify();
+    }
+
+    /// The problem under the cursor, if any, so the status bar can show its message.
+    pub fn diagnostic_at_cursor(&self) -> Option<&Diagnostic> {
+        let pos = self.cursor();
+        self.diagnostics.iter().find(|d| d.range.start <= pos && pos <= d.range.end)
+    }
+
+    /// Gives the buffer a (new) file and writes it there. The buffer keeps its old name when the
+    /// write fails, so a failed Save As can simply be tried again.
+    pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
+        write_whole(&path, &self.buffer.text_for_file())?;
+        self.path = Some(path);
+        self.saved(cx);
+        Ok(())
+    }
+
     pub fn cursor(&self) -> Pos {
         self.selection.head
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.buffer.version() != self.saved_version
+        self.buffer.is_modified()
     }
 
-    /// Writes the buffer to its file. Does nothing for a buffer without a path.
+    /// Writes the buffer to its file. A buffer without a path fails with "no file name",
+    /// so the caller can ask for one (and then use `save_as`).
     pub fn save(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
-        if let Some(path) = &self.path {
-            std::fs::write(path, self.buffer.text_for_file())?;
-            self.saved_version = self.buffer.version();
-            cx.emit(EditorEvent::Changed);
-            cx.notify();
-        }
+        let Some(path) = &self.path else {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no file name"));
+        };
+        write_whole(path, &self.buffer.text_for_file())?;
+        self.saved(cx);
         Ok(())
+    }
+
+    fn saved(&mut self, cx: &mut Context<Self>) {
+        self.buffer.mark_saved();
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
     }
 
     // ---- state helpers ----
@@ -206,6 +262,7 @@ impl EditorView {
     /// Something changed: scroll to the cursor, tell listeners, repaint.
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.autoscroll(cx);
+        self.autoscroll_x = true;
         cx.emit(EditorEvent::Changed);
         cx.notify();
     }
@@ -232,11 +289,14 @@ impl EditorView {
     }
 
     fn vertical(&mut self, lines: isize, select: bool, cx: &mut Context<Self>) {
-        let goal = *self.goal_col.get_or_insert(self.selection.head.col);
-        let mut pos = self.selection.head;
+        let head = self.buffer.clamp(self.selection.head);
+        let here = motion::col_to_chars(self.buffer.line(head.line), head.col);
+        let goal = *self.goal_col.get_or_insert(here);
+        let mut pos = head;
         for _ in 0..lines.unsigned_abs() {
-            pos = if lines < 0 { motion::up(&self.buffer, pos, goal) } else { motion::down(&self.buffer, pos, goal) };
+            pos = if lines < 0 { motion::up_chars(&self.buffer, pos, goal) } else { motion::down_chars(&self.buffer, pos, goal) };
         }
+        // move_head keeps goal_col (only `motion` and edits reset it).
         self.move_head(pos, select, cx);
     }
 
@@ -247,11 +307,11 @@ impl EditorView {
     /// Replaces the selection (or `range`) with `text` as one edit; cursor goes after it.
     fn replace(&mut self, range: Option<Range<Pos>>, text: &str, cx: &mut Context<Self>) {
         let range = range.unwrap_or_else(|| self.selection.range());
-        let start = range.start;
-        if range.start != range.end {
-            self.buffer.delete(range);
+        if range.start == range.end && text.is_empty() {
+            return;
         }
-        let end = if text.is_empty() { start } else { self.buffer.insert(start, text) };
+        // One buffer call, so replacing a selection is one undo step.
+        let end = self.buffer.replace(range, text);
         self.selection = Selection::at(end);
         self.goal_col = None;
         self.marked = None;
@@ -276,7 +336,7 @@ impl EditorView {
     }
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) { self.vertical(-1, false, cx) }
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) { self.vertical(1, false, cx) }
-    fn line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_start, false, cx) }
+    fn line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_start_smart, false, cx) }
     fn line_end(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_end, false, cx) }
     fn doc_start(&mut self, _: &DocStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::doc_start, false, cx) }
     fn doc_end(&mut self, _: &DocEnd, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::doc_end, false, cx) }
@@ -289,7 +349,7 @@ impl EditorView {
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::right, true, cx) }
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) { self.vertical(-1, true, cx) }
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) { self.vertical(1, true, cx) }
-    fn select_line_start(&mut self, _: &SelectLineStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_start, true, cx) }
+    fn select_line_start(&mut self, _: &SelectLineStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_start_smart, true, cx) }
     fn select_line_end(&mut self, _: &SelectLineEnd, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_end, true, cx) }
     fn select_doc_start(&mut self, _: &SelectDocStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::doc_start, true, cx) }
     fn select_doc_end(&mut self, _: &SelectDocEnd, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::doc_end, true, cx) }
@@ -346,6 +406,7 @@ impl EditorView {
         if let Some(p) = self.buffer.undo() {
             self.selection = Selection::at(self.buffer.clamp(p));
             self.goal_col = None;
+            self.marked = None;
             self.changed(cx);
         }
     }
@@ -353,6 +414,7 @@ impl EditorView {
         if let Some(p) = self.buffer.redo() {
             self.selection = Selection::at(self.buffer.clamp(p));
             self.goal_col = None;
+            self.marked = None;
             self.changed(cx);
         }
     }
@@ -382,7 +444,7 @@ impl EditorView {
         let y = f32::from(p.y - b.top()) + self.scroll_y;
         let line = if y < 0.0 { 0 } else { (y / lh) as usize };
         let line = line.min(self.buffer.line_count().saturating_sub(1));
-        let x = p.x - b.left() - self.text_x;
+        let x = p.x - b.left() - self.text_x + px(self.scroll_x);
         let col = match self.layouts.iter().find(|(i, _)| *i == line) {
             Some((_, l)) => l.closest_index_for_x(x),
             None => 0,
@@ -392,10 +454,29 @@ impl EditorView {
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.dragging = true;
         let pos = self.pos_for_point(e.position, cx);
         self.goal_col = None;
-        self.move_head(pos, e.modifiers.shift, cx);
+        match e.click_count {
+            // Double-click: the word (or punctuation / space run) under the pointer.
+            2 => {
+                self.dragging = false;
+                let w = motion::word_at(&self.buffer, pos);
+                self.selection.anchor = w.start;
+                self.move_head(w.end, true, cx);
+            }
+            // Triple-click: the whole line, including its line end when there is a next line.
+            n if n >= 3 => {
+                self.dragging = false;
+                let line = pos.line;
+                let end = if line + 1 < self.buffer.line_count() { Pos::new(line + 1, 0) } else { Pos::new(line, self.buffer.line(line).len()) };
+                self.selection.anchor = Pos::new(line, 0);
+                self.move_head(end, true, cx);
+            }
+            _ => {
+                self.dragging = true;
+                self.move_head(pos, e.modifiers.shift, cx);
+            }
+        }
     }
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.dragging = false;
@@ -411,7 +492,15 @@ impl EditorView {
     fn on_scroll_event(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let lh = Self::line_h(cx);
         let d = e.delta.pixel_delta(px(lh));
-        self.scroll_y -= f32::from(d.y);
+        let (mut dx, dy) = (f32::from(d.x), f32::from(d.y));
+        // A mouse wheel with shift held scrolls sideways.
+        if e.modifiers.shift && dx == 0.0 {
+            dx = dy;
+        } else {
+            self.scroll_y -= dy;
+        }
+        // Clamped against line widths at the next paint.
+        self.scroll_x = (self.scroll_x - dx).max(0.0);
         self.clamp_scroll(cx);
         cx.notify();
     }
@@ -509,9 +598,9 @@ impl EntityInputHandler for EditorView {
         let p = self.from_utf16(r.start);
         let lh = Self::line_h(cx);
         let (_, l) = self.layouts.iter().find(|(i, _)| *i == p.line)?;
-        let x = b.left() + self.text_x + l.x_for_index(p.col);
+        let x = b.left() + self.text_x + l.x_for_index(p.col) - px(self.scroll_x);
         let y = b.top() + px(p.line as f32 * lh - self.scroll_y);
-        Some(Bounds::new(point(x, y), size(px(2.), px(lh))))
+        Some(Bounds::new(point(x, y), size(px(CARET_W), px(lh))))
     }
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
@@ -646,12 +735,12 @@ impl Element for EditorElement {
         let lh = t.line_height;
         let font_size = px(t.font_size);
         let mono = font(t.mono_font);
-        let (ink, ink_3, current_line, selection_c, caret_c) = (t.ink, t.ink_3, t.current_line, t.selection, t.caret);
+        let (ink, ink_3, current_line, selection_c, caret_c, err_c, warn_c) = (t.ink, t.ink_3, t.current_line, t.selection, t.caret, t.err, t.warn);
 
         // Which lines are visible.
-        let (scroll_y, line_count, sel, head) = {
+        let (scroll_y, mut scroll_x, autoscroll_x, line_count, sel, head) = {
             let v = self.view.read(cx);
-            (v.scroll_y, v.buffer.line_count(), v.selection, v.selection.head)
+            (v.scroll_y, v.scroll_x, v.autoscroll_x, v.buffer.line_count(), v.selection, v.buffer.clamp(v.selection.head))
         };
         let first = (scroll_y / lh).floor().max(0.0) as usize;
         let rows = (f32::from(bounds.size.height) / lh).ceil() as usize + 1;
@@ -662,9 +751,10 @@ impl Element for EditorElement {
         let digits = line_count.max(1).to_string().len().max(3);
         let num_run = |len: usize, color: Hsla| [TextRun { len, font: mono.clone(), color, background_color: None, underline: None, strikethrough: None }];
         let probe = window.text_system().shape_line(SharedString::from("0".repeat(digits)), font_size, &num_run(digits, ink_3), None);
-        let gutter_w = probe.width() + px(TEXT_PAD);
+        let gutter_w = probe.width() + px(2.0 * GUTTER_NUM_PAD);
         let text_x = gutter_w + px(TEXT_PAD);
         let sel_range = sel.range();
+        let tail = px(f32::from(font_size) * EOL_TAIL_EM);
 
         // Shape visible lines.
         let mut layouts = Vec::with_capacity(last.saturating_sub(first));
@@ -679,49 +769,130 @@ impl Element for EditorElement {
             layouts.push((i, shaped));
         }
 
+        // Horizontal scroll: after a caret move keep it in view with a margin; never scroll
+        // further than the widest visible line (or the caret) needs.
+        let view_w = (f32::from(bounds.size.width) - f32::from(text_x)).max(1.0);
+        let widest = layouts.iter().map(|(_, l)| f32::from(l.width())).fold(0.0, f32::max);
+        let caret_x = layouts.iter().find(|(i, _)| *i == head.line).map(|(_, l)| f32::from(l.x_for_index(head.col)));
+        let mut max_x = widest + H_SCROLL_MARGIN - view_w;
+        if let Some(x) = caret_x {
+            if autoscroll_x {
+                let margin = H_SCROLL_MARGIN.min(view_w / 3.0);
+                if x - scroll_x < margin {
+                    scroll_x = x - margin;
+                } else if x + CARET_W - scroll_x > view_w - margin {
+                    scroll_x = x + CARET_W - view_w + margin;
+                }
+            }
+            max_x = max_x.max(x + CARET_W + H_SCROLL_MARGIN - view_w);
+        }
+        let scroll_x = scroll_x.clamp(0.0, max_x.max(0.0));
+        let text_left = bounds.left() + text_x - px(scroll_x);
+        // Text, selection, squiggles and caret are clipped at the gutter edge.
+        let text_mask = ContentMask { bounds: Bounds::from_corners(point(bounds.left() + gutter_w, bounds.top()), bounds.bottom_right()) };
+
+        // Diagnostics, clamped to the current buffer (they may be stale while the user types).
+        let diags: Vec<(Pos, Pos, Hsla)> = {
+            let v = self.view.read(cx);
+            v.diagnostics
+                .iter()
+                .filter(|d| d.range.start.line < last && d.range.end.line.max(d.range.start.line) >= first)
+                .map(|d| {
+                    let (a, b) = (v.buffer.clamp(d.range.start), v.buffer.clamp(d.range.end));
+                    let (a, b) = if b < a { (b, a) } else { (a, b) };
+                    (a, b, if d.is_error { err_c } else { warn_c })
+                })
+                .collect()
+        };
+
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for (i, shaped) in &layouts {
+            for (i, _) in &layouts {
                 let i = *i;
                 let y = bounds.top() + px(i as f32 * lh - scroll_y);
                 let row = Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(lh)));
                 if i == head.line && sel.is_empty() {
                     window.paint_quad(fill(row, current_line));
                 }
-                // Selection behind the text.
-                if !sel.is_empty() && i >= sel_range.start.line && i <= sel_range.end.line {
-                    let x0 = if i == sel_range.start.line { shaped.x_for_index(sel_range.start.col) } else { px(0.) };
-                    let x1 = if i == sel_range.end.line { shaped.x_for_index(sel_range.end.col) } else { shaped.width() + px(t_space(font_size)) };
-                    if x1 > x0 {
-                        window.paint_quad(fill(Bounds::from_corners(point(bounds.left() + text_x + x0, y), point(bounds.left() + text_x + x1, y + px(lh))), selection_c));
-                    }
-                }
                 // Line number, right-aligned in the gutter.
                 let num = (i + 1).to_string();
                 let color = if i == head.line { ink } else { ink_3 };
                 let n = window.text_system().shape_line(SharedString::from(num.clone()), font_size, &num_run(num.len(), color), None);
-                let nx = bounds.left() + gutter_w - px(TEXT_PAD / 2.0) - n.width();
+                let nx = bounds.left() + gutter_w - px(GUTTER_NUM_PAD) - n.width();
                 let _ = n.paint(point(nx, y), px(lh), gpui::TextAlign::Left, None, window, cx);
-                let _ = shaped.paint(point(bounds.left() + text_x, y), px(lh), gpui::TextAlign::Left, None, window, cx);
             }
         });
 
-        // Caret: glides from where it was painted toward the head over a few frames.
-        let target = layouts.iter().find(|(i, _)| *i == head.line).map(|(_, l)| (f32::from(l.x_for_index(head.col)), head.line as f32 * lh));
+        window.with_content_mask(Some(text_mask.clone()), |window| {
+            for (i, shaped) in &layouts {
+                let i = *i;
+                let y = bounds.top() + px(i as f32 * lh - scroll_y);
+                // Selection behind the text.
+                if !sel.is_empty() && i >= sel_range.start.line && i <= sel_range.end.line {
+                    let x0 = if i == sel_range.start.line { shaped.x_for_index(sel_range.start.col) } else { px(0.) };
+                    let x1 = if i == sel_range.end.line { shaped.x_for_index(sel_range.end.col) } else { shaped.width() + tail };
+                    if x1 > x0 {
+                        window.paint_quad(fill(Bounds::from_corners(point(text_left + x0, y), point(text_left + x1, y + px(lh))), selection_c));
+                    }
+                }
+                let _ = shaped.paint(point(text_left, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+                // Squiggles under the part of each diagnostic on this line.
+                let text = shaped.text.as_ref();
+                let len = text.len();
+                for &(a, b, color) in &diags {
+                    if i < a.line || i > b.line {
+                        continue;
+                    }
+                    let c0 = if i == a.line { a.col.min(len) } else { 0 };
+                    let mut c1 = if i == b.line { b.col.min(len) } else { len };
+                    if a == b {
+                        // An empty range marks the character after it (or the line end).
+                        c1 = text[c0..].chars().next().map_or(c0, |ch| c0 + ch.len_utf8());
+                    } else if c1 <= c0 {
+                        continue;
+                    }
+                    let x0 = shaped.x_for_index(c0);
+                    let mut x1 = shaped.x_for_index(c1);
+                    if x1 - x0 < px(1.0) {
+                        x1 = x0 + tail;
+                    }
+                    let style = UnderlineStyle { thickness: px(DIAG_THICKNESS), color: Some(color), wavy: true };
+                    window.paint_underline(point(text_left + x0, y + px(lh - 3.0 * DIAG_THICKNESS - 1.0)), x1 - x0, &style);
+                }
+            }
+        });
+
+        // Caret: eases from where it was painted toward the head, on wall-clock time.
+        let now = Instant::now();
+        let (prev, prev_t) = {
+            let v = self.view.read(cx);
+            (v.caret_drawn, v.caret_time)
+        };
+        let view_h = f32::from(bounds.size.height);
         let mut drawn = None;
-        if let Some((tx, ty)) = target {
-            let (mut x, mut y) = self.view.read(cx).caret_drawn.unwrap_or((tx, ty));
-            x += (tx - x) * 0.45;
-            y += (ty - y) * 0.45;
+        let mut glide_t = None;
+        if let Some(tx) = caret_x {
+            let ty = head.line as f32 * lh;
+            // Start from the target when the caret was not on screen at the last paint.
+            let (mut x, mut y) = match prev {
+                Some((px_, py)) if py >= scroll_y - lh && py <= scroll_y + view_h => (px_, py),
+                _ => (tx, ty),
+            };
+            // First frame of a new glide counts as one ~120 Hz frame.
+            let dt_ms = prev_t.map_or(8.0, |p| now.duration_since(p).as_secs_f32() * 1000.0).min(100.0);
+            let k = 1.0 - (-dt_ms / CARET_GLIDE_TAU_MS).exp();
+            x += (tx - x) * k;
+            y += (ty - y) * k;
             if (tx - x).abs() < 0.5 && (ty - y).abs() < 0.5 {
                 (x, y) = (tx, ty);
             } else {
+                glide_t = Some(now);
                 window.request_animation_frame();
             }
             drawn = Some((x, y));
             if focused {
-                window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    let p = point(bounds.left() + text_x + px(x), bounds.top() + px(y - scroll_y));
-                    window.paint_quad(fill(Bounds::new(p, size(px(2.), px(lh))), caret_c));
+                window.with_content_mask(Some(text_mask), |window| {
+                    let p = point(text_left + px(x), bounds.top() + px(y - scroll_y));
+                    window.paint_quad(fill(Bounds::new(p, size(px(CARET_W), px(lh))), caret_c));
                 });
             }
         }
@@ -730,14 +901,44 @@ impl Element for EditorElement {
             v.last_bounds = Some(bounds);
             v.text_x = text_x;
             v.layouts = layouts;
-            if drawn.is_some() {
-                v.caret_drawn = drawn;
-            }
+            v.scroll_x = scroll_x;
+            v.autoscroll_x = false;
+            v.caret_drawn = drawn;
+            v.caret_time = glide_t;
         });
     }
 }
 
-/// Width of the little tail painted past a line end inside a multi-line selection.
-fn t_space(font_size: Pixels) -> f32 {
-    f32::from(font_size) * 0.5
+/// Writes `text` to `path` so that the file is never left half written: the text goes to a
+/// temporary file beside it first, which then takes the real file's place in one step.
+fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file name"))?;
+    let temp = path.with_file_name(format!(".{}.saving", name.to_string_lossy()));
+    std::fs::write(&temp, text)?;
+    // Keep the permissions the file already had (an executable script stays executable).
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&temp, meta.permissions());
+    }
+    std::fs::rename(&temp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_whole;
+
+    #[test]
+    fn saving_replaces_the_file_and_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("editor-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.py");
+        write_whole(&file, "one\n").unwrap();
+        write_whole(&file, "two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("a.py")]);
+        assert!(write_whole(&dir.join("missing").join("b.py"), "x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

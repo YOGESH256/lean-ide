@@ -4,7 +4,7 @@ A code editor we write ourselves. Native window, no browser. As simple as it can
 
 ## Rules
 
-- **GPUI only** (Zed's drawing toolkit), pinned to an exact version. No gpui-kit, no other new dependencies.
+- **GPUI only** (Zed's drawing toolkit), pinned to an exact version. No gpui-kit. The one other outside crate is `serde_json`, used only by the language-server client.
 - gpui-kit's editor is reference reading, not something we link.
 - Look: Linear's design language. Calm surfaces, hairlines instead of shadows, one accent colour.
 - One file, one window. No tabs, no file tree, no settings yet.
@@ -54,19 +54,62 @@ Tested: 60 unit tests across text, motion and syntax. Seen in the running window
 to place the cursor, typing, status and unsaved state. Not yet tried by hand: the other keys,
 selection, undo, clipboard, drag, scroll, the caret glide, saving, the light theme.
 
+## Round 2 (done): a project you can work in
+
+Round 1 was one file in one window. Round 2 adds the folder on the left and tabs on top, closes
+the known gaps, and underlines the language server's errors.
+
+New pieces:
+
+```
+crates/files      the folder tree as a flat list of visible rows   (no screen code)
+crates/lsp        talks to pyright over stdin/stdout               (no screen code; uses serde_json)
+app/sidebar.rs    draws the file tree, says which file was chosen
+app/language.rs   connects open files to the language server
+app/shell.rs      now also: tabs, layout, open and close, Save As
+```
+
+Interfaces added in the skeleton (shape is fixed):
+
+- `text::Buffer`: `replace(range, text) -> Pos`, `mark_saved()`, `is_modified()`, `text_for_file()`
+- `files::Tree`: `new(root), root(), rows() -> &[Entry], toggle(path), reveal(path), refresh()`;
+  `Entry { path, name, is_dir, depth, expanded }`
+- `lsp::Client`: `start(program, root, on_event), open, change, close`; `lsp::Event::Diagnostics`;
+  `lsp::Diagnostic` (lines and UTF-16 columns); `lsp::find_server(root)`; `lsp::utf16_to_byte`
+- `editor::Diagnostic { range, message, is_error }`; `EditorView::set_diagnostics`,
+  `diagnostic_at_cursor`, `save_as`
+- `sidebar::Sidebar`: `new(root, window, cx)`, `set_active(path, cx)`, event `SidebarEvent::Open(path)`
+- `language::Language`: `new(root, cx)`, `opened, changed, closed`, event
+  `LanguageEvent::Diagnostics`; `language::to_editor_diagnostics(buffer, items)`
+- `theme::Theme`: `hover, active, raised, warn, sidebar_width, tab_height, row_height`
+
+What round 2 delivered:
+
+- Folder tree on the left: folders open and close, junk folders hidden, the open file highlighted.
+- Tabs: open from the tree or Cmd+O, switch, close, new untitled tab, unsaved dot.
+- pyright's errors underlined in the editor, the message under the cursor in the status bar.
+- Save As for untitled files; save errors in the status bar; saves replace the file in one step.
+- Leaving with unsaved work (tab close, Cmd+Q, the close button, Quit from the menu) is refused
+  once with a hint; asking again within a few seconds discards.
+- Round 1 gaps closed: horizontal scroll, up and down on non-ASCII lines, double and triple click,
+  one undo for typing over a selection, "Unsaved" follows undo, Edit menu.
+
+Tested: 98 unit tests (text 26, motion 24, syntax 19, files 12, lsp 10 including one against a
+real pyright when it is installed, app 7). Seen in the running window: tree, tabs, switching tabs,
+the error underline, the status bar. Not yet tried by hand: Save As, closing with unsaved work,
+the light theme, most keys.
+
 ### Known gaps
 
-- No horizontal scroll: long lines are cut off at the right edge.
-- A failed save shows nothing in the window; Cmd+S on an untitled buffer does nothing (no Save As).
-- Up and down keep a byte column, so the cursor drifts on lines with non-ASCII text
-  (`motion::up_chars` and `down_chars` exist for this and are not used yet).
-- No double-click word selection (`motion::word_at` is ready), no Edit menu.
-- Undoing back to the saved text still shows "Unsaved".
-- Typing over a selection takes two undos; repeated forward-delete is not grouped.
-- The caret is not drawn while its line is scrolled out of view.
+- A file opened from outside the project folder is not shown in the tree.
+- The tree does not watch the disk; it refreshes after a save.
+- No keyboard navigation in the tree, no file icons, no scroll to the active row.
+- Underlines are not moved while typing; they can sit slightly off until pyright answers again.
+- The language server is not restarted if it dies; stopping it can hold the window for up to 1.5 s.
+- Started with no argument, the project is the current folder, whatever that is.
+- Dragging after a double click does not extend by word.
 
 ## Later rounds
 
-- pyright errors underlined (client already written in the trial).
 - Run file, output below.
 - Funky layer: warm code (recent edits glow), time slider (scrub through edits), reactions to errors and runs.

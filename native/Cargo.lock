@@ -1051,8 +1051,10 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 name = "editor"
 version = "0.1.0"
 dependencies = [
+ "files",
  "gpui-pre",
  "gpui-pre-platform",
+ "lsp",
  "motion",
  "syntax",
  "text",
@@ -1227,6 +1229,10 @@ checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
 ]
+
+[[package]]
+name = "files"
+version = "0.1.0"
 
 [[package]]
 name = "find-msvc-tools"
@@ -2632,6 +2638,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fae87c125b03c1d2c0150c90365d7d6bcc53fb73a9acaef207d2d065860f062"
 dependencies = [
  "imgref",
+]
+
+[[package]]
+name = "lsp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

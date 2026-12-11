@@ -41,6 +41,19 @@ pub struct Theme {
     /// The 4px spacing grid: space(n) = 4n px.
     pub grid: f32,
     pub is_dark: bool,
+
+    // ---- workspace: file tree and tabs ----
+    /// Row under the pointer (--hover) and the chosen row or tab (--active).
+    pub hover: Hsla,
+    pub active: Hsla,
+    /// Surface one step above the panel (--raised).
+    pub raised: Hsla,
+    /// Warnings from the language server (--warn).
+    pub warn: Hsla,
+    /// File tree width, tab bar height and tree row height, in pixels.
+    pub sidebar_width: f32,
+    pub tab_height: f32,
+    pub row_height: f32,
 }
 
 impl Global for Theme {}
@@ -90,6 +103,13 @@ impl Theme {
             traffic_width: 78.0,
             grid: 4.0,
             is_dark: true,
+            hover: rgba(0xcedcff0d).into(), // --hover
+            active: rgba(0xcedcff17).into(), // --active
+            raised: rgb(0x1b212b).into(), // --raised
+            warn: rgb(0xf5a524).into(), // --warn
+            sidebar_width: 240.0,
+            tab_height: 34.0,
+            row_height: 26.0,
         }
     }
 
@@ -124,6 +144,13 @@ impl Theme {
             traffic_width: 78.0,
             grid: 4.0,
             is_dark: false,
+            hover: rgba(0x16203a0d).into(), // --hover
+            active: rgba(0x16203a16).into(), // --active
+            raised: rgb(0xffffff).into(), // --raised
+            warn: rgb(0xc07a00).into(), // --warn
+            sidebar_width: 240.0,
+            tab_height: 34.0,
+            row_height: 26.0,
         }
     }
 }

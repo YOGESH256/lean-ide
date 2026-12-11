@@ -1,0 +1,8 @@
+[package]
+name = "lsp"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+# The one outside crate besides the toolkit: the language server speaks JSON.
+serde_json = "1"
