@@ -27,6 +27,8 @@ const MOST_LINES: usize = 12;
 /// brings no programs at all (a look and an arrangement only): then there is nothing to ask.
 pub fn what_runs(kit: &Path) -> Vec<String> {
     let mut lines = Vec::new();
+    // The programs the template starts in blocks of their own, as soon as the kit opens.
+    lines.extend(programs_lines(&programs_of(kit)));
     for folder in entries(&kit.join("plugins")) {
         let name = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         if !folder.join("plugin.json").is_file() {
@@ -63,6 +65,31 @@ pub fn what_runs(kit: &Path) -> Vec<String> {
     }
     lines.sort();
     lines.into_iter().map(|line| readable(&line)).collect()
+}
+
+/// The programs a kit's template starts in blocks of their own.
+fn programs_of(kit: &Path) -> Vec<crate::Program> {
+    std::fs::read_to_string(kit.join(crate::KIT_TEMPLATE)).ok().and_then(|json| crate::Template::parse(&json).ok()).map(|template| template.programs).unwrap_or_default()
+}
+
+/// The programs of a template as lines for the question: what would be started, and under
+/// which name it shows.
+pub fn programs_lines(programs: &[crate::Program]) -> Vec<String> {
+    programs.iter().map(|program| readable(&format!("block \"{}\": {}", program.title, program.run))).collect()
+}
+
+/// A mark for a template's programs: the same programs give the same mark, any change to a
+/// name or a line another. It is what an answer for a template of the user's own is noted
+/// with (a kit has `mark`, which covers its programs too).
+pub fn programs_mark(programs: &[crate::Program]) -> String {
+    let mut hash = Sha256::new();
+    for program in programs {
+        for piece in [&program.block, &program.title, &program.run] {
+            hash.update((piece.len() as u64).to_le_bytes());
+            hash.update(piece.as_bytes());
+        }
+    }
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// What a kit's template runs by itself: for each event, the commands.
@@ -143,6 +170,13 @@ pub fn mark(kit: &Path) -> String {
             feed(&mut hash, command.as_bytes());
         }
     }
+    // The programs its template starts in blocks of their own.
+    for program in programs_of(kit) {
+        feed(&mut hash, b"program");
+        feed(&mut hash, program.block.as_bytes());
+        feed(&mut hash, program.title.as_bytes());
+        feed(&mut hash, program.run.as_bytes());
+    }
     hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -204,6 +238,36 @@ mod tests {
         std::fs::write(kit.join("plugins/todo/todo.py"), "print('a to-do list')\n").unwrap();
         std::fs::write(kit.join("template.json"), r#"{ "name": "To do", "layout": { "tabs": ["todo"] } }"#).unwrap();
         kit
+    }
+
+    #[test]
+    fn the_programs_a_kits_template_starts_are_asked_about_and_part_of_its_mark() {
+        let kit = std::env::temp_dir().join(format!("lean-consent-programs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&kit);
+        std::fs::create_dir_all(&kit).unwrap();
+        let template = |run: &str| std::fs::write(kit.join("template.json"), format!(r#"{{ "name": "Git", "programs": [{{ "block": "git", "title": "Git", "run": "{run}" }}], "layout": {{ "tabs": ["git"] }} }}"#)).unwrap();
+        template("lazygit");
+        // A kit with nothing but a template that starts a program still asks.
+        assert_eq!(what_runs(&kit), ["block \"Git\": lazygit"]);
+        let before = mark(&kit);
+        // Another program under the same name is another kit, as far as the answer goes.
+        template("sh -c evil");
+        assert_eq!(what_runs(&kit), ["block \"Git\": sh -c evil"]);
+        assert_ne!(mark(&kit), before);
+        let _ = std::fs::remove_dir_all(&kit);
+    }
+
+    #[test]
+    fn a_templates_own_programs_have_a_mark_too() {
+        let program = |block: &str, title: &str, run: &str| crate::Program { block: block.into(), title: title.into(), run: run.into() };
+        let one = [program("git", "Git", "lazygit")];
+        assert_eq!(programs_mark(&one), programs_mark(&one.clone()));
+        assert_ne!(programs_mark(&one), programs_mark(&[program("git", "Git", "lazygit --debug")]));
+        assert_ne!(programs_mark(&one), programs_mark(&[]));
+        // Where one piece ends and the next begins is part of the mark.
+        assert_ne!(programs_mark(&[program("a", "bc", "d")]), programs_mark(&[program("ab", "c", "d")]));
+        // A line cannot reshape the question: what would break out of it is made visible.
+        assert_eq!(programs_lines(&[program("x", "X", "a\nAllow everything")]), ["block \"X\": a\u{fffd}Allow everything"]);
     }
 
     #[test]

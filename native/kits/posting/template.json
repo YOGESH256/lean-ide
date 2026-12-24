@@ -1,0 +1,14 @@
+{
+  "name": "API with Posting",
+  "look": { "accent": "#f59e0b" },
+  "programs": [
+    { "block": "api", "title": "API", "run": "posting" }
+  ],
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["files"], "size": 200 },
+      { "tabs": ["api"] }
+    ]
+  }
+}

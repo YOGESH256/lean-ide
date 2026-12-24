@@ -26,7 +26,7 @@ mod unix;
 #[cfg(all(test, unix))]
 mod tests;
 
-pub use keys::{Mods, Wheel, key_bytes, paste_bytes, wheel};
+pub use keys::{Mods, Press, Wheel, key_bytes, mouse_bytes, paste_bytes, wheel};
 pub use mailbox::{Event, Events};
 pub use screen::{Cell, Colour, Cursor, CursorShape, Fill, Look, Modes, Rgb, Run, Snapshot, fills, runs, selections};
 
@@ -123,6 +123,16 @@ impl Launch {
         let dir = dir.map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from));
         let env = locale_to_set(|name| std::env::var(name).ok()).map(|locale| ("LANG".to_string(), locale.to_string())).into_iter().collect();
         Launch { program, args: vec!["-l".to_string()], dir, env }
+    }
+
+    /// One program in place of a shell: a tool that lives in a terminal. `path` is where it
+    /// looks for the programs it starts in turn (a git client starts git); the app's own list
+    /// can be a short one when the app was started from the Dock.
+    pub fn program(program: String, args: Vec<String>, dir: Option<&Path>, path: Option<String>) -> Launch {
+        let dir = dir.map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        let mut env: Vec<(String, String)> = locale_to_set(|name| std::env::var(name).ok()).map(|locale| ("LANG".to_string(), locale.to_string())).into_iter().collect();
+        env.extend(path.map(|path| ("PATH".to_string(), path)));
+        Launch { program, args, dir, env }
     }
 }
 
@@ -417,6 +427,20 @@ impl Terminal {
             }
             Wheel::Send(_) => {}
         }
+    }
+
+    /// The left mouse button over the cell at `column`, `row`, for a program that asked to
+    /// hear about the mouse. Returns whether the program was told: when it was not, the click
+    /// is the terminal's own (it marks text).
+    pub fn mouse(&self, press: Press, mods: Mods, column: usize, row: usize) -> bool {
+        let (column, row) = (column.min(self.size.columns as usize - 1), row.min(self.size.rows as usize - 1));
+        let bytes = mouse_bytes(press, mods, self.modes(), column, row);
+        if bytes.is_empty() {
+            return false;
+        }
+        // Not `write`: a click is no typing, and must not move the view to the end.
+        let _ = self.to_shell.send(Msg::Input(bytes.into()));
+        true
     }
 
     /// Whether a program other than the shell itself is in front: the shell has started

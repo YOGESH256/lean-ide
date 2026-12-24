@@ -1,0 +1,15 @@
+{
+  "name": "Git with lazygit",
+  "look": { "accent": "#f97316" },
+  "programs": [
+    { "block": "git", "title": "Git", "run": "lazygit" }
+  ],
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["files"], "size": 200 },
+      { "tabs": ["editor"] },
+      { "tabs": ["git"], "size": 620 }
+    ]
+  }
+}

@@ -11,10 +11,10 @@ mod kit;
 mod template;
 mod wiring;
 
-pub use consent::{allow, as_list, is_allowed, mark, mark_of_text, what_runs};
+pub use consent::{allow, as_list, is_allowed, mark, mark_of_text, programs_lines, programs_mark, what_runs};
 pub use kit::{KIT_TEMPLATE, Kit, all_choices, is_choice, kit_folder, kit_of, kits, template_place};
 pub use wiring::{EVENTS, SHELL_COMMANDS};
-pub use template::{Appearance, COLOR_NAMES, Choice, DEFAULT_FILE, Floating, Look, PICTURE_LIMIT, Template, choices, picture_path, remember, remembered};
+pub use template::{Appearance, COLOR_NAMES, Choice, DEFAULT_FILE, Floating, Look, PICTURE_LIMIT, Program, Template, choices, picture_path, remember, remembered};
 
 use serde_json::Value;
 use std::collections::BTreeMap;

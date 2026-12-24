@@ -11,7 +11,7 @@
 //! A block can also be in a window of its own. Everything about that is in `floating.rs`; this
 //! file only says where the floating windows have to be told of something.
 
-use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, StatusItem, TERMINAL, TerminalBlock, Tone};
+use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, ProgramBlock, StatusItem, TERMINAL, TerminalBlock, Tone};
 use crate::blocks::{CHANGES, ChangesBlock};
 use crate::changes::ChangesArea;
 use crate::editor_area::EditorArea;
@@ -115,6 +115,10 @@ pub struct Shell {
     /// command added there later does not run before the user was asked. None for the code
     /// editor's own templates, which are the user's own.
     on_allowed: Option<std::collections::BTreeMap<String, Vec<String>>>,
+    /// The programs this window was built with, each in a block of its own (the template's
+    /// `programs`, as they were when it was chosen and allowed). A template that names other
+    /// programs later is not followed in that until it is chosen again.
+    programs: Vec<config::Program>,
     /// The folder of the kit in use was taken away. The window goes back to the code editor as
     /// soon as that is possible (unsaved work holds it up); until then nothing is saved.
     kit_gone: bool,
@@ -227,6 +231,14 @@ impl Shell {
                 was_read = read(&choice);
             }
         }
+        // The same for a template of the user's own that starts programs in blocks: it is a
+        // file, and files travel. The programs it names run only once they were allowed as
+        // they are now.
+        if config::kit_of(&choice).is_none() && !was_read.3.programs.is_empty() && !config::is_allowed(user_dir.as_deref(), &choice, &config::programs_mark(&was_read.3.programs)) {
+            not_allowed = Some("The template chosen last time starts programs that are not allowed (yet, or any more): choose it in the Kit menu to see them".to_string());
+            choice = DEFAULT_FILE.to_string();
+            was_read = read(&choice);
+        }
         let (templates_dir, template_file, template_stamp, mut template, problem) = was_read;
         let template_file_is_broken = problem.is_some();
         let kit_dir = user_dir.as_ref().and_then(|dir| config::kit_folder(dir, &choice));
@@ -267,6 +279,19 @@ impl Shell {
         let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string(), TERMINAL.to_string()];
         taken.push(CHANGES.to_string());
         let mut plugin_problems = Vec::new();
+        // Blocks that each run one program in a terminal of its own, as the template says.
+        // The program starts when its block is first on screen.
+        let programs = template.programs.clone();
+        for program in &programs {
+            if taken.contains(&program.block) {
+                plugin_problems.push(format!("The template's program \"{}\" has the name of a block that is there already, so it is left out", program.block));
+                continue;
+            }
+            taken.push(program.block.clone());
+            let (name, run) = (program.title.clone(), program.run.clone());
+            let area = cx.new(|cx| TerminalArea::running(root.clone(), name, run, cx));
+            blocks.push(Rc::new(ProgramBlock { id: program.block.clone(), title: program.title.clone(), area }));
+        }
         // The folder open in the window is a plugin's "project" only when the window is about
         // that folder: it shows files or an editor. A kit of its own kind (a to-do list) has no
         // project; what its plugins keep goes into a folder of their own.
@@ -342,7 +367,7 @@ impl Shell {
         });
         // A shell that goes away (another kit takes the window) takes its floating windows along.
         cx.on_release(|shell, cx| shell.close_floats(cx)).detach();
-        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
         if config::kit_of(&shell.choice).is_some() {
             shell.on_allowed = Some(shell.template.on.clone());
         }
@@ -513,6 +538,11 @@ impl Shell {
         if self.on_allowed.as_ref().is_some_and(|allowed| *allowed != template.on) && self.message.is_none() {
             self.message = Some(Message { text: "The kit now names other commands to run by itself; they do not run. Choose the kit again in the Kit menu to be asked.".to_string(), is_error: true });
         }
+        // The same for programs in blocks: the window keeps those it was built with. Others
+        // are started only after the template was chosen again, which asks.
+        if template.programs != self.programs && self.message.is_none() {
+            self.message = Some(Message { text: "The template now names other programs to run in blocks; they are not started. Choose it again in the Kit menu to be asked.".to_string(), is_error: true });
+        }
         self.template = template;
         self.template_file_is_broken = false;
         self.apply_look(window, cx);
@@ -615,7 +645,10 @@ impl Shell {
     /// and again when the kit is left. That closes the open files, so unsaved work stops it.
     /// A choice that cannot be used changes nothing; the status bar says why.
     pub fn use_template(&mut self, choice: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if choice == self.choice && !self.template_file_is_broken {
+        // The choice that is in use already changes nothing, unless its file now names other
+        // programs than the window was built with: then choosing it again is how they get
+        // asked about and started.
+        if choice == self.choice && !self.template_file_is_broken && self.template.programs == self.programs {
             return;
         }
         let Some(user_dir) = self.user_dir.clone() else { return };
@@ -633,7 +666,10 @@ impl Shell {
             self.show(format!("{problem} (nothing was changed)"), true, cx);
             return;
         }
-        if config::kit_of(choice).is_some() || config::kit_of(&self.choice).is_some() {
+        // A window with other blocks is built anew: a kit brings its own, and so does a
+        // template that runs programs in blocks.
+        let has_blocks_of_its_own = |choice: &str, programs: &[config::Program]| config::kit_of(choice).is_some() || !programs.is_empty();
+        if has_blocks_of_its_own(choice, &template.programs) || has_blocks_of_its_own(&self.choice, &self.programs) {
             if self.blocks.iter().any(|block| block.has_unsaved(cx)) {
                 self.show("Save or close what is unsaved first: changing the kit closes the open files", true, cx);
                 return;
@@ -650,9 +686,16 @@ impl Shell {
                 if !runs.is_empty() {
                     let mark = config::mark(&kit);
                     if !config::is_allowed(Some(&user_dir), choice, &mark) {
-                        self.ask_before_running(choice.to_string(), kit, runs, mark, window, cx);
+                        self.ask_before_running(choice.to_string(), "kit", kit, runs, mark, window, cx);
                         return;
                     }
+                }
+            } else if !template.programs.is_empty() {
+                // A template of the user's own that starts programs: asked about like a kit.
+                let mark = config::programs_mark(&template.programs);
+                if !config::is_allowed(Some(&user_dir), choice, &mark) {
+                    self.ask_before_running(choice.to_string(), "template", dir.clone(), config::programs_lines(&template.programs), mark, window, cx);
+                    return;
                 }
             }
             if let Err(err) = config::remember(&user_dir, choice) {
@@ -699,17 +742,17 @@ impl Shell {
     /// together with a mark of the kit's programs as they are now, and the kit is then opened.
     /// Anything else changes nothing, and the question comes again the next time the kit is
     /// chosen.
-    fn ask_before_running(&mut self, choice: String, kit: PathBuf, runs: Vec<String>, mark: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_before_running(&mut self, choice: String, what: &'static str, kit: PathBuf, runs: Vec<String>, mark: String, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.template_choices.iter().find(|known| known.file == choice).map(|known| known.name.clone()).unwrap_or_else(|| choice.clone());
         let detail = format!(
-            "This kit is not part of the editor. Opening it starts:\n\n{}\n\nThese programs run as you and can read your files. Allowing is for the kit as it is now: if its programs change, you are asked again. Allow only a kit you trust.",
+            "This {what} is not part of the editor. Opening it starts:\n\n{}\n\nThese programs run as you and can read your files. Allowing is for the {what} as it is now: if its programs change, you are asked again. Allow only a {what} you trust.",
             config::as_list(&runs)
         );
         // The keys must never say yes by accident. "Not now" is the cancel button: Escape
         // answers it. No button answers Return. The keyboard's focus (the Space key) starts on
         // the last button, which only opens the folder to look inside. "Allow" takes a click.
-        let answers = [PromptButton::cancel("Not now"), PromptButton::new("Allow"), PromptButton::new("Show the Kit's Folder")];
-        let answer = window.prompt(PromptLevel::Warning, &format!("Let the \"{name}\" kit run its programs?"), Some(&detail), &answers, cx);
+        let answers = [PromptButton::cancel("Not now"), PromptButton::new("Allow"), PromptButton::new(if what == "kit" { "Show the Kit's Folder" } else { "Show the Templates Folder" })];
+        let answer = window.prompt(PromptLevel::Warning, &format!("Let the \"{name}\" {what} run its programs?"), Some(&detail), &answers, cx);
         cx.spawn_in(window, async move |shell, cx| {
             let answer = answer.await;
             let _ = shell.update_in(cx, |shell, window, cx| match answer {

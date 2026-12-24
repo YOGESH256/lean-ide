@@ -1,0 +1,14 @@
+{
+  "name": "SQL with Harlequin",
+  "look": { "accent": "#38bdf8" },
+  "programs": [
+    { "block": "sql", "title": "SQL", "run": "harlequin" }
+  ],
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["files"], "size": 200 },
+      { "tabs": ["sql"] }
+    ]
+  }
+}

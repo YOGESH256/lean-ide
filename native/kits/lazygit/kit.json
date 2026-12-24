@@ -1,0 +1,4 @@
+{
+  "name": "Git with lazygit",
+  "about": "All of git in a panel beside your code. Needs lazygit (brew install lazygit)"
+}

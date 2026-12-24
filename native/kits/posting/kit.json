@@ -1,0 +1,4 @@
+{
+  "name": "API with Posting",
+  "about": "An API client: requests, settings for test and live, replies. Needs Posting (brew install posting)"
+}
