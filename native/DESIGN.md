@@ -211,6 +211,8 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 
 - Yours: `~/.lean/kits/` for installed kits; `~/.lean/templates/`, `~/.lean/packs/` and
   `~/.lean/plugins/` for single pieces you make or change yourself.
+- `~/.lean/state.json` is the shell's own note of what was chosen last (which template). The
+  shell writes it; it is not a settings file.
 - A project can carry its own in `<project>/.lean/`. Open the folder and the shell becomes what
   that project asks for.
 - The program ships with a default template and a few packs built in; a file of the same name in
@@ -293,13 +295,20 @@ that matter, and is tried by hand before the next begins.
    for "become a tab here"). The arrangement is kept in `~/.lean/templates/default.json`.
 4. Look: colours, fonts and background from the template; changes apply at once; switch templates
    from a menu.
-   **Done**, except switching between several templates from a menu. The template's `look` sets
+   **Done.** The template's `look` sets
    `theme` (system, dark, light), `background` (solid, glass), `accent`, `font`, `size` and
    `ui_font`. The shell looks at the template file twice a second, so saving an edit to it
    changes the window while you work; a file with a mistake changes nothing and is named in the
    status bar. A `look` setting this version does not know or cannot read is skipped, named in
    the status bar and kept in the file; everything else in the template applies. With a glass
    background the window gets one see-through coat, and bars a thin one on top of it.
+   The Template menu has one line per `*.json` file in `~/.lean/templates/`, shown under the
+   name the file gives itself, with a check mark on the one in use; the list follows the folder
+   while the app runs. Choosing a line makes the window follow that file: its look and
+   arrangement apply at once, drags are saved to it, and edits to it are followed. The choice
+   is noted in `~/.lean/state.json`, so the next start opens with it. A template that cannot
+   be read changes nothing when chosen. When the file in use is deleted, the default template
+   takes over.
 5. Commands: `run` and `format`, keys, `on save`; the output block.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.

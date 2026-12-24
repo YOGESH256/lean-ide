@@ -11,11 +11,12 @@
 use crate::blocks::{Block, Command, EditorBlock, FilesBlock, StatusItem, Tone};
 use crate::editor_area::EditorArea;
 use crate::hub::{self, Note};
+use crate::menus;
 use crate::paths::display_name;
 use crate::sidebar::Sidebar;
 use crate::theme::Theme;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Save};
-use config::Template;
+use config::{Choice, DEFAULT_FILE, Template};
 use dock::{Axis, Kind, Node, Side};
 use gpui::{AnyElement, Context, FocusHandle, Focusable, FontWeight, SharedString, Subscription, Window, WindowBackgroundAppearance, div, prelude::*, px, relative};
 use std::path::PathBuf;
@@ -57,8 +58,6 @@ impl Render for DragChip {
     }
 }
 
-/// The file the arrangement is read from and saved to, inside the user's templates folder.
-const TEMPLATE_FILE: &str = "default.json";
 
 pub struct Shell {
     /// The project folder; None when the window has no folder.
@@ -72,8 +71,15 @@ pub struct Shell {
     /// The user's template file has a mistake, so the built-in one is in use. Nothing is saved
     /// while this is set: saving would replace the user's file, mistake and settings alike.
     template_file_is_broken: bool,
+    /// The user's own folder (`~/.lean`); None when there is no home folder.
+    user_dir: Option<PathBuf>,
     /// Where templates are kept (`~/.lean/templates`); None when there is no home folder.
     templates_dir: Option<PathBuf>,
+    /// The file of the template in use, inside the templates folder. It is read at the start,
+    /// followed while the app runs, and written when blocks are dragged.
+    template_file: String,
+    /// The templates the Template menu lists right now.
+    template_choices: Vec<Choice>,
     /// The template file as the shell last read it: when it was changed and how long it is.
     /// Something else on disk means someone edited the file: it is read again and applied.
     template_stamp: Option<(SystemTime, u64)>,
@@ -130,11 +136,16 @@ impl Shell {
         }
 
         // The arrangement comes from the template: the user's own file, else the built-in one.
-        let templates_dir = config::user_dir().map(|dir| dir.join("templates"));
+        let user_dir = config::user_dir();
+        let templates_dir = user_dir.as_ref().map(|dir| dir.join("templates"));
+        // The template chosen in an earlier run, when its file is still there; else the default.
+        let template_file = config::remembered(user_dir.as_deref())
+            .filter(|file| templates_dir.as_ref().is_some_and(|dir| dir.join(file).is_file()))
+            .unwrap_or_else(|| DEFAULT_FILE.to_string());
         // The stamp is taken before reading: a change that lands in between is seen at the
         // next look.
-        let template_stamp = file_stamp(templates_dir.as_deref());
-        let (mut template, problem) = Template::load(templates_dir.as_deref(), TEMPLATE_FILE);
+        let template_stamp = file_stamp(templates_dir.as_deref(), &template_file);
+        let (mut template, problem) = Template::load(templates_dir.as_deref(), &template_file);
         let template_file_is_broken = problem.is_some();
         complete(&mut template, &blocks);
         let message = problem
@@ -142,11 +153,12 @@ impl Shell {
             .or_else(|| skipped_settings(&template))
             .map(|text| Message { text, is_error: true });
 
-        // Look at the template file twice a second; an edit to it takes effect without a restart.
+        // Look at the templates twice a second: an edit to the one in use takes effect without a
+        // restart, and a template file added or removed shows in the menu.
         cx.spawn_in(window, async move |shell, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                if shell.update_in(cx, |shell, window, cx| shell.reload_template_if_changed(window, cx)).is_err() {
+                if shell.update_in(cx, |shell, window, cx| shell.look_at_templates(window, cx)).is_err() {
                     break;
                 }
             }
@@ -163,8 +175,9 @@ impl Shell {
             }
             leave
         });
-        let mut shell = Self { root, blocks, template, template_file_is_broken, templates_dir, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, templates_dir, template_file, template_choices: Vec::new(), template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
         shell.apply_look(window, cx);
+        shell.refresh_choices(cx);
         shell
     }
 
@@ -184,16 +197,23 @@ impl Shell {
         cx.refresh_windows();
     }
 
+    /// What the shell does twice a second: follow edits to the template in use, and keep the
+    /// Template menu in step with the files in the templates folder.
+    fn look_at_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_template_if_changed(window, cx);
+        self.refresh_choices(cx);
+    }
+
     /// Reads the template file again if it changed on disk since the shell last looked.
     /// A file with a mistake changes nothing on screen; the status bar says what is wrong.
     fn reload_template_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The stamp is taken before reading: a change that lands in between is seen next time.
-        let stamp = file_stamp(self.templates_dir.as_deref());
+        let stamp = file_stamp(self.templates_dir.as_deref(), &self.template_file);
         if stamp == self.template_stamp {
             self.template_in_doubt = false;
             return;
         }
-        let (mut template, problem) = Template::load(self.templates_dir.as_deref(), TEMPLATE_FILE);
+        let (template, problem) = Template::load(self.templates_dir.as_deref(), &self.template_file);
         // An editor saving the file can be caught half way: the file is empty, cut short, or
         // gone for a moment. So a file that is broken or missing is not believed at first
         // sight. The stamp stays as it was, which makes the next look read the file again.
@@ -208,12 +228,85 @@ impl Shell {
             self.show(format!("{problem} (keeping what was there; changes are not saved)"), true, cx);
             return;
         }
+        // The chosen template's file is gone for good. Only the default template can do
+        // without a file (the built-in one stands in), so the default takes over.
+        if stamp.is_none() && self.template_file != DEFAULT_FILE {
+            let gone = self.template_file.clone();
+            self.use_template(DEFAULT_FILE, window, cx);
+            self.show(format!("Template file {gone} is gone; using the default template"), true, cx);
+            return;
+        }
+        self.take(template, window, cx);
+    }
+
+    /// Makes a template that was just read from the chosen file the one in use.
+    fn take(&mut self, mut template: Template, window: &mut Window, cx: &mut Context<Self>) {
         complete(&mut template, &self.blocks);
         self.message = skipped_settings(&template).map(|text| Message { text, is_error: true });
         self.template = template;
         self.template_file_is_broken = false;
         self.apply_look(window, cx);
         cx.notify();
+    }
+
+    /// A template was chosen from the menu: read its file and make the window follow it. From
+    /// then on, drags are saved to that file and edits to it are followed. A file that cannot
+    /// be used changes nothing; the status bar says why.
+    pub fn use_template(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if file == self.template_file && !self.template_file_is_broken {
+            return;
+        }
+        let dir = self.templates_dir.clone();
+        // Only the default template may be without a file.
+        let is_there = dir.as_ref().is_some_and(|dir| dir.join(file).is_file());
+        if !is_there && file != DEFAULT_FILE {
+            self.show(format!("Template file {file} is not there any more"), true, cx);
+            self.refresh_choices(cx);
+            return;
+        }
+        let stamp = file_stamp(dir.as_deref(), file);
+        let (template, problem) = Template::load(dir.as_deref(), file);
+        if let Some(problem) = problem {
+            self.show(format!("{problem} (template not changed)"), true, cx);
+            return;
+        }
+        self.template_file = file.to_string();
+        self.template_stamp = stamp;
+        self.template_in_doubt = false;
+        let name = template.name.clone();
+        self.take(template, window, cx);
+        if self.message.is_none() {
+            self.show(format!("Template: {name}"), false, cx);
+        }
+        // Noted down, so the next start opens with this template.
+        if let Some(user_dir) = &self.user_dir
+            && let Err(err) = config::remember(user_dir, file)
+        {
+            self.show(format!("Could not note down the chosen template: {err}"), true, cx);
+        }
+        // The check mark in the menu moves to the chosen line.
+        menus::set(&self.template_choices, &self.template_file, cx);
+    }
+
+    /// Lists the template files again; when the list changed, the Template menu is rebuilt.
+    fn refresh_choices(&mut self, cx: &mut Context<Self>) {
+        let choices = config::choices(self.templates_dir.as_deref());
+        if choices != self.template_choices {
+            self.template_choices = choices;
+            menus::set(&self.template_choices, &self.template_file, cx);
+        }
+    }
+
+    /// Opens the folder where template files are kept, making it first when it is not there.
+    pub fn show_templates_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.templates_dir.clone() else {
+            self.show("There is no home folder to keep templates in", true, cx);
+            return;
+        };
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => cx.open_with_system(&dir),
+            Err(err) => self.show(format!("Could not make {}: {err}", dir.display()), true, cx),
+        }
     }
 
     // ---- arrangement ----
@@ -252,15 +345,15 @@ impl Shell {
         let Some(dir) = self.templates_dir.clone() else { return };
         // The file holds something the shell has not read (it is being written right now, or
         // looked broken a moment ago). Writing would destroy that; the next look sorts it out.
-        if file_stamp(Some(&dir)) != self.template_stamp {
+        if file_stamp(Some(&dir), &self.template_file) != self.template_stamp {
             self.show("Layout not saved: the template file is being changed", true, cx);
             return;
         }
-        if let Err(err) = self.template.save(&dir, TEMPLATE_FILE) {
+        if let Err(err) = self.template.save(&dir, &self.template_file) {
             self.show(format!("Could not save the layout: {err}"), true, cx);
         }
         // This write is ours: nothing to read back.
-        self.template_stamp = file_stamp(Some(&dir));
+        self.template_stamp = file_stamp(Some(&dir), &self.template_file);
     }
 
     /// Draws one node of the layout: a split draws its parts in a row or a column with a
@@ -528,10 +621,10 @@ fn skipped_settings(template: &Template) -> Option<String> {
     (!template.notes.is_empty()).then(|| format!("Template: {}", template.notes.join("; ")))
 }
 
-/// When the template file in `dir` was last changed and how long it is; None when there is no
+/// When the template `file` in `dir` was last changed and how long it is; None when there is no
 /// such file. The same answer twice means the file did not change in between. (The length is
 /// there for disks that keep times only to the second.)
-fn file_stamp(dir: Option<&std::path::Path>) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(dir?.join(TEMPLATE_FILE)).ok()?;
+fn file_stamp(dir: Option<&std::path::Path>, file: &str) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(dir?.join(file)).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
