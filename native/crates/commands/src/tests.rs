@@ -55,6 +55,37 @@ fn a_command_that_cannot_be_built_says_why() {
 }
 
 #[test]
+fn the_shells_list_of_folders_is_found_between_the_marks() {
+    // Start-up files may print a greeting before and anything after.
+    assert_eq!(path_between_marks("Welcome back!\n__LEAN_PATH__/opt/bin:/usr/bin__LEAN_PATH__\n"), Some("/opt/bin:/usr/bin".to_string()));
+    assert_eq!(path_between_marks("__LEAN_PATH____LEAN_PATH__"), None);
+    assert_eq!(path_between_marks("no marks at all"), None);
+    assert_eq!(path_between_marks("__LEAN_PATH__/usr/bin and then it was cut off"), None);
+    // A shell that prints the command it was given first: the command is not the answer.
+    assert_eq!(path_between_marks("+ printf '__LEAN_PATH__%s__LEAN_PATH__' x\n__LEAN_PATH__/opt/bin:/bin__LEAN_PATH__"), Some("/opt/bin:/bin".to_string()));
+    assert_eq!(path_between_marks("printf '__LEAN_PATH__%s__LEAN_PATH__' $PATH"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shell_is_asked_for_its_list_and_one_that_hangs_is_not_waited_for() {
+    let path = shell_path("/bin/sh", Duration::from_secs(10)).expect("the shell did not say where it looks for programs");
+    assert!(std::env::split_paths(&path).any(|dir| dir == Path::new("/bin") || dir == Path::new("/usr/bin")), "{path}");
+    // A shell whose start-up never ends is given up on, in time, and not left running.
+    use std::os::unix::fs::PermissionsExt;
+    let stuck = std::env::temp_dir().join(format!("lean-stuck-shell-{}", std::process::id()));
+    std::fs::write(&stuck, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = Instant::now();
+    assert_eq!(shell_path(&stuck.to_string_lossy(), Duration::from_millis(300)), None);
+    assert!(before.elapsed() < Duration::from_secs(3), "waited {:?}", before.elapsed());
+    std::fs::remove_file(&stuck).unwrap();
+    // One that answers without the list, and one that does not exist, give nothing either.
+    assert_eq!(shell_path("/bin/echo", Duration::from_secs(5)), None);
+    assert_eq!(shell_path("/no/such/shell", Duration::from_secs(1)), None);
+}
+
+#[test]
 fn text_that_arrives_in_pieces_is_put_together() {
     let mut text = Utf8::default();
     // "é" is two bytes, "€" is three: cut in the middle of each.

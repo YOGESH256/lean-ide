@@ -425,6 +425,9 @@ that matter, and is tried by hand before the next begins.
    pipe is written by starting a shell and handing it the file as an argument of its own:
    `sh -c 'python3 "$1" | sort' sh {file}`.
    Programs are looked up in the project's own tools (`.venv`, `node_modules`) before the PATH.
+   The PATH is that of the user's shell: an app started from the Dock is given a short list of
+   folders, so at the start the shell is asked for its own list (on a thread of its own), and
+   the programs that are started get the same list.
    A program that prints faster than its output is taken is held back, as in a terminal, and a
    line or a whole output that grows without end is cut; memory stays bounded.
    Most programs hold their output back when it does not go to a terminal. The pack says how
@@ -455,6 +458,13 @@ that matter, and is tried by hand before the next begins.
 9. Floating windows; the drawing surface for plugins.
 10. Windows and Linux builds checked automatically.
 11. JavaScript and TypeScript packs.
+    **Done.** Four packs come built in next to Python: JavaScript (`.js`, `.mjs`, `.cjs`),
+    JavaScript JSX (`.jsx`), TypeScript (`.ts`, `.mts`, `.cts`) and TypeScript TSX (`.tsx`).
+    They are four because the language server wants to be told which of the four a file is.
+    All name the same server (`typescript-language-server --stdio`), and packs that name the
+    same program share one running copy of it. Run is `node {file}` for JavaScript and
+    `tsx {file}` for TypeScript; format is `prettier --write {file}`. Each of these tools is
+    looked for in the project's `node_modules/.bin` first.
 12. API tester kit.
 13. Database explorer kit.
 14. Music by code kit.

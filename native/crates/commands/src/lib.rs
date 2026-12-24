@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::ffi::OsString;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// What the places in a command stand for.
@@ -133,8 +134,79 @@ pub fn find_program(name: &str, root: &Path) -> Option<PathBuf> {
         return path.is_file().then_some(path);
     }
     let local = [root.join(".venv").join("bin"), root.join(".venv").join("Scripts"), root.join("node_modules").join(".bin")];
-    let on_path = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default();
+    let on_path = search_path().map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default();
     local.into_iter().chain(on_path).map(|dir| dir.join(name)).find(|p| p.is_file())
+}
+
+/// The folders the user's own shell searches for programs, once they have been read.
+static SHELL_PATH: OnceLock<OsString> = OnceLock::new();
+
+/// Where programs are looked for: the list of the user's shell when it has been read (see
+/// `adopt_shell_path`), else the list this app was started with. Programs that are started get
+/// the same list, so that what they start in turn is found too.
+pub fn search_path() -> Option<OsString> {
+    SHELL_PATH.get().cloned().or_else(|| std::env::var_os("PATH"))
+}
+
+/// Reads the folders the user's shell searches for programs, and uses them from then on.
+///
+/// An app started from the Dock or the Finder is given a short list (`/usr/bin:/bin`...), not
+/// the one the user's shell builds in its start-up files. Without this, `node`, `ruff` or a
+/// language server installed there "is not found" although it works in the terminal. Asking
+/// the shell takes a moment (it runs its start-up files), so call this from a thread of its
+/// own. Returns false when the shell did not answer; the app's own list then stays in use.
+pub fn adopt_shell_path() -> bool {
+    let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".to_string());
+    match shell_path(&shell, Duration::from_secs(5)) {
+        Some(path) => SHELL_PATH.set(path.into()).is_ok(),
+        None => false,
+    }
+}
+
+/// What marks the list in the shell's answer: start-up files may print anything around it.
+const MARK: &str = "__LEAN_PATH__";
+
+/// Asks `shell`, started the way a terminal starts it, for its list of program folders. None
+/// when it does not answer in time or answers nothing usable.
+fn shell_path(shell: &str, patience: Duration) -> Option<String> {
+    // A login, interactive shell: that is what reads the files in which people set their PATH.
+    let mut child = Command::new(shell)
+        .args(["-l", "-i", "-c", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut output = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = output.read_to_string(&mut text);
+        text
+    });
+    let deadline = Instant::now() + patience;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                // A start-up file that waits for something: not worth holding anything up for.
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    path_between_marks(&reader.join().ok()?)
+}
+
+/// The list between two marks in what the shell printed; None when it is not there. A shell
+/// may also print the command it was given (which has the marks in it, around `%s`), so the
+/// last marked piece that looks like a list of folders is the one.
+fn path_between_marks(printed: &str) -> Option<String> {
+    let pieces: Vec<&str> = printed.split(MARK).collect();
+    // Between marks: every second piece, and never the last one (nothing closes it).
+    let marked = pieces.iter().enumerate().filter(|(index, _)| index % 2 == 1 && index + 1 < pieces.len()).map(|(_, piece)| piece.trim());
+    marked.filter(|piece| piece.starts_with('/') && !piece.contains('\n')).last().map(String::from)
 }
 
 /// What a running command reports.
@@ -206,6 +278,10 @@ impl Running {
         let program = find_program(name, project.unwrap_or(dir)).ok_or_else(|| format!("{name} was not found (looked in the project's own tools and in the PATH)"))?;
         let mut command = Command::new(&program);
         command.args(&words[1..]).current_dir(dir).stdin(if talking { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // The program looks for the programs it starts itself where this one was found.
+        if let Some(path) = SHELL_PATH.get() {
+            command.env("PATH", path);
+        }
         // Its own process group, so that stopping also reaches whatever the program started.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
