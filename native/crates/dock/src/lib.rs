@@ -3,6 +3,13 @@
 //! The arrangement is a tree. A leaf is a *group*: one or more blocks stacked as tabs, one of
 //! them showing. A branch is a *split*: parts side by side (a row) or one above the other (a
 //! column). Dragging a block somewhere else is one operation on this tree, `move_block`.
+//!
+//! A block can also be pulled out of the arrangement into a window of its own. Where such a
+//! window goes on the screen is in `float.rs`.
+
+mod float;
+
+pub use float::{Display, Limits, Rect, first_place, keep_within_reach, settle};
 
 /// Which way a split lays its parts out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

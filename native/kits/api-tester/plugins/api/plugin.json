@@ -1,0 +1,8 @@
+{
+  "name": "api",
+  "blocks": [
+    { "id": "requests", "title": "Requests" },
+    { "id": "reply", "title": "Reply" }
+  ],
+  "start": ["node", "api.cjs"]
+}

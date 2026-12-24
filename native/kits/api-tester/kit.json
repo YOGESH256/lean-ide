@@ -1,0 +1,4 @@
+{
+  "name": "API tester",
+  "about": "Write a request, send it, read the reply. Requests are kept as plain .http files"
+}

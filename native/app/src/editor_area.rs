@@ -61,27 +61,15 @@ const ASK_AGAIN_WITHIN: Duration = Duration::from_secs(6);
 
 impl EditorArea {
     pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // What other blocks ask of this one (a file to open, a program that has ended) does
+        // not come here straight from the hub: the shell hands it on as a command, in the
+        // window this block is in. Opening a file gives the keyboard to its tab, and that has
+        // to happen in the window the tab is in, which may be a floating one.
         let mut subscriptions = vec![
-            // Another block asks for a file to be opened.
-            cx.subscribe_in(&hub::hub(cx), window, |area, _, note: &Note, window, cx| match note {
-                Note::OpenFile(path, line) => {
-                    area.open_path(path.clone(), window, cx);
-                    // The file is in front now, if it could be opened: go to the line asked for.
-                    let path = canonical(path);
-                    if let (Some(line), Some(editor)) = (line, area.active_editor().cloned())
-                        && editor.read(cx).path.as_deref() == Some(path.as_path())
-                    {
-                        editor.update(cx, |editor, cx| editor.go_to_line(*line, cx));
-                    }
-                }
-                Note::CommandDone => area.after_command(window, cx),
-                _ => {}
-            }),
-            // Coming back to the window: another program may have changed the files meanwhile.
-            // It may also still be writing, so this look does not count as settled.
+            // Coming back to the main window. (For a floating window the shell says so.)
             cx.observe_window_activation(window, |area, window, cx| {
                 if window.is_window_active() {
-                    area.follow_disk(false, cx);
+                    area.came_back(cx);
                 }
             }),
         ];
@@ -164,6 +152,21 @@ impl EditorArea {
             Command::NewFile => self.add_tab("", None, window, cx),
             Command::OpenFile => self.open_file(window, cx),
             Command::Pack(name) => self.run_pack_command(&name, window, cx),
+            Command::OpenPath(path, line) => {
+                self.open_path(path.clone(), window, cx);
+                // The file is in front now, if it could be opened: go to the line asked for.
+                let path = canonical(&path);
+                if let (Some(line), Some(editor)) = (line, self.active_editor().cloned())
+                    && editor.read(cx).path.as_deref() == Some(path.as_path())
+                {
+                    editor.update(cx, |editor, cx| editor.go_to_line(line, cx));
+                }
+            }
+            Command::ProgramEnded => {
+                self.after_command(window, cx);
+                // Not taken: every block is to hear of it.
+                return false;
+            }
             // Not for this block: whoever runs programs stops them.
             Command::Stop => return false,
         }
@@ -276,6 +279,13 @@ impl EditorArea {
             self.disk_looks = 0;
         }
         cx.notify();
+    }
+
+    /// The user has come back to the window this block is in: another program may have changed
+    /// the open files meanwhile. It may also still be writing, so this look does not count as
+    /// settled.
+    pub fn came_back(&mut self, cx: &mut Context<Self>) {
+        self.follow_disk(false, cx);
     }
 
     /// The saved files that are open in tabs, the one in front last (so that opening them

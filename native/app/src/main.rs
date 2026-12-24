@@ -1,8 +1,10 @@
 // Our own editor: a native window, no browser. Usage: editor [folder | file]
 
 mod blocks;
+mod changes;
 mod editor;
 mod editor_area;
+mod floating;
 mod hub;
 mod keys;
 mod language;
@@ -18,6 +20,7 @@ mod run;
 mod shell;
 mod sidebar;
 mod tabs;
+mod terminal;
 mod theme;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
@@ -81,17 +84,38 @@ fn main() {
 
         // Keys and menus. The window binds the keys again when it knows its template.
         keys::bind(&[], cx);
-        // Quit that does not reach the window through focus (the app menu, the Dock) still asks
-        // the window first, so unsaved work is not dropped without a word.
+        // Quit that does not reach the window through focus (the app menu, the Dock, a floating
+        // window) still asks the main window first, so unsaved work is not dropped without a
+        // word.
+        //
+        // The asking is put off until the command has finished travelling, like every other
+        // command (see `menus.rs`). The command can come from the main window itself: nothing
+        // in that window has the keyboard once the block that had it was moved into a window
+        // of its own. A window cannot be asked while it is being worked on, and taking "cannot
+        // be asked" for "may quit" would throw unsaved work away.
         cx.on_action(|_: &Quit, cx: &mut App| {
-            let shell = cx.windows().into_iter().find_map(|w| w.downcast::<shell::Shell>());
-            let leave = match shell {
-                Some(window) => window.update(cx, |shell, _window, cx| shell.may_leave(cx)).unwrap_or(true),
-                None => true,
-            };
-            if leave {
-                cx.quit();
-            }
+            cx.defer(|cx| {
+                let shell = cx.windows().into_iter().find_map(|w| w.downcast::<shell::Shell>());
+                let leave = match shell {
+                    Some(window) => window
+                        .update(cx, |shell, window, cx| {
+                            let leave = shell.may_leave(cx);
+                            // Why not is said in the main window's status bar. When the
+                            // keyboard is in a floating window, the main window may be behind
+                            // it: it comes to the front, or asking again would discard work
+                            // without the user ever having seen the reason.
+                            if !leave {
+                                window.activate_window();
+                            }
+                            leave
+                        })
+                        .unwrap_or(true),
+                    None => true,
+                };
+                if leave {
+                    cx.quit();
+                }
+            });
         });
         menus::init(cx);
         // The window fills in the Template menu as soon as it knows which templates there are.

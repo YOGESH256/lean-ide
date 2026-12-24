@@ -3,12 +3,29 @@
 //! The plugin says which shapes to show; this draws them, natively and in the template's
 //! look, and tells the plugin what the person did with them. The plugin never draws.
 
+mod surface;
+
 use crate::line_input::{Entered, LineInput};
 use crate::plugins::{HostEvent, PluginHost};
 use crate::theme::Theme;
-use gpui::{AnyElement, Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px};
 use plugin::{FromPlugin, Id, Shape, ToPlugin};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
+use surface::Fit;
+
+/// What a shape sits in. Most shapes look the same everywhere; a drawing, which is as tall as
+/// its width makes it, takes its room differently in each.
+#[derive(Clone, Copy)]
+enum Room {
+    /// One under the other, in a block or in a `column`.
+    Column,
+    /// Side by side, in a `row`.
+    Row,
+    /// One under the other in a `list`, which scrolls.
+    List,
+}
 
 pub struct PluginArea {
     host: Entity<PluginHost>,
@@ -85,8 +102,10 @@ impl PluginArea {
         self.inputs.iter().map(|(id, (line, _))| (id.clone(), line.read(cx).text().to_string())).collect()
     }
 
-    fn clicked(&mut self, id: &Id, row: Option<usize>, cx: &mut Context<Self>) {
-        self.host.read(cx).say(&ToPlugin::Click { id: id.clone(), row, inputs: self.typed(cx) });
+    /// Tells the plugin of a click. `row` is the row of a table that was hit, `at` the place
+    /// on a drawing.
+    fn clicked(&mut self, id: &Id, row: Option<usize>, at: Option<[f64; 2]>, cx: &mut Context<Self>) {
+        self.host.read(cx).say(&ToPlugin::Click { id: id.clone(), row, at, inputs: self.typed(cx) });
     }
 
     fn checked(&mut self, id: &Id, done: bool, cx: &mut Context<Self>) {
@@ -96,9 +115,9 @@ impl PluginArea {
         cx.notify();
     }
 
-    /// Draws one shape. `count` numbers the shapes, so that each one that can be clicked or
-    /// scrolled has a name of its own in this block.
-    fn draw(&self, shape: &Shape, count: &mut usize, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+    /// Draws one shape. `room` is what it sits in. `count` numbers the shapes, so that each
+    /// one that can be clicked or scrolled has a name of its own in this block.
+    fn draw(&self, shape: &Shape, room: Room, count: &mut usize, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         *count += 1;
         let name = ("plugin-shape", *count);
         match shape {
@@ -118,7 +137,7 @@ impl PluginArea {
                     .text_color(theme.ink_2)
                     .hover(|s| s.bg(theme.hover).text_color(theme.ink))
                     .active(|s| s.bg(theme.active))
-                    .on_click(cx.listener(move |area, _, _, cx| area.clicked(&id, None, cx)))
+                    .on_click(cx.listener(move |area, _, _, cx| area.clicked(&id, None, None, cx)))
                     .child(label.clone());
                 // In a column everything is stretched to the full width. A button is not: it
                 // sits in a row of its own and keeps the width of its label.
@@ -170,20 +189,20 @@ impl PluginArea {
                     .when_some(icon.as_deref().map(icon_sign), |row, sign| row.child(div().w(px(theme.space(4.))).flex_none().text_color(theme.ink_3).child(sign)))
                     .child(div().min_w_0().truncate().child(text.clone()));
                 match id.clone() {
-                    Some(id) => row.hover(|s| s.bg(theme.hover).text_color(theme.ink)).on_click(cx.listener(move |area, _, _, cx| area.clicked(&id, None, cx))).into_any_element(),
+                    Some(id) => row.hover(|s| s.bg(theme.hover).text_color(theme.ink)).on_click(cx.listener(move |area, _, _, cx| area.clicked(&id, None, None, cx))).into_any_element(),
                     None => row.into_any_element(),
                 }
             }
             Shape::List { items } => {
-                let items: Vec<AnyElement> = items.iter().map(|item| self.draw(item, count, theme, cx)).collect();
+                let items: Vec<AnyElement> = items.iter().map(|item| self.draw(item, Room::List, count, theme, cx)).collect();
                 div().id(name).flex_1().min_h_0().w_full().flex().flex_col().overflow_y_scroll().children(items).into_any_element()
             }
             Shape::Group { across: true, items } => {
-                let items: Vec<AnyElement> = items.iter().map(|item| self.draw(item, count, theme, cx)).collect();
+                let items: Vec<AnyElement> = items.iter().map(|item| self.draw(item, Room::Row, count, theme, cx)).collect();
                 div().flex_none().w_full().flex().flex_row().items_center().gap(px(theme.space(2.))).children(items).into_any_element()
             }
             Shape::Group { across: false, items } => {
-                let items: Vec<AnyElement> = items.iter().map(|item| self.draw(item, count, theme, cx)).collect();
+                let items: Vec<AnyElement> = items.iter().map(|item| self.draw(item, Room::Column, count, theme, cx)).collect();
                 div().flex_1().min_h_0().min_w_0().flex().flex_col().gap(px(theme.space(2.))).children(items).into_any_element()
             }
             Shape::Table { columns, rows, id } => {
@@ -196,12 +215,45 @@ impl PluginArea {
                         *count += 1;
                         let line = div().id(("plugin-shape", *count)).h(px(theme.row_height)).flex_none().flex().items_center().gap(px(theme.space(3.))).px(px(theme.space(1.))).text_color(theme.ink_2).children(cells(row));
                         match id.clone() {
-                            Some(id) => line.hover(|s| s.bg(theme.hover).text_color(theme.ink)).on_click(cx.listener(move |area, _, _, cx| area.clicked(&id, Some(number), cx))).into_any_element(),
+                            Some(id) => line.hover(|s| s.bg(theme.hover).text_color(theme.ink)).on_click(cx.listener(move |area, _, _, cx| area.clicked(&id, Some(number), None, cx))).into_any_element(),
                             None => line.into_any_element(),
                         }
                     })
                     .collect();
                 div().flex_1().min_h_0().w_full().flex().flex_col().child(heading).child(div().id(name).flex_1().min_h_0().flex().flex_col().overflow_y_scroll().children(lines)).into_any_element()
+            }
+            Shape::Draw { drawing, id } => {
+                // The painter notes where the drawing ended up on screen. A click asks that
+                // note for its place on the drawing, in the drawing's own coordinates.
+                let fit = Rc::new(Cell::new(None));
+                // As wide as its room and as tall as its proportions then make it, up to the
+                // tallest a drawing is shown; beyond that it is narrower, and in the middle.
+                // The painter fills this box, and fits the drawing into it whatever its size.
+                let surface = div()
+                    .id(name)
+                    .relative()
+                    .self_center()
+                    .w_full()
+                    .aspect_ratio(drawing.width / drawing.height)
+                    .max_h(px(surface::TALLEST))
+                    .child(surface::surface(drawing.clone(), fit.clone()).absolute().inset_0());
+                // In a list, which scrolls, a drawing keeps its height. Anywhere else it gives
+                // way when the block is too short for all it holds, and is painted smaller.
+                let surface = if matches!(room, Room::List) { surface.flex_none() } else { surface.min_h_0() };
+                let surface = match id.clone() {
+                    Some(id) => surface.on_click(cx.listener(move |area, click: &ClickEvent, _, cx| {
+                        let place = click.position();
+                        if let Some(at) = fit.get().and_then(|fit: Fit| fit.in_drawing([place.x.into(), place.y.into()])) {
+                            area.clicked(&id, None, Some(at.map(f64::from)), cx);
+                        }
+                    })),
+                    None => surface,
+                };
+                match room {
+                    // Side by side with other shapes, a drawing takes the width they leave.
+                    Room::Row => div().flex_1().min_w_0().flex().flex_col().child(surface).into_any_element(),
+                    Room::Column | Room::List => surface.into_any_element(),
+                }
             }
         }
     }
@@ -252,7 +304,7 @@ impl Render for PluginArea {
         let not_listening = host.not_listening();
 
         let mut count = 0;
-        let mut parts: Vec<AnyElement> = self.shapes.iter().map(|shape| self.draw(shape, &mut count, &theme, cx)).collect();
+        let mut parts: Vec<AnyElement> = self.shapes.iter().map(|shape| self.draw(shape, Room::Column, &mut count, &theme, cx)).collect();
         if parts.is_empty() && problem.is_none() {
             parts.push(div().text_color(theme.ink_3).child(format!("Waiting for the {name} plugin…")).into_any_element());
         }
