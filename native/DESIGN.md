@@ -398,8 +398,31 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | editor (open files as tabs) | built |
 | file tree | built |
 | output (what the last command printed) | built |
-| terminal | to build |
+| terminal | built: see "The Terminal block" below |
 | changes (version control) | built: see "The Changes block" below |
+
+### The Terminal block
+
+A real terminal inside the window: the person's own shell, started in the project's folder, as
+a tab beside Output.
+
+- The shell is the one the person uses (`$SHELL`), started the way a terminal program starts
+  it, so the prompt, the PATH and the start-up files are their own. It starts when the block is
+  first drawn (only then is it known how many letters fit), not before.
+- It is a full terminal, not a box that prints lines: colours, bold and underline, the cursor,
+  programs that take over the whole screen (vim, less, htop), wide letters, 10,000 lines to
+  scroll back through. The work of reading what programs print is done by a library that
+  other editors use too (`alacritty_terminal`); the drawing and the keys are ours.
+- Rows are as high as the font, not as the roomier lines of the editor, so that the lines of
+  boxes and tables meet from row to row. The sixteen named colours come from the template's
+  look and stay readable on its background.
+- Copy and paste work as everywhere (Cmd+C on marked text, Cmd+V). Option is Meta, as shells
+  expect. Stop (Cmd+.) sends Ctrl+C to a program that runs in it.
+- When the block goes, everything it started goes with it: no program is left running.
+- When the shell ends (`exit`), the block says so; Enter starts a new one.
+- Not built: mouse clicks told to programs (only the wheel is), links to click, a scrollbar,
+  a blinking cursor. On keyboards that need Option for `@ [ ] { } |`, those cannot be typed
+  in it yet.
 
 ### The Changes block
 
@@ -691,6 +714,7 @@ that matter, and is tried by hand before the next begins.
    naming one block, and a plugin of about 100 lines of Python.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.
+   **Done**: see "The Terminal block" above.
 8. Changes block.
    **Done**, without a commit box yet: see "The Changes block" above.
 9. Floating windows; the drawing surface for plugins.
