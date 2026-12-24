@@ -8,7 +8,7 @@
 
 mod template;
 
-pub use template::{Appearance, Choice, DEFAULT_FILE, Look, Template, choices, remember, remembered};
+pub use template::{Appearance, COLOR_NAMES, Choice, DEFAULT_FILE, Look, PICTURE_LIMIT, Template, choices, picture_path, remember, remembered};
 
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -236,8 +236,13 @@ pub fn user_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LEAN_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
+    Some(home_dir()?.join(".lean"))
+}
+
+/// The user's home folder; None when the system does not say where it is.
+pub fn home_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".lean"))
+    Some(PathBuf::from(home))
 }
 
 #[cfg(test)]
