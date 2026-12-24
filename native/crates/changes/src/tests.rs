@@ -58,6 +58,14 @@ impl Folder {
         String::from_utf8_lossy(&printed).into_owned()
     }
 
+    /// Runs git here as a person would in a terminal, for what the crate itself never does:
+    /// copying a repository and fetching from one. (The crate's own git is kept from reaching
+    /// any other repository.)
+    fn git_by_hand(&self, args: &[&str]) {
+        let done = std::process::Command::new("git").args(args).current_dir(&self.0).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(done.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&done.stderr));
+    }
+
     fn write(&self, name: &str, text: &str) {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -236,7 +244,7 @@ fn the_branch_and_how_far_it_is_ahead_and_behind_are_read() {
     origin.commit("first");
     // A copy that follows the first repository. Both are folders of this test.
     let Some(copy) = Folder::new("copy") else { return };
-    copy.git(&["clone", "--quiet", &origin.path().to_string_lossy(), "."]);
+    copy.git_by_hand(&["clone", "--quiet", &origin.path().to_string_lossy(), "."]);
     copy.person();
 
     let status = copy.status();
@@ -248,7 +256,7 @@ fn the_branch_and_how_far_it_is_ahead_and_behind_are_read() {
     copy.commit("second, here");
     copy.commit("third, here");
     origin.commit("second, there");
-    copy.git(&["fetch", "--quiet"]);
+    copy.git_by_hand(&["fetch", "--quiet"]);
     let status = copy.status();
     assert_eq!((status.ahead, status.behind), (2, 1));
     assert_eq!(status.standing(), "2 ahead, 1 behind");
@@ -496,6 +504,39 @@ fn a_program_the_folder_itself_names_is_not_started_until_the_person_allows_it()
     repo.write("a.txt", "something new to stage\n");
     plain(&["add", "a.txt"]);
     assert!(ran("HOOK-RAN"), "git itself did not start the planted hook");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repository_that_says_its_missing_pieces_are_elsewhere_fetches_nothing() {
+    let Some(repo) = Folder::repo("fetches") else { return };
+    repo.write("a.txt", FIVE_LINES);
+    repo.commit("first");
+    // What an unpacked archive can bring along: a piece of the history is not there, and the
+    // settings say it is to be fetched from another place, with this program. git would start
+    // the program the moment it needs the piece, which reading what changed in a file does.
+    let piece = repo.git(&["rev-parse", "HEAD:a.txt"]).trim().to_string();
+    fs::remove_file(repo.path().join(".git/objects").join(&piece[..2]).join(&piece[2..])).unwrap();
+    repo.write("a.txt", &format!("{FIVE_LINES}six\n"));
+    let entry = repo.entry("a.txt");
+    repo.git(&["config", "core.repositoryformatversion", "1"]);
+    repo.git(&["config", "extensions.partialClone", "origin"]);
+    repo.git(&["config", "remote.origin.url", &repo.path().join("elsewhere").to_string_lossy()]);
+    repo.git(&["config", "remote.origin.promisor", "true"]);
+    repo.git(&["config", "remote.origin.uploadpack", &format!("touch \"{}/FETCH-RAN\"; false", repo.path().display())]);
+    let ran = || repo.path().join("FETCH-RAN").exists();
+
+    // Looking and reading what changed: the piece is missing, which may be said, but nothing
+    // is fetched and no program is started.
+    let _ = status(repo.path());
+    let _ = diff(repo.path(), &entry, false);
+    let _ = look(repo.path(), None, None);
+    assert!(!ran(), "the program the folder names for fetching was started");
+
+    // The same git without the guards starts it: the test would notice if it stopped
+    // proving anything.
+    let _ = std::process::Command::new("git").args(["diff", "--", "a.txt"]).current_dir(repo.path()).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+    assert!(ran(), "git itself did not start the planted program");
 }
 
 #[test]

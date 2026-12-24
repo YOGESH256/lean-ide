@@ -20,6 +20,7 @@ database: both are named above the Run button.
 
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -84,21 +85,43 @@ def has_sql(text):
     return any(line.strip() and not line.strip().startswith("--") for line in text.splitlines())
 
 
-def statements(text):
-    """Parts a .sql file into its statements. Gives (line of its first word, statement)."""
-    piece, first = "", 0
-    for number, line in enumerate(text.splitlines(), 1):
-        if not has_sql(piece):
-            first = number
-        piece += line + "\n"
-        # SQLite itself says where a statement ends: it knows about the semicolons inside
-        # quotes and inside the body of a trigger.
+# What a semicolon can hide in: text in quotes, names in quotes, and notes. Found in one pass
+# through the file, so that only a semicolon outside all of these is taken for a possible end.
+SKIPPED_OR_END = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|--[^\n]*|/\*.*?\*/|;""", re.S)
+
+
+def statements(text, stopped=lambda: False):
+    """Parts a .sql file into its statements. Gives (line of its first word, statement).
+
+    `stopped` is asked now and then whether to give up: parting a very long file takes time.
+    """
+    start, line = 0, 1  # where the statement being read begins, and the line that is on
+    for found in SKIPPED_OR_END.finditer(text):
+        if found.group() != ";":
+            continue
+        if stopped():
+            return
+        piece = text[start:found.end()]
+        # SQLite itself has the last word on where a statement ends: the semicolons inside
+        # the body of a trigger end nothing. It reads the whole statement to say so, which is
+        # why it is only asked at a semicolon that stands outside quotes and notes. (Asked at
+        # every line, a statement of fifty thousand lines was read fifty thousand times.)
         if sqlite3.complete_statement(piece):
             if has_sql(piece):
-                yield first, piece.strip()
-            piece = ""
-    if has_sql(piece):
-        yield first, piece.strip()
+                yield line + lines_before_sql(piece), piece.strip()
+            line += piece.count("\n")
+            start = found.end()
+    rest = text[start:]
+    if has_sql(rest):
+        yield line + lines_before_sql(rest), rest.strip()
+
+
+def lines_before_sql(piece):
+    """How many lines of a piece stand before its first line of SQL (empty lines and notes)."""
+    for number, line in enumerate(piece.splitlines()):
+        if line.strip() and not line.strip().startswith("--"):
+            return number
+    return 0
 
 
 def cell(value, longest=LONGEST_CELL):
@@ -295,6 +318,7 @@ def look_at_table(job, path, name):
             rows = cursor.fetchmany(most)
             total = connection.execute("SELECT count(*) FROM %s" % quoted(name)).fetchone()[0]
         finally:
+            job["connection"] = None
             connection.close()
     except (sqlite3.Error, sqlite3.Warning) as problem:
         return answer(title, problem=why(problem))
@@ -326,7 +350,7 @@ def run_file(job, path, file):
         connection = open_database(path, read_only=False)
         job["connection"] = connection
         try:
-            for line, statement in statements(text):
+            for line, statement in statements(text, lambda: job["stopped"]):
                 # Stop means the rest of the file too, not only the statement that happens to
                 # run at that moment (a short one is over before it can be interrupted).
                 if job["stopped"]:
@@ -342,7 +366,12 @@ def run_file(job, path, file):
                 # also for a statement that begins with WITH.
                 changed += connection.total_changes - before
                 done += 1
+            # Stop while the file was still being parted into statements.
+            if job["stopped"]:
+                return stopped_after()
         finally:
+            # Nobody may reach for the connection once it is closed (see Stop).
+            job["connection"] = None
             connection.close()
     except (sqlite3.Error, sqlite3.Warning) as problem:
         reason = "Stopped." if job["stopped"] else "Line %d: %s" % (line, why(problem)) if line else why(problem)
@@ -554,8 +583,12 @@ def handle(event):
     elif kind == "click" and id == "run":
         if running:
             running["stopped"] = True
-            if running["connection"]:
-                running["connection"].interrupt()
+            connection = running["connection"]
+            if connection:
+                try:
+                    connection.interrupt()
+                except sqlite3.Error:
+                    pass  # it finished and closed in this very moment: nothing left to stop
             return
         load()  # what is on disk now is what counts
         if database and query:

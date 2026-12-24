@@ -202,6 +202,14 @@ pub(crate) fn run(program: &str, folder: &Path, args: &[&OsStr], time_limit: Dur
         .env("GIT_LITERAL_PATHSPECS", "1")
         // Nobody is there to answer a question, so git must not wait for an answer.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Nothing here ever needs another computer, or another repository. A repository's
+        // settings can say that pieces it lacks are to be fetched from elsewhere, and name the
+        // program to fetch them with; git then starts that program in the middle of a plain
+        // look. So fetching what is missing is switched off, and, for a git too old to know
+        // that switch, every way of reaching another repository is ("none" is the name of no
+        // such way, and this setting outranks whatever the repository's settings say).
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
         // Messages in English whatever the system's language: one of them is recognised.
         .env("LC_ALL", "C")
         .args(args)

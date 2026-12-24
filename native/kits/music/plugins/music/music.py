@@ -339,7 +339,8 @@ def show(empty_the_input=False):
         else:
             if working:
                 shapes.append({"text": "Working out the sound…", "quiet": True})
-            now = playing["from"] + time.monotonic() - playing["began"] if playing else None
+            # Never past the end: the player may take a moment longer than the song.
+            now = min(read["seconds"], playing["from"] + time.monotonic() - playing["began"]) if playing else None
             fresh = sound["moments"] if sound and sound["text"] == read["text"] else None
             shapes.append({"draw": picture(read, fresh, now), "width": WIDTH, "height": HEIGHT, "id": "roll"})
             shapes.append({"text": "A click into the picture plays from there. Save the file to hear a change.", "quiet": True})
@@ -443,7 +444,7 @@ def begin(share):
     global playing, own_temp, trouble
     moments = sound["moments"]
     start = int(len(moments) * max(0.0, min(0.98, share)))
-    job = {"process": None, "began": time.monotonic(), "from": start / RATE, "seconds": (len(moments) - start) / RATE}
+    job = {"process": None, "began": 0.0, "from": start / RATE, "seconds": (len(moments) - start) / RATE}
     if not SILENT:
         try:
             # In the plugin's own folder; without one, in a folder only this person can read.
@@ -459,10 +460,13 @@ def begin(share):
                 trouble = "No program to play sound with was found, so the song is shown without its sound."
         except OSError as problem:
             trouble = "The sound could not be played: %s" % problem
+    # The clock starts when the sound does: writing the file and starting the player take a
+    # moment, and the line through the notes must not run ahead of what is heard.
+    job["began"] = time.monotonic()
     playing = job
 
     def follow():
-        global playing
+        global playing, trouble
         # More pictures a second for a short song, fewer for one with very many notes.
         notes = sum(len(voice["notes"]) for voice in read["voices"]) if read else 0
         while True:
@@ -470,12 +474,19 @@ def begin(share):
             with lock:
                 if playing is not job:
                     return
-                over = time.monotonic() - job["began"] >= job["seconds"]
-                gave_up = job["process"] is not None and job["process"].poll() not in (None, 0)
-                if over or gave_up:
+                spent = time.monotonic() - job["began"]
+                player = job["process"]
+                if player is None:
+                    # No sound: the song is over when its time is.
+                    over, gave_up = spent >= job["seconds"], False
+                else:
+                    # With sound: the song is over when the player says so. It is never cut
+                    # off for being a little late; only one that hangs long after the end is.
+                    ended = player.poll()
+                    over, gave_up = ended is not None or spent >= job["seconds"] + 5, ended not in (None, 0)
+                if over:
                     stop()
                     if gave_up:
-                        global trouble
                         trouble = "The program that plays sound gave up, so there was nothing to hear."
                     show()
                     return

@@ -85,9 +85,13 @@ function parse(text) {
   let now = fresh("");
   const finish = () => {
     if (!now.url) return;
-    // What stands after the body is not part of it: empty lines, and notes on what comes next.
-    const lines = now.bodyLines;
-    while (lines.length && (lines[lines.length - 1].trim() === "" || isComment(lines[lines.length - 1].trim()))) lines.pop();
+    // After the empty line, everything up to the next "###" is the body, as it is written: a
+    // line that begins with "#" may be the heading of a text that is being sent. Only the
+    // empty lines at its end are not part of it.
+    let lines = now.bodyLines;
+    while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+    // A request that only asks (GET, HEAD) sends no body. Notes written under one are notes.
+    if ((now.method === "GET" || now.method === "HEAD") && lines.every((line) => line.trim() === "" || isComment(line.trim()))) lines = [];
     requests.push({ name: now.name, line: now.line, method: now.method, url: now.url, headers: now.headers, body: lines.join("\n"), problem: now.problem });
   };
 

@@ -446,9 +446,10 @@ What has changed in the project's git repository, as a tab beside the file tree.
   that was run, when the window comes back to the front, and every few seconds.
 - **Looking at a folder never starts a program that the folder names, unless the person said
   yes.** A repository's own settings come along when a folder is unpacked or copied, and they
-  can name programs that git starts by itself. Two kinds are always switched off, because
-  nothing here needs them: the program that tells git which files changed, and "hooks". The
-  third kind cannot simply be switched off: "filters", which every file of some kind is run
+  can name programs that git starts by itself. Three kinds are always switched off, because
+  nothing here needs them: the program that tells git which files changed, "hooks", and
+  fetching pieces the repository lacks from another place (with a program the settings may
+  name). A fourth kind cannot simply be switched off: "filters", which every file of some kind is run
   through when git compares or stages it. People set those up on purpose (one encrypts
   secret files on their way into the repository; staging without it would store them in the
   clear). So a folder whose own settings name filters is asked about first: the block shows
@@ -570,8 +571,10 @@ api-tester/
   looked for again (it may have moved down because one was pasted above it). If it cannot be
   found, nothing is picked and the block asks for a pick; the first request of the file is
   not taken in its place.
-- What stands after a body (empty lines, notes that start with `#` or `//`) is not sent with
-  it. An address is taken whole up to the end of its line, also with a space in it.
+- After the empty line, everything up to the next `###` is the body and is sent as written,
+  also a line that begins with `#` (it may be the heading of a text). Notes belong above a
+  request. Under a request that only asks (GET, HEAD), notes are not a body. An address is
+  taken whole up to the end of its line, also with a space in it.
 
 What it showed about the core. Nothing had to change, but four things were worked around, and
 each is a possible addition to the plugin messages, to be decided when a second kit wants it:
