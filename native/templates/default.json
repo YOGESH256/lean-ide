@@ -4,7 +4,13 @@
     "split": "row",
     "parts": [
       { "tabs": ["files"], "size": 240 },
-      { "tabs": ["editor"] }
+      {
+        "split": "column",
+        "parts": [
+          { "tabs": ["editor"] },
+          { "tabs": ["output"], "size": 200 }
+        ]
+      }
     ]
   }
 }

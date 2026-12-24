@@ -6,6 +6,7 @@ mod editor_area;
 mod hub;
 mod language;
 mod menus;
+mod output;
 mod packs;
 mod paths;
 mod shell;
@@ -19,7 +20,7 @@ use std::path::PathBuf;
 
 // App-level commands. The shell offers them to the blocks (Quit it answers itself, and so does
 // the app when no window is open).
-actions!(lean, [Save, Quit, CloseTab, NextTab, PrevTab, NewFile, OpenFile]);
+actions!(lean, [Save, Quit, CloseTab, NextTab, PrevTab, NewFile, OpenFile, Run, Stop]);
 
 /// What the window starts with: a project folder and maybe one file in a tab.
 struct Start {
@@ -80,6 +81,8 @@ fn main() {
             KeyBinding::new("cmd-w", CloseTab, None),
             KeyBinding::new("cmd-n", NewFile, None),
             KeyBinding::new("cmd-o", OpenFile, None),
+            KeyBinding::new("cmd-r", Run, None),
+            KeyBinding::new("cmd-.", Stop, None),
             KeyBinding::new("cmd-}", NextTab, None),
             KeyBinding::new("cmd-shift-]", NextTab, None),
             KeyBinding::new("ctrl-tab", NextTab, None),

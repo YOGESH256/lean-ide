@@ -381,13 +381,9 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
 }
 
-/// Finds a program by name: first in the project's own tool folders (`.venv/bin`,
-/// `node_modules/.bin`), then in every folder of the PATH. None when it is nowhere.
-pub fn find_program(name: &str, root: &Path) -> Option<PathBuf> {
-    let local = [root.join(".venv").join("bin"), root.join(".venv").join("Scripts"), root.join("node_modules").join(".bin")];
-    let on_path = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default();
-    local.into_iter().chain(on_path).map(|dir| dir.join(name)).find(|p| p.is_file())
-}
+/// Finds a program by name, in the project's own tool folders and then in the PATH. Language
+/// servers and commands are looked up the same way, so the rule lives in one place.
+pub use commands::find_program;
 
 /// Byte offset inside `line` of the position `utf16` units in. Past the end gives the line length.
 pub fn utf16_to_byte(line: &str, utf16: usize) -> usize {

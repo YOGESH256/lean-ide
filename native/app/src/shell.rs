@@ -8,10 +8,11 @@
 //! name: while a drag is on, every group shows five drop areas (left, right, top, bottom and
 //! the middle, which means "become a tab here"). The new arrangement is saved to the template.
 
-use crate::blocks::{Block, Command, EditorBlock, FilesBlock, StatusItem, Tone};
+use crate::blocks::{Block, Command, EditorBlock, FilesBlock, OutputBlock, StatusItem, Tone};
 use crate::editor_area::EditorArea;
 use crate::hub::{self, Note};
 use crate::menus;
+use crate::output::OutputArea;
 use crate::paths::display_name;
 use crate::sidebar::Sidebar;
 use crate::theme::Theme;
@@ -135,6 +136,7 @@ impl Shell {
             area.update(cx, |area, cx| area.add_tab(&text, path, window, cx));
         }
         blocks.push(Rc::new(EditorBlock(area)));
+        blocks.push(Rc::new(OutputBlock(cx.new(OutputArea::new))));
 
         for block in &blocks {
             subscriptions.push(block.watch(cx));
@@ -545,11 +547,11 @@ impl Shell {
     // ---- commands ----
 
     /// Offers a command to the blocks in turn; the first that takes it ends the round.
-    fn send(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn send(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         self.message = None;
         self.quit_armed = None;
         for block in self.blocks.clone() {
-            if block.command(command, window, cx) {
+            if block.command(command.clone(), window, cx) {
                 // Whoever took the command should be seen doing it, not sit behind another tab.
                 self.template.layout.show(block.id());
                 break;
