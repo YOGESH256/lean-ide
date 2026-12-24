@@ -4,12 +4,14 @@
 //! the same few questions: what do you draw, what should the bars say, do you have unsaved work,
 //! do you want this command? A new kind of block answers the same questions and fits in.
 
+use crate::changes::ChangesArea;
 use crate::editor_area::EditorArea;
 use crate::output::OutputArea;
 use crate::plugin_block::PluginArea;
 use crate::plugins::PluginHost;
 use crate::shell::Shell;
 use crate::sidebar::Sidebar;
+use crate::terminal::TerminalArea;
 use dock::Side;
 use gpui::{AnyView, App, Context, Entity, Subscription, Window};
 use std::path::PathBuf;
@@ -27,6 +29,11 @@ pub enum Command {
     Stop,
     /// A command of the language in front, by its name in the pack: "run", "format".
     Pack(String),
+    /// Another block asks for this file to be opened, at this line when one is named.
+    OpenPath(PathBuf, Option<usize>),
+    /// A program that was run has ended: it may have changed files, and what waited for it
+    /// can go on.
+    ProgramEnded,
 }
 
 /// How strongly a status bar entry should stand out.
@@ -98,6 +105,10 @@ pub trait Block {
     /// The block is on screen now (maybe for the first time): whatever it needs running to
     /// have something to show may start.
     fn wake(&self, _cx: &mut App) {}
+    /// The user has come back to the floating window the block is in: whatever the block
+    /// shows of the world outside (files on disk) may have changed meanwhile. (In the main
+    /// window a block that cares listens for this itself.)
+    fn came_back(&self, _cx: &mut App) {}
     /// The files this block has open, the one in front last. The window is built anew when the
     /// kit changes; with this, what was open can be opened again afterwards.
     fn open_files(&self, _cx: &App) -> Vec<PathBuf> {
@@ -113,6 +124,8 @@ pub trait Block {
 pub const FILES: &str = "files";
 pub const EDITOR: &str = "editor";
 pub const OUTPUT: &str = "output";
+pub const CHANGES: &str = "changes";
+pub const TERMINAL: &str = "terminal";
 
 /// The file tree.
 pub struct FilesBlock(pub Entity<Sidebar>);
@@ -176,6 +189,9 @@ impl Block for EditorBlock {
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.0.update(cx, |area, cx| area.focus_now(window, cx));
     }
+    fn came_back(&self, cx: &mut App) {
+        self.0.update(cx, |area, cx| area.came_back(cx));
+    }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.0, |_, _, cx| cx.notify())
     }
@@ -220,6 +236,46 @@ impl Block for OutputBlock {
     }
 }
 
+/// The user's shell.
+pub struct TerminalBlock(pub Entity<TerminalArea>);
+
+impl Block for TerminalBlock {
+    fn id(&self) -> &str {
+        TERMINAL
+    }
+    fn title(&self) -> &str {
+        "Terminal"
+    }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        // As a tab next to the output; without it, under the editor.
+        vec![(OUTPUT, Side::Center, None), (EDITOR, Side::Bottom, Some(220.0))]
+    }
+    /// A shell at its prompt is not "running": only a program it started and waits for.
+    fn is_running(&self, cx: &App) -> bool {
+        self.0.read(cx).is_busy()
+    }
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn command(&self, command: Command, _window: &mut Window, cx: &mut App) -> bool {
+        match command {
+            Command::Stop => self.0.update(cx, |area, cx| area.stop(cx)),
+            _ => false,
+        }
+    }
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.0.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+    /// The shell starts when the block is first on screen, not with the window.
+    fn wake(&self, cx: &mut App) {
+        self.0.update(cx, |area, cx| area.wake(cx));
+    }
+    fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
+        cx.observe(&self.0, |_, _, cx| cx.notify())
+    }
+}
+
 /// A block that a plugin fills. The plugin's program says what to show; the shell draws it.
 pub struct PluginBlock {
     pub area: Entity<PluginArea>,
@@ -254,5 +310,43 @@ impl Block for PluginBlock {
     }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.area, |_, _, cx| cx.notify())
+    }
+}
+
+/// What has changed in the project's git repository.
+pub struct ChangesBlock(pub Entity<ChangesArea>);
+
+impl Block for ChangesBlock {
+    fn id(&self) -> &str {
+        CHANGES
+    }
+    fn title(&self) -> &str {
+        "Changes"
+    }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        // A tab beside the file tree: both are lists of files, at home in the narrow column.
+        vec![(FILES, Side::Center, None)]
+    }
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn status(&self, cx: &App) -> Vec<StatusItem> {
+        self.0.read(cx).branch().map(StatusItem::quiet).into_iter().collect()
+    }
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.0.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+    fn wake(&self, cx: &mut App) {
+        // git is asked only while the block is on screen: this is where that begins.
+        self.0.update(cx, |area, cx| area.wake(cx));
+    }
+    fn came_back(&self, cx: &mut App) {
+        // In a window of its own the block does not hear the main window come to the front:
+        // a commit may have been made elsewhere meanwhile all the same.
+        self.0.update(cx, |area, cx| area.came_back(cx));
+    }
+    fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
+        cx.observe(&self.0, |_, _, cx| cx.notify())
     }
 }

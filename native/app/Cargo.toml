@@ -15,3 +15,5 @@ config = { path = "../crates/config" }
 dock = { path = "../crates/dock" }
 commands = { path = "../crates/commands" }
 plugin = { path = "../crates/plugin" }
+changes = { path = "../crates/changes" }
+term = { path = "../crates/term" }

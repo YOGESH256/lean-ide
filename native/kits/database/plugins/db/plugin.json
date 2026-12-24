@@ -1,0 +1,8 @@
+{
+  "name": "db",
+  "blocks": [
+    { "id": "tables", "title": "Tables" },
+    { "id": "result", "title": "Result" }
+  ],
+  "start": ["python3", "-u", "db.py"]
+}

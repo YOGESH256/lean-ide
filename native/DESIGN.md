@@ -61,11 +61,15 @@ todo/
   were open are opened again when a kit with the editor comes back.
 - Starting the app with a file is a wish for the code editor: a kit without an editor steps
   aside for that run and stays the noted choice.
-- The Blocks menu lists every block there is, with a check mark on those on screen, and puts
-  a block on screen or takes it off. The last block on screen stays, and so does one with
-  unsaved work or a running program (off the screen, Save and Stop could not reach it). A
-  block that is put back gets its old place. A block that has something to show (Output, when a
-  program is run) puts itself on screen.
+- The Blocks menu lists every block there is. Each line opens into the three places a block
+  can be in, with a check mark on the one it is in: in the main window, floating in a window
+  of its own, or not shown. Choosing another place moves the block there. A line also says
+  "(floating)" or "(not shown)" after the block's name when the block is not in the main
+  window. The main window always keeps one block, however many float: its last block can
+  neither be taken off the screen nor pulled out. A block with unsaved work or a running
+  program is not taken off the screen, from the main window or from a floating one (off the
+  screen, Save and Stop could not reach it). A block that is put back gets its old place. A
+  block that has something to show (Output, when a program is run) puts itself on screen.
 - A kit without a `template.json` is not offered yet (one that only adds a language is to
   come).
 - The first time a kit that brings programs is chosen, the shell lists what it would start
@@ -103,6 +107,56 @@ Inside the template the arrangement is a tree of splits and tab groups:
   ]
 }
 ```
+
+### Floating windows
+
+- Any block that is on screen can be pulled out into a window of its own: with the small
+  arrow that shows next to the block's name while the pointer is over it, or from the Blocks
+  menu. The window opens exactly where the block was. It can be moved and resized freely and
+  put on another display.
+- A floating window shows that one block under a slim bar with the block's name and "Put
+  back". "Put back", or closing the window, returns the block to the main window: to the
+  place it came from when the arrangement is still the same, else to where such a block
+  belongs.
+- A block is in one place only: in the main window, in a window of its own, or not shown.
+- A floating window looks like the main window: same colours, fonts, glass and picture.
+- Commands and keys work the same whichever window has the keyboard. A floating block takes
+  its commands inside its own window. A window takes the keyboard from another only when
+  something inside it was given the keyboard: opening a file from the file tree puts the
+  cursor into a floating editor; running a program does not move the keyboard to a floating
+  Output.
+- The main window does not come forward by itself over a floating window that lies on it
+  and that the person is working in: a file opened from a floating file tree shows in the
+  main window beside it, and a click there brings the main window forward as always.
+- A floating block that asks to be in front is brought forward only when no part of its
+  window can be seen (it is minimised or wholly covered).
+- Closing the main window quits the app, and the floating windows go with it. Choosing
+  another kit closes the floating windows of the kit that is left; they open again when it
+  comes back.
+
+Floating blocks are part of the template, next to the layout:
+
+```json
+"floating": [
+  { "block": "output", "x": 1240, "y": 80, "width": 640, "height": 420,
+    "display": "37D8832A-2D66-02CA-B9F7-8F30A301B230" }
+]
+```
+
+- `x`, `y`, `width` and `height` are the window's place and size as the system counts them
+  (on a Mac: from the top left corner of the display the window is on). `display` is the
+  name the system knows that display by. The shell writes all of these when a window is
+  moved. Written by hand, a block's name alone is enough (`"floating": ["output"]`): the
+  window then opens over the middle of the main window.
+- A template without `floating` has none.
+- A window whose display is gone, or whose place is on no display any more, opens wholly on
+  a display that is there. A window whose bar can still be reached stays exactly where it
+  was, even when the rest of it hangs over an edge.
+- As in `look`, a mistake costs only the entry it is in and is named in the status bar: an
+  entry that cannot be read is skipped and kept in the file; a block that is also in the
+  layout, or twice in the list, is skipped; a place that cannot be read is left out and the
+  block still floats. A block that is not installed here is skipped and kept in the file, as
+  in the layout.
 
 ## Template file
 
@@ -229,6 +283,7 @@ Shell to plugin:
 ```json
 { "event": "start", "block": "todo", "project": "/path/to/project", "data": "/home/me/.lean/data/todo" }
 { "event": "click", "id": "add", "inputs": { "new": "Call Ravi" } }
+{ "event": "click", "id": "chart", "at": [120, 80.5], "inputs": {} }
 { "event": "check", "id": 1, "done": true }
 { "event": "input", "id": "new", "text": "Call Ravi" }
 { "event": "save", "file": "/path/to/project/calc.py" }
@@ -238,7 +293,8 @@ Shell to plugin:
   window is about a folder at all (it shows files or an editor); else it is empty. `data`
   belongs to the plugin, for whatever it wants to keep (`~/.lean/data/<plugin name>`).
 - `click` carries what every input of the block holds at that moment, so a button can act on
-  a form; a click on a table row adds `"row": <number from 0>`.
+  a form; a click on a table row adds `"row": <number from 0>`; a click on a drawing adds
+  `"at": [x, y]`, the place in the drawing's own coordinates.
 - `input` is sent when Enter is pressed in an input.
 
 Shapes a plugin can ask for:
@@ -253,6 +309,7 @@ Shapes a plugin can ask for:
 { "table": { "columns": ["Name", "Rows"], "rows": [["users", 12]] }, "id": "tables" }
 { "row": [ ...shapes... ] }
 { "column": [ ...shapes... ] }
+{ "draw": [ ...marks... ], "width": 400, "height": 200, "id": "chart" }
 ```
 
 - An `id` is a number or a short text. It is handed back unchanged, so the plugin knows
@@ -265,9 +322,68 @@ Shapes a plugin can ask for:
 - `open` with a `line` puts the cursor on that line and brings it into view.
 - When a plugin's program stops, its block is emptied: nothing is left that looks as if it
   still worked. A plugin that no longer reads what the shell tells it is named in its block.
-- Later: a drawing surface ("line from here to there, box here, text there") for charts,
-  diagrams and anything unusual. Still native.
 - No web pages inside blocks.
+
+### Drawing (a surface for anything the shapes cannot say)
+
+A chart, a diagram, a piano roll, a query plan. The plugin still does not draw: it says which
+marks lie where, and the shell paints them natively in the template's look.
+
+```json
+{ "draw": [
+    { "rect": [20, 40, 60, 120], "fill": "accent", "radius": 4 },
+    { "line": [0, 160, 400, 160], "stroke": "line" },
+    { "path": [[0, 100], [50, 60], [100, 80]], "stroke": "accent", "width": 2 },
+    { "circle": [200, 80, 6], "fill": "#ff6a00" },
+    { "text": "Sales", "at": [20, 20], "size": 12, "color": "quiet", "align": "left" }
+  ],
+  "width": 400, "height": 200, "id": "chart" }
+```
+
+- `width` and `height` are the drawing's own size. Every number of every mark is counted in
+  it, from the top left corner, x to the right and y down. The plugin never learns how large
+  the drawing is on screen.
+- The drawing is scaled as a whole to the width its block gives it, and its height follows
+  from its proportions: a 400 by 200 drawing in room 600 wide is 300 high, and everything on
+  it is one and a half times as large. It is never shown taller than 480. From there on, and
+  in a block too short for all it holds, it is made smaller, keeps its proportions and sits
+  in the middle. In a `list` it keeps its height and the list scrolls; in a `row` it takes
+  the width the other shapes leave.
+- Marks are painted in the order given: a later one covers an earlier one. What reaches over
+  the edge of the drawing is cut off there.
+
+| Mark | Its numbers | What else it takes |
+|---|---|---|
+| `rect` | `[x, y, width, height]`, from its top left corner | `fill`, `stroke`, `width`, `radius` (round corners), `opacity` |
+| `line` | `[x1, y1, x2, y2]` | `stroke`, `width`, `opacity` |
+| `path` | `[[x, y], [x, y], ...]`, two points or more, joined by straight lines | `closed` (true adds the line back to the start), `fill`, `stroke`, `width`, `opacity` |
+| `circle` | `[x, y, radius]`, around its centre | `fill`, `stroke`, `width`, `opacity` |
+| `text` | the text itself, one line; it needs `"at": [x, y]` | `size` (12 if left out), `color`, `align`, `opacity` |
+
+- `fill` is the colour inside. `stroke` is the colour of the outline and `width` how wide it
+  is; naming either one draws the outline (the other is then `ink`, or 1). The outline is
+  centred on the edge it follows.
+- A mark that names no colour at all is drawn in `ink`: a rect or a circle is filled, a line
+  or a path is outlined.
+- A colour is a name from the template's look, so that the drawing follows the theme: `ink`
+  (text), `quiet` and `faint` (quieter text), `accent`, `line` (hairlines), `error`, `warn`,
+  `good`, `background`, `panel`. Or it is a fixed colour, `#rrggbb` or `#rgb`, the same in
+  every theme.
+- `opacity`, from 0 to 1, makes the whole mark see-through.
+- A text is one line, `size` high, in the look's font. `at` is its top; `align` says which
+  part of it sits there: `left` (its start; this is what it is if left out), `center` or
+  `right` (its end).
+- With an `id`, a click on the drawing is told to the plugin with its place in the drawing's
+  own coordinates, to a thousandth: `"at": [120, 80.5]`. A click beside the drawing is not
+  told.
+- Limits: every mark counts as one of the 5000 shapes a message may hold, and so does every
+  point of a path. Every number must lie between -100000 and 100000, and a drawing's `width`
+  and `height` between 1 and 100000. A text cannot be taller than the drawing, and is cut
+  after 10,000 letters like any other text.
+- A mistake in a mark is named with the mark's number ("mark 3 of the drawing: ..."). Unlike
+  the other shapes, a mark refuses a field it does not know: a misspelled one would silently
+  give the wrong picture.
+- A sample is in `examples/plugins/chart`: a bar chart whose bars can be clicked.
 
 Where plugins come from: every folder with a `plugin.json` in `~/.lean/plugins/` (the user's
 own, at hand in every kit) and in the `plugins/` folder of the kit that is chosen. A plugin's
@@ -285,8 +401,64 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | editor (open files as tabs) | built |
 | file tree | built |
 | output (what the last command printed) | built |
-| terminal | to build |
-| changes (version control) | to build |
+| terminal | built: see "The Terminal block" below |
+| changes (version control) | built: see "The Changes block" below |
+
+### The Terminal block
+
+A real terminal inside the window: the person's own shell, started in the project's folder, as
+a tab beside Output.
+
+- The shell is the one the person uses (`$SHELL`), started the way a terminal program starts
+  it, so the prompt, the PATH and the start-up files are their own. It starts when the block is
+  first drawn (only then is it known how many letters fit), not before.
+- It is a full terminal, not a box that prints lines: colours, bold and underline, the cursor,
+  programs that take over the whole screen (vim, less, htop), wide letters, 10,000 lines to
+  scroll back through. The work of reading what programs print is done by a library that
+  other editors use too (`alacritty_terminal`); the drawing and the keys are ours.
+- Rows are as high as the font, not as the roomier lines of the editor, so that the lines of
+  boxes and tables meet from row to row. The sixteen named colours come from the template's
+  look and stay readable on its background.
+- Copy and paste work as everywhere (Cmd+C on marked text, Cmd+V). Option with a key types
+  what the keyboard says (`@` on a German keyboard, `#` on a British one), as in the system's
+  own terminal; with an arrow it moves by a word and with Backspace it deletes one. Stop
+  (Cmd+.) sends Ctrl+C to a program that runs in it.
+- When the block goes, everything it started goes with it: no program is left running.
+- When the shell ends (`exit`), the block says so; Enter starts a new one.
+- Not built: mouse clicks told to programs (only the wheel is), links to click, a scrollbar,
+  a blinking cursor, and a setting to make Option send "Meta" for letters too (which some
+  people want for Option+B and Option+F in the shell).
+
+### The Changes block
+
+What has changed in the project's git repository, as a tab beside the file tree.
+
+- The branch at the top (and in the status bar), with how far it is ahead of or behind the
+  branch it follows. Then the files in groups: Staged, Changes, New files, and Conflicts
+  during a merge. Each row has a letter (M changed, A added, D deleted, R renamed, ? new).
+- A click on a file shows what changed in it below the list, in the code font: added lines
+  green, removed lines red. A double click, or "Open" on the row, opens the file at its first
+  changed line.
+- `+` on a row stages the file and `−` takes it out of the staged ones again. A file with a
+  conflict has no `+`: one click must not call it settled.
+- The block asks git itself (the `git` program), never a library: what it shows is what git
+  would say in a terminal. It asks only while it is on screen: after a save, after a program
+  that was run, when the window comes back to the front, and every few seconds.
+- **Looking at a folder never starts a program that the folder names, unless the person said
+  yes.** A repository's own settings come along when a folder is unpacked or copied, and they
+  can name programs that git starts by itself. Three kinds are always switched off, because
+  nothing here needs them: the program that tells git which files changed, "hooks", and
+  fetching pieces the repository lacks from another place (with a program the settings may
+  name). A fourth kind cannot simply be switched off: "filters", which every file of some kind is run
+  through when git compares or stages it. People set those up on purpose (one encrypts
+  secret files on their way into the repository; staging without it would store them in the
+  clear). So a folder whose own settings name filters is asked about first: the block shows
+  what would run and a button, "Allow for This Folder", and git is not asked anything until
+  then. The answer is noted for that folder and those very settings; other settings are
+  asked about again. Filters the person set up for all their repositories are theirs and
+  were never in question. A repository inside the repository is not looked into.
+- Limits: 2000 files, 5000 lines of one file's changes. git gets 30 seconds.
+- Not built yet: writing a commit, push and pull, discarding changes.
 
 ## Where things live
 
@@ -353,6 +525,151 @@ If any of these needs a change inside the core, the core is not generic yet.
 
 Each of the three gets its own short design when its turn comes. They are built last, after the
 plugin system, and music by code after the drawing surface, which it needs.
+
+## The API tester kit
+
+The first of the three pieces of software that are not a code editor. It lives in
+`kits/api-tester/` and is made of what any kit is made of:
+
+```
+api-tester/
+  kit.json
+  template.json          three blocks side by side: requests, editor, reply
+  packs/http.json        colours for request files
+  packs/json.json        colours for a reply opened as a file
+  plugins/api/
+    plugin.json          two blocks, "requests" and "reply"; started with: node api.cjs
+    api.cjs              the program (JavaScript, nothing to install besides Node 18 or newer)
+```
+
+- **A request is text**, written in the editor block, in the `.http` format other tools use
+  too. One file may hold several requests, parted by a line that starts with `###`:
+
+  ```
+  @host = https://api.example.com
+
+  ### Make a user
+  POST {{host}}/users
+  Content-Type: application/json
+
+  { "name": "Ravi" }
+  ```
+
+- **Saved requests are those files.** They are in the folder that is open, so they can sit next
+  to the code they test. Opened on no folder in particular, the tester keeps them in the
+  plugin's own folder. Keys and tokens go into a `.env` file next to them (`TOKEN=abc`), and
+  are used as `{{TOKEN}}`.
+- **The requests block** lists every request of every `.http` file. A click picks one and opens
+  its file at that line. A name typed at the top makes a new file.
+- **The reply block** has Send. It sends the picked request as it is in its file on disk, and
+  shows the status, the time it took, the size, and the body or the headers. JSON is laid out
+  one field per line by adding spaces only: every number and every name stays as the server
+  wrote it. "Open in the editor" puts the whole reply into the editor block, each reply in a
+  file of its own.
+- Nothing is sent until Send is pressed. A server gets 30 seconds; a reply is read up to 10 MB.
+- **Send never sends a request nobody picked.** When a file changes, the picked request is
+  looked for again (it may have moved down because one was pasted above it). If it cannot be
+  found, nothing is picked and the block asks for a pick; the first request of the file is
+  not taken in its place.
+- After the empty line, everything up to the next `###` is the body and is sent as written,
+  also a line that begins with `#` (it may be the heading of a text). Notes belong above a
+  request. Under a request that only asks (GET, HEAD), notes are not a body. An address is
+  taken whole up to the end of its line, also with a space in it.
+
+What it showed about the core. Nothing had to change, but four things were worked around, and
+each is a possible addition to the plugin messages, to be decided when a second kit wants it:
+
+1. A plugin is not told which file is in front or where the cursor is. So the request is
+   picked in the plugin's own list and not "the one the cursor is in".
+2. A key cannot press a plugin's button. Send is a click.
+3. A plugin reads the file from disk. Text that is not saved yet is not sent.
+4. Text in a plugin's block is in the window's font, in one colour. A reply would read better
+   in the code font, with a colour for the status.
+
+Not in this kit yet: a history of replies, switching between sets of values (test, live),
+sending files, cookies kept between requests.
+
+## The database explorer kit
+
+The second piece of software that is not a code editor. It lives in `kits/database/`:
+
+```
+database/
+  kit.json
+  template.json          tables on the left; the editor, and the result under it
+  packs/sql.json         colours for .sql files
+  plugins/db/
+    plugin.json          two blocks, "tables" and "result"; started with: python3 -u db.py
+    db.py                the program (Python, nothing to install)
+```
+
+- **The databases are SQLite files** (`.sqlite`, `.sqlite3`, `.db`) in the folder that is
+  open: a whole database in one file, which Python reads by itself. Other databases (Postgres,
+  MySQL) need a program installed and a password kept somewhere; they are for later.
+- **The tables block** lists each database with its tables and views. A click on a table shows
+  its first rows in the result block, and its columns under its name. Looking only reads: the
+  database is opened so that nothing can be changed.
+- **A query is a `.sql` file**, written in the editor block. Saved queries are those files,
+  listed under the tables. A name typed at the top makes a new one.
+- **The result block** has Run. It does what the picked file says to the picked database,
+  statement by statement, and shows the rows of the last statement that gave any, as a table.
+  A click on a row shows that row field by field, where a long value can be read whole.
+- **Which database, and which file, is never a guess.** Both are named next to the Run
+  button. A database is only picked unasked when the folder holds exactly one.
+- Statements count as soon as they have run, as in SQLite's own command line tool. A mistake
+  names its line and says how many statements before it were done.
+- A result shows 200 rows at the most, and fewer when it is wide. Stop ends a statement that
+  takes long.
+
+It ran into the same four walls as the API tester (the plugin does not know the file in front
+or the cursor, a key cannot press Run, unsaved text is not seen, plugin text has one font),
+and one more: a table's columns all get the same width, whatever is in them.
+
+## The music by code kit
+
+The third piece of software that is not a code editor, and the one that needs the drawing
+surface. It lives in `kits/music/`:
+
+```
+music/
+  kit.json
+  template.json          the editor on the left, the player on the right
+  packs/song.json        colours for .song files
+  plugins/music/
+    plugin.json          one block, "player"; started with: python3 -u music.py
+    music.py             the program (Python, nothing to install)
+```
+
+- **A song is a few lines of text** in a `.song` file:
+
+  ```
+  // Twinkle, twinkle
+  tempo 110
+  wave triangle
+
+  lead: c4 c4 g4 g4 | a4 a4 g4:2
+  bass: c3:2 e3:2   | f3:2 e3:2
+  ```
+
+  A line that begins with a name and a colon is a voice; lines with the same name follow one
+  another, and different voices sound together. A note is a letter from a to g with its octave
+  (`c4` is the middle c), `#` raises it and `b` lowers it, `:2` makes it two beats long, `-` is
+  a rest, `[c4 e4 g4]` is a chord. `tempo`, `volume` and `wave` (sine, square, saw, triangle)
+  are the settings.
+- **The player block** draws the song: every note a bar, later notes further right, higher
+  notes higher up, each voice in a colour of the look. Under them, the sound itself.
+- **Play makes the sound.** The plugin works out every moment of it (22,050 numbers for each
+  second), writes them to a sound file, and hands the file to the program the system has for
+  playing sound (`afplay` on a Mac, `paplay` or `aplay` on Linux). While it plays, a line
+  moves through the notes and the wave under them is the sound of that very moment. A click
+  into the picture plays from there.
+- A mistake names its line and what would be right ("h4" is not a note...). A song may be up
+  to three minutes long.
+- The plugin never plays anything by itself: only Play and a click into the picture do.
+
+It is the first kit to use a drawing and a click with its place in it. It met the same walls
+as the other two, and one of its own: the picture moves because the plugin sends it anew eight
+times a second, all of it. A way to move one mark of a drawing would be lighter.
 
 ## Not in this design
 
@@ -457,8 +774,14 @@ that matter, and is tried by hand before the next begins.
    naming one block, and a plugin of about 100 lines of Python.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.
+   **Done**: see "The Terminal block" above.
 8. Changes block.
+   **Done**, without a commit box yet: see "The Changes block" above.
 9. Floating windows; the drawing surface for plugins.
+   **Done.** A block is pulled out with the arrow next to its name or from the Blocks menu,
+   and put back with "Put back" or by closing its window; which blocks float, and where, is
+   kept in the template's `floating` list. A plugin can ask for a drawing: see "Drawing"
+   above. Not built: dragging a block out of the window to float it, and back in.
 10. Windows and Linux builds checked automatically.
 11. JavaScript and TypeScript packs.
     **Done.** Four packs come built in next to Python: JavaScript (`.js`, `.mjs`, `.cjs`),
@@ -469,8 +792,11 @@ that matter, and is tried by hand before the next begins.
     `tsx {file}` for the other three; format is `prettier --write {file}`. Each of these tools is
     looked for in the project's `node_modules/.bin` first.
 12. API tester kit.
+    **Done**, with no change inside the core: see "The API tester kit" above.
 13. Database explorer kit.
+    **Done** for SQLite, with no change inside the core: see "The database explorer kit" above.
 14. Music by code kit.
+    **Done**, with no change inside the core: see "The music by code kit" above.
 
 Missing basics are fitted in beside steps 1 to 5: scrollbar, find in file, new/rename/delete in
 the file tree, noticing files changed outside the editor.

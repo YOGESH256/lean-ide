@@ -3,12 +3,12 @@
   "layout": {
     "split": "row",
     "parts": [
-      { "tabs": ["files"], "size": 240 },
+      { "tabs": ["files", "changes"], "size": 240 },
       {
         "split": "column",
         "parts": [
           { "tabs": ["editor"] },
-          { "tabs": ["output"], "size": 200 }
+          { "tabs": ["output", "terminal"], "size": 200 }
         ]
       }
     ]

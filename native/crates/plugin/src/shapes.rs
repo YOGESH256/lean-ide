@@ -12,9 +12,12 @@
 //! { "table": { "columns": ["Name", "Size"], "rows": [["a.py", "2 kB"]] }, "id": "files" }
 //! { "row": [ ...shapes... ] }      side by side
 //! { "column": [ ...shapes... ] }   one under the other
+//! { "draw": [ ...marks... ], "width": 400, "height": 200, "id": "chart" }   see drawing.rs
 //! ```
 
+use crate::drawing::Drawing;
 use serde_json::Value;
+use std::sync::Arc;
 
 /// How deep shapes may sit inside each other.
 const DEEPEST: usize = 16;
@@ -22,11 +25,17 @@ const DEEPEST: usize = 16;
 const LONGEST_TEXT: usize = 10_000;
 
 /// A text as it will be drawn: cut to the longest allowed, with a mark that something is missing.
-fn cut(text: &str) -> String {
+pub(crate) fn cut(text: &str) -> String {
     match text.char_indices().nth(LONGEST_TEXT) {
         Some((at, _)) => format!("{}…", &text[..at]),
         None => text.to_string(),
     }
+}
+
+/// Takes `shapes` off what a message may still use, or says that it asks for too many.
+pub(crate) fn spend(budget: &mut usize, shapes: usize) -> Result<(), String> {
+    *budget = budget.checked_sub(shapes).ok_or_else(|| format!("too many shapes in one message (more than {})", crate::MOST_SHAPES))?;
+    Ok(())
 }
 
 /// The name a plugin gives a shape, so that it can tell which one was clicked. A number or a
@@ -90,16 +99,17 @@ pub enum Shape {
     Table { columns: Vec<String>, rows: Vec<Vec<String>>, id: Option<Id> },
     /// Shapes side by side (`across`) or one under the other.
     Group { across: bool, items: Vec<Shape> },
+    /// A surface on which the plugin places marks freely: a chart, a diagram. With an id, a
+    /// click is reported as that id with the place it hit, in the drawing's own coordinates.
+    /// The drawing is shared, not copied: the window paints it anew for every frame.
+    Draw { drawing: Arc<Drawing>, id: Option<Id> },
 }
 
 impl Shape {
     /// Reads one shape. `budget` is how many shapes the whole message may still use; `depth`
     /// is how many shapes this one sits inside.
     pub(crate) fn parse(value: &Value, budget: &mut usize, depth: usize) -> Result<Shape, String> {
-        if *budget == 0 {
-            return Err(format!("too many shapes in one message (more than {})", crate::MOST_SHAPES));
-        }
-        *budget -= 1;
+        spend(budget, 1)?;
         if depth > DEEPEST {
             return Err(format!("shapes sit more than {DEEPEST} deep inside each other"));
         }
@@ -158,9 +168,11 @@ impl Shape {
         } else if let Some(table) = fields.get("table") {
             let (columns, rows) = table_from(table, budget)?;
             Ok(Shape::Table { columns, rows, id: optional_id()? })
+        } else if fields.contains_key("draw") {
+            Ok(Shape::Draw { drawing: Arc::new(Drawing::parse(fields, budget)?), id: optional_id()? })
         } else {
             let first = fields.keys().next().map(String::as_str).unwrap_or("");
-            Err(format!("unknown shape {{ \"{first}\": ... }}: use text, button, checkbox, input, item, list, table, row or column"))
+            Err(format!("unknown shape {{ \"{first}\": ... }}: use text, button, checkbox, input, item, list, table, row, column or draw"))
         }
     }
 }
@@ -177,12 +189,8 @@ fn table_from(table: &Value, budget: &mut usize) -> Result<(Vec<String>, Vec<Vec
         Value::Null => Some(String::new()),
         _ => None,
     };
-    let mut spend = |cells: usize| -> Result<(), String> {
-        *budget = budget.checked_sub(cells).ok_or_else(|| format!("too many shapes in one message (more than {})", crate::MOST_SHAPES))?;
-        Ok(())
-    };
     let named = table.get("columns").and_then(Value::as_array).ok_or(HOW)?;
-    spend(named.len())?;
+    spend(budget, named.len())?;
     let columns: Vec<String> = named.iter().map(cell).collect::<Option<_>>().ok_or(HOW)?;
     if columns.is_empty() {
         return Err("a table needs at least one column".into());
@@ -190,7 +198,7 @@ fn table_from(table: &Value, budget: &mut usize) -> Result<(Vec<String>, Vec<Vec
     let mut rows = Vec::new();
     for (number, row) in table.get("rows").and_then(Value::as_array).ok_or(HOW)?.iter().enumerate() {
         let row = row.as_array().ok_or(HOW)?;
-        spend(row.len())?;
+        spend(budget, row.len())?;
         let cells: Vec<String> = row.iter().map(cell).collect::<Option<_>>().ok_or(HOW)?;
         if cells.len() != columns.len() {
             return Err(format!("row {} of the table has {} cells, but there are {} columns", number + 1, cells.len(), columns.len()));
@@ -271,6 +279,42 @@ mod tests {
         assert_eq!(text.chars().count(), LONGEST_TEXT + 1);
         assert!(text.ends_with('…'));
         assert_eq!(cut("short"), "short");
+    }
+
+    #[test]
+    fn a_drawing_is_a_shape_like_any_other() {
+        use crate::drawing::{Colour, Mark, Tone};
+        let read = shape(json!({ "draw": [{ "circle": [200, 80, 6], "fill": "accent" }], "width": 400, "height": 200, "id": "chart" })).unwrap();
+        let Shape::Draw { drawing, id } = read else { panic!("not read as a drawing") };
+        assert_eq!(id, Some(Id::text("chart")));
+        assert_eq!((drawing.width, drawing.height), (400.0, 200.0));
+        assert_eq!(drawing.marks, [Mark::Circle { centre: [200.0, 80.0], radius: 6.0, fill: Some(Colour { tone: Tone::Accent, opacity: 1.0 }), stroke: None }]);
+        // Without an id it is a picture and nothing else: a click on it is not reported.
+        assert!(matches!(shape(json!({ "draw": [], "width": 400, "height": 200 })).unwrap(), Shape::Draw { id: None, .. }));
+        assert_eq!(shape(json!({ "draw": [], "width": 400, "height": 200, "id": [1] })).unwrap_err(), "\"id\" must be a number or a short text");
+        // It sits inside rows, columns and lists, and its mistakes are told from there too.
+        assert!(shape(json!({ "row": [{ "button": "New", "id": "new" }, { "draw": [], "width": 4, "height": 3 }] })).is_ok());
+        assert_eq!(shape(json!({ "list": [{ "draw": [{ "dot": 1 }], "width": 4, "height": 3 }] })).unwrap_err(), "mark 1 of the drawing: unknown mark { \"dot\": ... }: use rect, line, path, circle or text");
+    }
+
+    #[test]
+    fn a_drawing_counts_by_its_marks_and_the_points_of_its_paths() {
+        let too_many = format!("too many shapes in one message (more than {})", crate::MOST_SHAPES);
+        // The drawing itself is one shape, each mark is one, and each point of a path is one.
+        let mut budget = 100;
+        Shape::parse(&json!({ "draw": [{ "rect": [0, 0, 1, 1] }, { "path": [[0, 0], [1, 1], [2, 0]] }], "width": 4, "height": 3 }), &mut budget, 0).unwrap();
+        assert_eq!(budget, 100 - 1 - 2 - 3);
+        // Six thousand marks are more than a message may hold, in one drawing or in several.
+        let dots = json!({ "draw": vec![json!({ "circle": [1, 1, 1] }); 6000], "width": 4, "height": 3 });
+        assert_eq!(Shape::parse(&dots, &mut crate::MOST_SHAPES.clone(), 0).unwrap_err(), too_many);
+        let half = json!({ "draw": vec![json!({ "circle": [1, 1, 1] }); 3000], "width": 4, "height": 3 });
+        assert_eq!(Shape::parse(&json!({ "column": [half, half] }), &mut crate::MOST_SHAPES.clone(), 0).unwrap_err(), too_many);
+        // So is one path of six thousand points.
+        let long = json!({ "draw": [{ "path": vec![json!([1, 1]); 6000] }], "width": 4, "height": 3 });
+        assert_eq!(Shape::parse(&long, &mut crate::MOST_SHAPES.clone(), 0).unwrap_err(), format!("mark 1 of the drawing: {too_many}"));
+        // A path of four thousand points is a line chart with more points than a screen is wide.
+        let chart = json!({ "draw": [{ "path": vec![json!([1, 1]); 4000] }], "width": 4, "height": 3 });
+        assert!(Shape::parse(&chart, &mut crate::MOST_SHAPES.clone(), 0).is_ok());
     }
 
     #[test]

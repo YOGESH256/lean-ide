@@ -1,0 +1,11 @@
+{
+  "name": "Music by code",
+  "look": { "accent": "#f472b6" },
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["editor"] },
+      { "tabs": ["player"], "size": 560 }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "term"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+# The terminal emulator. Programs talk to a terminal in a language of their own (colours, cursor
+# moves, a second screen for full-screen programs such as vim); this crate understands it, keeps
+# the screen and the lines scrolled off it, and opens the pseudo-terminal the shell runs in. It
+# is the emulator of Alacritty, and the one Zed uses. Writing our own would mean years of
+# catching up with the habits of every program. Pinned to an exact version, like the toolkit:
+# nothing changes until we choose to upgrade. Without its default features, which only add a
+# way to write the screen to a file.
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+# Safe calls for three things the emulator leaves to us: the name of the pseudo-terminal, which
+# program is in front on it, and sending a signal. The emulator already brings this crate in.
+rustix = { version = "1", features = ["process", "pty", "termios"] }
