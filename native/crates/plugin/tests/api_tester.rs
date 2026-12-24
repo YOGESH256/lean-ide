@@ -132,7 +132,7 @@ fn a_request_is_picked_sent_and_its_reply_shown() {
     std::fs::write(project.join(".env"), "TOKEN=secret-123\nteam=blue\n").unwrap();
 
     // The second request in the list is clicked, then Send.
-    let said = talk(&project, &data, &[ToPlugin::Click { id: Id::number(1), row: None, inputs: vec![] }, ToPlugin::Click { id: Id::text("send"), row: None, inputs: vec![] }]);
+    let said = talk(&project, &data, &[ToPlugin::Click { id: Id::number(1), row: None, at: None, inputs: vec![] }, ToPlugin::Click { id: Id::text("send"), row: None, at: None, inputs: vec![] }]);
 
     // The server was asked what the file says, with every name filled in.
     let asked = heard.recv_timeout(std::time::Duration::from_secs(20)).expect("the server was never asked");
@@ -161,7 +161,7 @@ fn a_new_request_is_a_new_file_and_trouble_is_said_plainly() {
         return;
     }
     let (project, data) = (folder("new"), folder("new-data"));
-    let click = |id: &str| ToPlugin::Click { id: Id::text(id), row: None, inputs: vec![] };
+    let click = |id: &str| ToPlugin::Click { id: Id::text(id), row: None, at: None, inputs: vec![] };
 
     // Enter in the input makes a file and opens it; the same name again only opens it.
     let said = talk(&project, &data, &[ToPlugin::Input { id: Id::text("new"), text: "Get the news".into() }, ToPlugin::Input { id: Id::text("new"), text: "Get the news".into() }]);
@@ -197,7 +197,7 @@ fn opened_on_no_folder_in_particular_requests_are_kept_in_the_plugins_own_folder
     }
     let data = folder("own-data");
     // Started from the Dock, the "project" is the whole disk: nothing is looked for or made there.
-    let said = talk(Path::new("/"), &data, &[ToPlugin::Click { id: Id::text("create"), row: None, inputs: vec![(Id::text("new"), "first".into())] }]);
+    let said = talk(Path::new("/"), &data, &[ToPlugin::Click { id: Id::text("create"), row: None, at: None, inputs: vec![(Id::text("new"), "first".into())] }]);
     assert!(data.join("first.http").is_file());
     assert_eq!(opened(&said), [(data.join("first.http").to_string_lossy().into_owned(), Some(2))]);
 }
