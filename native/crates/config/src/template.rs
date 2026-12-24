@@ -62,8 +62,8 @@ pub fn choices(dir: Option<&Path>) -> Vec<Choice> {
 pub fn remembered(user_dir: Option<&Path>) -> Option<String> {
     let text = std::fs::read_to_string(user_dir?.join(STATE_FILE)).ok()?;
     let note: Value = serde_json::from_str(&text).ok()?;
-    let file = note.get("template")?.as_str()?;
-    is_template_file_name(file).then(|| file.to_string())
+    let choice = note.get("template")?.as_str()?;
+    crate::kit::is_choice(choice).then(|| choice.to_string())
 }
 
 /// Notes down which template was chosen, for the next run.
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn the_built_in_template_is_files_beside_the_editor_with_the_output_below() {
         let t = Template::built_in();
-        assert_eq!(t.name, "Default");
+        assert_eq!(t.name, "Code editor");
         assert_eq!(t.layout.blocks(), vec!["files", "editor", "output"]);
     }
 
@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn the_choices_are_the_template_files_with_the_default_first() {
         // Without a folder there is still one choice: the built-in template.
-        assert_eq!(choices(None), [Choice { file: "default.json".into(), name: "Default".into() }]);
+        assert_eq!(choices(None), [Choice { file: "default.json".into(), name: "Code editor".into() }]);
 
         let dir = scratch("choices");
         std::fs::write(dir.join("night.json"), r#"{ "name": "Night" }"#).unwrap();
@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                expect("default.json", "Default"),
+                expect("default.json", "Code editor"),
                 expect("day.json", "day shift"),
                 expect("night.json", "Night"),
                 // Not readable as a template: listed under its file name.
@@ -633,7 +633,7 @@ mod tests {
         std::fs::write(dir.join("a.json"), r#"{ "name": "Night" }"#).unwrap();
         std::fs::write(dir.join("b.json"), r#"{ "name": "Night" }"#).unwrap();
         let names: Vec<String> = choices(Some(&dir)).into_iter().map(|c| c.name).collect();
-        assert_eq!(names, ["Default", "Night (a.json)", "Night (b.json)"]);
+        assert_eq!(names, ["Code editor", "Night (a.json)", "Night (b.json)"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -673,7 +673,7 @@ mod tests {
     fn a_missing_or_broken_user_file_falls_back_to_the_default_and_a_good_one_is_used() {
         let dir = std::env::temp_dir().join(format!("lean-templates-{}", std::process::id()));
         let (t, problem) = Template::load(Some(&dir), "default.json");
-        assert_eq!((t.name.as_str(), problem), ("Default", None));
+        assert_eq!((t.name.as_str(), problem), ("Code editor", None));
 
         let mut mine = Template::built_in();
         assert!(mine.layout.move_block("files", "editor", Side::Bottom));

@@ -1,0 +1,5 @@
+{
+  "name": "To do",
+  "look": { "accent": "#34d399" },
+  "layout": { "tabs": ["todo"] }
+}

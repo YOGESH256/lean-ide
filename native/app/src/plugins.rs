@@ -38,6 +38,8 @@ pub struct PluginHost {
     /// The ids of the plugin's blocks; the first is the one a message means when it names none.
     blocks: Vec<String>,
     project: Option<PathBuf>,
+    /// A folder of the plugin's own, for what it wants to keep.
+    data: Option<PathBuf>,
     /// The program while it runs, and the way to write to it.
     running: Option<(Running, Input)>,
     lines: Lines,
@@ -57,7 +59,7 @@ pub struct PluginHost {
 impl EventEmitter<HostEvent> for PluginHost {}
 
 impl PluginHost {
-    pub fn new(found: Found, project: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+    pub fn new(found: Found, project: Option<PathBuf>, data: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         // A plugin hears about saved files, whoever saved them.
         cx.subscribe(&hub::hub(cx), |host, _, note: &Note, _| {
             if let Note::FileSaved(path) = note {
@@ -72,9 +74,15 @@ impl PluginHost {
         })
         .detach();
         let blocks = found.manifest.blocks.iter().map(|block| block.id.clone()).collect();
-        let mut host = Self { name: found.manifest.name, folder: found.folder, start: found.manifest.start, blocks, project, running: None, lines: Lines::default(), errors: Log::new(KEEP), problem: None, nonsense: None, not_listening: std::cell::Cell::new(false), run: 0 };
-        host.start(cx);
-        host
+        Self { name: found.manifest.name, folder: found.folder, start: found.manifest.start, blocks, project, data, running: None, lines: Lines::default(), errors: Log::new(KEEP), problem: None, nonsense: None, not_listening: std::cell::Cell::new(false), run: 0 }
+    }
+
+    /// Starts the program if it was never started. A plugin's program runs only once one of
+    /// its blocks is on screen: what is installed but not shown starts nothing.
+    pub fn wake(&mut self, cx: &mut Context<Self>) {
+        if self.run == 0 {
+            self.start(cx);
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -121,8 +129,11 @@ impl PluginHost {
             Ok((running, events, input)) => {
                 self.running = Some((running, input));
                 let project = self.project.as_ref().map(|project| project.to_string_lossy().into_owned());
+                // The plugin's own folder is made before it is named. If that fails, the plugin
+                // is told of none, and decides for itself what to do without one.
+                let data = self.data.as_ref().filter(|data| std::fs::create_dir_all(data).is_ok()).map(|data| data.to_string_lossy().into_owned());
                 for block in self.blocks.clone() {
-                    self.say(&ToPlugin::Start { block, project: project.clone() });
+                    self.say(&ToPlugin::Start { block, project: project.clone(), data: data.clone() });
                 }
                 let run = self.run;
                 cx.spawn(async move |host, cx| {

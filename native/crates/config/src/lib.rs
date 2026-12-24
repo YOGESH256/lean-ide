@@ -6,9 +6,11 @@
 //! Packs built into the program live in `native/packs/`; a file of the same name in
 //! `~/.lean/packs/` replaces the built-in one.
 
+mod kit;
 mod template;
 mod wiring;
 
+pub use kit::{KIT_TEMPLATE, Kit, all_choices, is_choice, kit_folder, kit_of, kits, template_place};
 pub use wiring::{EVENTS, SHELL_COMMANDS};
 pub use template::{Appearance, COLOR_NAMES, Choice, DEFAULT_FILE, Look, PICTURE_LIMIT, Template, choices, picture_path, remember, remembered};
 
@@ -188,6 +190,13 @@ impl Packs {
     /// A user pack with the name of a loaded pack replaces it. Returns the packs and one line
     /// per file that could not be used; a bad file never stops the others.
     pub fn load(user_dir: Option<&Path>) -> (Packs, Vec<String>) {
+        Self::load_from(&user_dir.map(Path::to_path_buf).into_iter().collect::<Vec<_>>())
+    }
+
+    /// Loads the built-in packs, then every `*.json` in each of the folders, in that order.
+    /// A pack with the name of one loaded before replaces it: the user's packs come after the
+    /// built-in ones, and a kit's packs after the user's.
+    pub fn load_from(dirs: &[PathBuf]) -> (Packs, Vec<String>) {
         let mut packs = Packs::default();
         let mut problems = Vec::new();
         for (file, json) in BUILT_IN {
@@ -196,20 +205,15 @@ impl Packs {
                 Err(why) => problems.push(format!("built-in pack {file}: {why}")),
             }
         }
-        let mut files: Vec<PathBuf> = user_dir
-            .and_then(|dir| std::fs::read_dir(dir).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|e| e == "json"))
-            .collect();
-        files.sort();
-        for path in files {
-            let read = std::fs::read_to_string(&path).map_err(|e| e.to_string());
-            match read.and_then(|json| Pack::parse(&json)) {
-                Ok(pack) => packs.add(pack),
-                Err(why) => problems.push(format!("pack {}: {why}", path.display())),
+        for dir in dirs {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "json")).collect();
+            files.sort();
+            for path in files {
+                let read = std::fs::read_to_string(&path).map_err(|e| e.to_string());
+                match read.and_then(|json| Pack::parse(&json)) {
+                    Ok(pack) => packs.add(pack),
+                    Err(why) => problems.push(format!("pack {}: {why}", path.display())),
+                }
             }
         }
         (packs, problems)
