@@ -4,7 +4,8 @@ A plugin is an ordinary program. It never draws anything. It reads one JSON mess
 from its input (what the person did) and writes one JSON message per line to its output (what
 to show). The editor does the drawing.
 
-The tasks are kept in a plain text file, todo.txt, in the project folder:
+The tasks are kept in a plain text file, todo.txt, in the project folder (or next to this
+program when no folder is open):
 
     [ ] Buy milk
     [x] Call Ravi
@@ -80,7 +81,7 @@ for line in sys.stdin:
     added = False
     if kind == "start":
         project = event.get("project")
-        file = os.path.join(project, "todo.txt") if project else None
+        file = os.path.join(project or os.path.dirname(os.path.abspath(__file__)), "todo.txt")
         load()
     elif kind == "input" and event.get("id") == "new":
         added = add(event.get("text", ""))

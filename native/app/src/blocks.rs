@@ -7,10 +7,12 @@
 use crate::editor_area::EditorArea;
 use crate::output::OutputArea;
 use crate::plugin_block::PluginArea;
+use crate::plugins::PluginHost;
 use crate::shell::Shell;
 use crate::sidebar::Sidebar;
 use dock::Side;
 use gpui::{AnyView, App, Context, Entity, Subscription, Window};
+use std::path::PathBuf;
 
 /// A command from a key or a menu, offered to the blocks in turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +90,16 @@ pub trait Block {
     fn home(&self) -> Option<(&'static str, Side, f32)> {
         None
     }
+    /// The block is on screen now (maybe for the first time): whatever it needs running to
+    /// have something to show may start.
+    fn wake(&self, _cx: &mut App) {}
+    /// The files this block has open, the one in front last. The window is built anew when the
+    /// kit changes; with this, what was open can be opened again afterwards.
+    fn open_files(&self, _cx: &App) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// Opens files again that `open_files` named before the window was built anew.
+    fn reopen(&self, _files: &[PathBuf], _window: &mut Window, _cx: &mut App) {}
     /// Makes the shell redraw its bars whenever this block changes.
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription;
 }
@@ -140,6 +152,16 @@ impl Block for EditorBlock {
     fn command(&self, command: Command, window: &mut Window, cx: &mut App) -> bool {
         self.0.update(cx, |area, cx| area.command(command, window, cx))
     }
+    fn open_files(&self, cx: &App) -> Vec<PathBuf> {
+        self.0.read(cx).open_files(cx)
+    }
+    fn reopen(&self, files: &[PathBuf], window: &mut Window, cx: &mut App) {
+        self.0.update(cx, |area, cx| {
+            for file in files {
+                area.open_path(file.clone(), window, cx);
+            }
+        });
+    }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.0.update(cx, |area, cx| area.focus_now(window, cx));
     }
@@ -187,6 +209,8 @@ impl Block for OutputBlock {
 /// A block that a plugin fills. The plugin's program says what to show; the shell draws it.
 pub struct PluginBlock {
     pub area: Entity<PluginArea>,
+    /// The plugin's program, shared by all blocks of that plugin.
+    pub host: Entity<PluginHost>,
     /// The name templates use for the block, from the plugin's description.
     pub id: String,
     /// The name people see on its tab.
@@ -210,6 +234,9 @@ impl Block for PluginBlock {
     fn focus(&self, window: &mut Window, cx: &mut App) {
         let focus = self.area.read(cx).focus.clone();
         window.focus(&focus, cx);
+    }
+    fn wake(&self, cx: &mut App) {
+        self.host.update(cx, |host, cx| host.wake(cx));
     }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.area, |_, _, cx| cx.notify())

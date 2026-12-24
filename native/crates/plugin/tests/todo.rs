@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 /// Runs the plugin as its `plugin.json` says, sends it the messages, and returns what it said.
 fn talk(project: &std::path::Path, messages: &[ToPlugin]) -> Vec<FromPlugin> {
-    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/todo");
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../kits/todo/plugins/todo");
     let manifest = Manifest::parse(&std::fs::read_to_string(folder.join("plugin.json")).unwrap()).unwrap();
     assert_eq!(manifest.blocks[0].id, "todo");
     let mut child = Command::new(&manifest.start[0]).args(&manifest.start[1..]).current_dir(&folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("python3 is needed for this test");
@@ -77,7 +77,7 @@ fn tasks_are_added_ticked_cleared_and_kept_in_a_file() {
 fn a_list_edited_in_its_file_is_read_again() {
     use std::io::{BufRead, BufReader};
     let dir = project("edited");
-    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/todo");
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../kits/todo/plugins/todo");
     let mut child = Command::new("python3").args(["-u", "todo.py"]).current_dir(&folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("python3 is needed for this test");
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap()).lines();

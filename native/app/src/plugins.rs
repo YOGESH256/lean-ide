@@ -72,9 +72,15 @@ impl PluginHost {
         })
         .detach();
         let blocks = found.manifest.blocks.iter().map(|block| block.id.clone()).collect();
-        let mut host = Self { name: found.manifest.name, folder: found.folder, start: found.manifest.start, blocks, project, running: None, lines: Lines::default(), errors: Log::new(KEEP), problem: None, nonsense: None, not_listening: std::cell::Cell::new(false), run: 0 };
-        host.start(cx);
-        host
+        Self { name: found.manifest.name, folder: found.folder, start: found.manifest.start, blocks, project, running: None, lines: Lines::default(), errors: Log::new(KEEP), problem: None, nonsense: None, not_listening: std::cell::Cell::new(false), run: 0 }
+    }
+
+    /// Starts the program if it was never started. A plugin's program runs only once one of
+    /// its blocks is on screen: what is installed but not shown starts nothing.
+    pub fn wake(&mut self, cx: &mut Context<Self>) {
+        if self.run == 0 {
+            self.start(cx);
+        }
     }
 
     pub fn name(&self) -> &str {

@@ -39,20 +39,32 @@ thing; people who only use kits never need the other four words.
 A kit is a folder:
 
 ```
-database/
-  kit.json          { "name": "Database", "about": "Browse tables and run SQL" }
-  template.json     the layout and look of this app
-  packs/sql.json    the languages it needs
-  plugins/tables/   the blocks it brings (each a plugin folder)
+todo/
+  kit.json          { "name": "To do", "about": "A list of things to do" }
+  template.json     which blocks the window shows, where, and how it looks
+  packs/            the languages it needs (optional)
+  plugins/          the blocks it brings, one plugin folder each (optional)
 ```
 
 - Installing a kit is putting that folder into `~/.lean/kits/`. Removing the folder removes it.
-- Choosing a kit makes the shell use its template, with its packs and plugins at hand.
-- A kit may leave parts out: a kit with only a pack adds a language; one with only a template
-  is a look and an arrangement for blocks that already exist.
-- A kit's plugins and commands are programs. The first time, the shell shows what they will run
-  and asks (see Safety).
-- The code editor that ships with the shell is itself a kit, built in.
+- **The window is one thing at a time.** The Kit menu lists everything it can be: the code
+  editor (with each of the user's own templates), then the installed kits. Choosing a kit
+  turns the window into that app.
+- **A kit shows only what its template names.** The To do kit names one block, so the window
+  is a to-do list and nothing else: no editor, no file tree. A kit may name the shell's own
+  blocks next to its own, if its author wants a code editor with a to-do panel.
+- The code editor is the kit that comes built in: Editor, Files and Output.
+- A kit's packs and plugins are at hand only while that kit is chosen. Its plugins' programs
+  start when their blocks are on screen and stop when the kit is left.
+- Changing the kit builds the window anew, so unsaved work stops the change. Files that were
+  open are opened again when a kit with the editor comes back.
+- The Blocks menu lists every block there is, with a check mark on those on screen, and puts
+  a block on screen or takes it off. A block that has something to show (Output, when a
+  program is run) puts itself on screen.
+- A kit without a `template.json` is not offered yet (one that only adds a language is to
+  come).
+- Still to do: the first time a kit's programs would run, the shell shows what they are and
+  asks (see Safety).
 
 ## The core (the shell)
 
@@ -249,8 +261,9 @@ Shapes a plugin can ask for:
   diagrams and anything unusual. Still native.
 - No web pages inside blocks.
 
-Where plugins come from: every folder in `~/.lean/plugins/` that has a `plugin.json`. The
-program is started in its own folder, once per plugin, when the window opens. A block id that
+Where plugins come from: every folder with a `plugin.json` in `~/.lean/plugins/` (the user's
+own, at hand in every kit) and in the `plugins/` folder of the kit that is chosen. A plugin's
+program is started in its own folder, once, when one of its blocks is first on screen. A block id that
 is already in use (by the shell or by an earlier plugin) leaves the later plugin out, with a
 line in the status bar. A plugin that stops says why in its block, with a button to start it
 again.
@@ -399,10 +412,11 @@ that matter, and is tried by hand before the next begins.
    than 30 seconds is stopped and reported. A file changed by a program that is still
    writing is believed only when two looks, a moment apart, find the same file.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
-   **Parts one and two done:** plugins in `~/.lean/plugins/` are started and talked to, and
-   their shapes are drawn natively in the template's look; the sample to-do plugin
-   (`native/plugins/todo`, 95 lines of Python) works as a block. Still to do: asking before a
-   plugin runs for the first time, and kits.
+   **Done, except asking first.** Plugins are started and talked to, and their shapes are
+   drawn natively in the template's look. Kits are read from `~/.lean/kits/`, chosen from the
+   Kit menu, and show only the blocks their template names. The sample is the To do kit
+   (`native/kits/todo`): a template naming one block, and a plugin of about 100 lines of
+   Python. Still to do: asking before something new runs for the first time.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.
 8. Changes block.
