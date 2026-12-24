@@ -1,0 +1,5 @@
+{
+  "name": "todo",
+  "blocks": [{ "id": "todo", "title": "To do" }],
+  "start": ["python3", "-u", "todo.py"]
+}

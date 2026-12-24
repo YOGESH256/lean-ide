@@ -16,7 +16,7 @@ mod log;
 
 pub use log::{Line, Log};
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -158,6 +158,24 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// terminal. Memory stays bounded.
 const WAITING_ROOM: usize = 256;
 
+/// How many lines may wait for a program that is not reading its input. More are not kept: a
+/// program that has stopped listening must not make the memory grow.
+const UNREAD_LINES: usize = 1024;
+
+/// The way to write to a running program: one line at a time.
+pub struct Input {
+    lines: SyncSender<String>,
+}
+
+impl Input {
+    /// Writes one line (the line end is added). It never waits. Returns false when the line
+    /// could not be taken: the program is gone, or it has not read its input for so long that
+    /// no more lines are kept for it.
+    pub fn say(&self, line: &str) -> bool {
+        self.lines.try_send(line.to_string()).is_ok()
+    }
+}
+
 /// A program that was started by a command. Dropping it stops the program.
 pub struct Running {
     child: Arc<Mutex<Child>>,
@@ -171,14 +189,42 @@ impl Running {
     /// where project-local tools are looked for. What the program prints, and its end, arrive
     /// on the returned channel.
     pub fn start(words: &[String], dir: &Path, project: Option<&Path>) -> Result<(Running, Receiver<Event>), String> {
+        let (running, events, _) = Self::begin(words, dir, project, false)?;
+        Ok((running, events))
+    }
+
+    /// Like `start`, for a program that is also talked to: lines can be written to its input
+    /// through the returned `Input`. Dropping the `Input` closes the program's input, which
+    /// is how a program that reads until the end learns that it is over.
+    pub fn start_talking(words: &[String], dir: &Path, project: Option<&Path>) -> Result<(Running, Receiver<Event>, Input), String> {
+        let (running, events, input) = Self::begin(words, dir, project, true)?;
+        Ok((running, events, input.expect("asked for an input")))
+    }
+
+    fn begin(words: &[String], dir: &Path, project: Option<&Path>, talking: bool) -> Result<(Running, Receiver<Event>, Option<Input>), String> {
         let name = words.first().ok_or("the command is empty")?;
         let program = find_program(name, project.unwrap_or(dir)).ok_or_else(|| format!("{name} was not found (looked in the project's own tools and in the PATH)"))?;
         let mut command = Command::new(&program);
-        command.args(&words[1..]).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.args(&words[1..]).current_dir(dir).stdin(if talking { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Its own process group, so that stopping also reaches whatever the program started.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().map_err(|err| format!("{name} could not be started: {err}"))?;
+
+        // The one place that writes to the program: a thread of its own, so that a program
+        // which does not read can never make the caller wait. It ends, and closes the
+        // program's input, when the `Input` is dropped or the program is gone.
+        let input = child.stdin.take().map(|mut stdin| {
+            let (lines, waiting) = sync_channel::<String>(UNREAD_LINES);
+            std::thread::spawn(move || {
+                for line in waiting {
+                    if stdin.write_all(line.as_bytes()).and_then(|()| stdin.write_all(b"\n")).and_then(|()| stdin.flush()).is_err() {
+                        break;
+                    }
+                }
+            });
+            Input { lines }
+        });
 
         let (events, receiver) = sync_channel(WAITING_ROOM);
         let readers = Arc::new(Readers { reading: AtomicUsize::new(0), handing_over: AtomicUsize::new(0), started: Instant::now(), last_read: AtomicU64::new(0) });
@@ -226,7 +272,7 @@ impl Running {
                 let _ = events.send(Event::Done { code, stopped: stopped.load(Ordering::SeqCst) });
             }
         });
-        Ok((Running { child, pid, stopped, done }, receiver))
+        Ok((Running { child, pid, stopped, done }, receiver, input))
     }
 
     /// Asks the program to end, and forces it if it has not after a moment. The end is

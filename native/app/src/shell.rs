@@ -8,13 +8,15 @@
 //! name: while a drag is on, every group shows five drop areas (left, right, top, bottom and
 //! the middle, which means "become a tab here"). The new arrangement is saved to the template.
 
-use crate::blocks::{Block, Command, EditorBlock, FilesBlock, OutputBlock, StatusItem, Tone};
+use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, StatusItem, Tone};
 use crate::editor_area::EditorArea;
 use crate::hub::{self, Note};
 use crate::keys;
 use crate::menus;
 use crate::output::OutputArea;
 use crate::paths::display_name;
+use crate::plugin_block::PluginArea;
+use crate::plugins::PluginHost;
 use crate::quiet::{Quiet, QuietFailure};
 use crate::run::{self, Lookup};
 use crate::sidebar::Sidebar;
@@ -40,12 +42,12 @@ struct Message {
 #[derive(Clone)]
 struct DraggedBlock {
     id: String,
-    title: &'static str,
+    title: SharedString,
 }
 
 /// The small label that follows the pointer during a drag.
 struct DragChip {
-    title: &'static str,
+    title: SharedString,
 }
 
 impl Render for DragChip {
@@ -61,7 +63,7 @@ impl Render for DragChip {
             .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size))
             .text_color(theme.ink)
-            .child(self.title)
+            .child(self.title.clone())
     }
 }
 
@@ -153,11 +155,24 @@ impl Shell {
         blocks.push(Rc::new(EditorBlock(area)));
         blocks.push(Rc::new(OutputBlock(cx.new(OutputArea::new))));
 
+        // Blocks from plugins: every folder in ~/.lean/plugins with a plugin.json. One program
+        // is started per plugin, and each of its blocks is drawn from what that program says.
+        let plugins_dir = config::user_dir().map(|dir| dir.join("plugins"));
+        let (plugins, plugin_problems) = plugin::find(plugins_dir.as_deref(), &[FILES, EDITOR, OUTPUT]);
+        for found in plugins {
+            let infos = found.manifest.blocks.clone();
+            let host = cx.new(|cx| PluginHost::new(found, root.clone(), cx));
+            for info in infos {
+                let area = cx.new(|cx| PluginArea::new(host.clone(), &info.id, cx));
+                blocks.push(Rc::new(PluginBlock { area, id: info.id, title: info.title }));
+            }
+        }
+
         for block in &blocks {
             subscriptions.push(block.watch(cx));
         }
         let focus = cx.focus_handle();
-        match blocks.iter().find(|b| b.id() == crate::blocks::EDITOR).or(blocks.first()) {
+        match blocks.iter().find(|b| b.id() == EDITOR).or(blocks.first()) {
             Some(block) => block.focus(window, cx),
             None => window.focus(&focus, cx),
         }
@@ -178,6 +193,8 @@ impl Shell {
         let message = problem
             .map(|text| format!("{text} (using the built-in template; changes are not saved)"))
             .or_else(|| skipped_settings(&template))
+            // A plugin that could not be used is left out, and named.
+            .or_else(|| plugin_problems.first().cloned())
             .map(|text| Message { text, is_error: true });
 
         // Look at the templates twice a second: an edit to the one in use takes effect without a
@@ -541,8 +558,8 @@ impl Shell {
     fn draw_group(&self, ids: &[String], active: usize, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         let names = ids.iter().enumerate().filter_map(|(i, id)| {
             let block = self.block(id)?;
-            let (id, title) = (id.clone(), block.title());
-            let dragged = DraggedBlock { id: id.clone(), title };
+            let (id, title) = (id.clone(), SharedString::from(block.title().to_string()));
+            let dragged = DraggedBlock { id: id.clone(), title: title.clone() };
             Some(
                 div()
                     .id(SharedString::from(format!("block-name-{id}")))
@@ -553,7 +570,7 @@ impl Shell {
                     .text_color(if i == active { theme.ink_2 } else { theme.ink_3 })
                     .hover(|s| s.text_color(theme.ink))
                     .on_click(cx.listener(move |shell, _, window, cx| shell.bring_forward(&id, window, cx)))
-                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragChip { title: dragged.title }))
+                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragChip { title: dragged.title.clone() }))
                     .child(title),
             )
         });
