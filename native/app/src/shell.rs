@@ -17,10 +17,10 @@ use crate::theme::Theme;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Save};
 use config::Template;
 use dock::{Axis, Kind, Node, Side};
-use gpui::{AnyElement, Context, FocusHandle, Focusable, FontWeight, SharedString, Subscription, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, FocusHandle, Focusable, FontWeight, SharedString, Subscription, Window, WindowBackgroundAppearance, div, prelude::*, px, relative};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A one-off line in the status bar from the shell itself, cleared when a block changes.
 struct Message {
@@ -50,7 +50,7 @@ impl Render for DragChip {
             .bg(theme.raised)
             .border_1()
             .border_color(theme.accent)
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size))
             .text_color(theme.ink)
             .child(self.title)
@@ -74,6 +74,12 @@ pub struct Shell {
     template_file_is_broken: bool,
     /// Where templates are kept (`~/.lean/templates`); None when there is no home folder.
     templates_dir: Option<PathBuf>,
+    /// The template file as the shell last read it: when it was changed and how long it is.
+    /// Something else on disk means someone edited the file: it is read again and applied.
+    template_stamp: Option<(SystemTime, u64)>,
+    /// At the last look the file was broken or missing, and that is not believed yet (it may
+    /// have been caught while an editor was saving it). The next look decides.
+    template_in_doubt: bool,
     message: Option<Message>,
     /// Quit was refused once because of unsaved work; asking again soon goes through.
     quit_armed: Option<Instant>,
@@ -92,10 +98,7 @@ impl Shell {
     pub fn new(root: Option<PathBuf>, first_tab: Option<(String, Option<PathBuf>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![
             // Follow the system when it flips between light and dark.
-            cx.observe_window_appearance(window, |_, window, cx| {
-                cx.set_global(Theme::for_appearance(window.appearance()));
-                cx.refresh_windows();
-            }),
+            cx.observe_window_appearance(window, |shell, window, cx| shell.apply_look(window, cx)),
             // A block asks to be in front (it has something new to show).
             cx.subscribe(&hub::hub(cx), |shell, _, note: &Note, cx| {
                 if let Note::ShowBlock(id) = note {
@@ -128,18 +131,27 @@ impl Shell {
 
         // The arrangement comes from the template: the user's own file, else the built-in one.
         let templates_dir = config::user_dir().map(|dir| dir.join("templates"));
+        // The stamp is taken before reading: a change that lands in between is seen at the
+        // next look.
+        let template_stamp = file_stamp(templates_dir.as_deref());
         let (mut template, problem) = Template::load(templates_dir.as_deref(), TEMPLATE_FILE);
         let template_file_is_broken = problem.is_some();
-        // A template that arranges nothing gets the built-in arrangement (its other settings stay).
-        if template.layout.root.is_none() {
-            template.layout = Template::built_in().layout;
-        }
-        // A block that exists but that the arrangement does not mention would be unreachable:
-        // it joins the first group as a tab, from where it can be dragged anywhere.
-        for block in &blocks {
-            template.layout.add(block.id());
-        }
-        let message = problem.map(|text| Message { text: format!("{text} (using the built-in layout; changes are not saved)"), is_error: true });
+        complete(&mut template, &blocks);
+        let message = problem
+            .map(|text| format!("{text} (using the built-in template; changes are not saved)"))
+            .or_else(|| skipped_settings(&template))
+            .map(|text| Message { text, is_error: true });
+
+        // Look at the template file twice a second; an edit to it takes effect without a restart.
+        cx.spawn_in(window, async move |shell, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                if shell.update_in(cx, |shell, window, cx| shell.reload_template_if_changed(window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         // The red close button asks first, like Cmd+Q. One window is the whole app, so a close
         // that goes through also quits (which stops the language servers).
@@ -151,12 +163,56 @@ impl Shell {
             }
             leave
         });
-        Self { root, blocks, template, template_file_is_broken, templates_dir, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions }
+        let mut shell = Self { root, blocks, template, template_file_is_broken, templates_dir, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        shell.apply_look(window, cx);
+        shell
     }
 
     /// Shows a line in the status bar until the next command.
     pub fn show(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
         self.message = Some(Message { text: text.into(), is_error });
+        cx.notify();
+    }
+
+    // ---- look ----
+
+    /// Makes the template's `look` the look of the window: colours, fonts, sizes, glass.
+    fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = Theme::from_look(&self.template.look, window.appearance());
+        window.set_background_appearance(if theme.glass { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque });
+        cx.set_global(theme);
+        cx.refresh_windows();
+    }
+
+    /// Reads the template file again if it changed on disk since the shell last looked.
+    /// A file with a mistake changes nothing on screen; the status bar says what is wrong.
+    fn reload_template_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The stamp is taken before reading: a change that lands in between is seen next time.
+        let stamp = file_stamp(self.templates_dir.as_deref());
+        if stamp == self.template_stamp {
+            self.template_in_doubt = false;
+            return;
+        }
+        let (mut template, problem) = Template::load(self.templates_dir.as_deref(), TEMPLATE_FILE);
+        // An editor saving the file can be caught half way: the file is empty, cut short, or
+        // gone for a moment. So a file that is broken or missing is not believed at first
+        // sight. The stamp stays as it was, which makes the next look read the file again.
+        if (problem.is_some() || stamp.is_none()) && !self.template_in_doubt {
+            self.template_in_doubt = true;
+            return;
+        }
+        self.template_in_doubt = false;
+        self.template_stamp = stamp;
+        if let Some(problem) = problem {
+            self.template_file_is_broken = true;
+            self.show(format!("{problem} (keeping what was there; changes are not saved)"), true, cx);
+            return;
+        }
+        complete(&mut template, &self.blocks);
+        self.message = skipped_settings(&template).map(|text| Message { text, is_error: true });
+        self.template = template;
+        self.template_file_is_broken = false;
+        self.apply_look(window, cx);
         cx.notify();
     }
 
@@ -167,7 +223,9 @@ impl Shell {
     }
 
     /// A dragged block was let go on one of the drop areas of the group that holds `target`.
-    fn dropped(&mut self, block: &str, target: &str, side: Side, cx: &mut Context<Self>) {
+    fn dropped(&mut self, block: &str, target: &str, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        // An edit to the template file made a moment ago must not be lost under this change.
+        self.reload_template_if_changed(window, cx);
         if self.template.layout.move_block(block, target, side) {
             self.save_template(cx);
         }
@@ -175,7 +233,9 @@ impl Shell {
     }
 
     /// A click on a block's name in a group of several: bring that one to the front.
-    fn bring_forward(&mut self, block: &str, cx: &mut Context<Self>) {
+    fn bring_forward(&mut self, block: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // As in `dropped`: read an edit to the file first, then change and save.
+        self.reload_template_if_changed(window, cx);
         self.template.layout.show(block);
         self.save_template(cx);
         cx.notify();
@@ -186,13 +246,21 @@ impl Shell {
         // The user's file could not be read: leave it alone, so that fixing the mistake brings
         // their settings back. Saving would replace it with the built-in template.
         if self.template_file_is_broken {
-            self.show("Layout not saved: the template file has a mistake; fix it and restart", true, cx);
+            self.show("Layout not saved: the template file has a mistake; fix the file first", true, cx);
             return;
         }
-        let Some(dir) = &self.templates_dir else { return };
-        if let Err(err) = self.template.save(dir, TEMPLATE_FILE) {
+        let Some(dir) = self.templates_dir.clone() else { return };
+        // The file holds something the shell has not read (it is being written right now, or
+        // looked broken a moment ago). Writing would destroy that; the next look sorts it out.
+        if file_stamp(Some(&dir)) != self.template_stamp {
+            self.show("Layout not saved: the template file is being changed", true, cx);
+            return;
+        }
+        if let Err(err) = self.template.save(&dir, TEMPLATE_FILE) {
             self.show(format!("Could not save the layout: {err}"), true, cx);
         }
+        // This write is ours: nothing to read back.
+        self.template_stamp = file_stamp(Some(&dir));
     }
 
     /// Draws one node of the layout: a split draws its parts in a row or a column with a
@@ -242,7 +310,7 @@ impl Shell {
                     .px(px(theme.space(3.)))
                     .text_color(if i == active { theme.ink_2 } else { theme.ink_3 })
                     .hover(|s| s.text_color(theme.ink))
-                    .on_click(cx.listener(move |shell, _, _, cx| shell.bring_forward(&id, cx)))
+                    .on_click(cx.listener(move |shell, _, window, cx| shell.bring_forward(&id, window, cx)))
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragChip { title: dragged.title }))
                     .child(title),
             )
@@ -255,7 +323,7 @@ impl Shell {
             .bg(theme.panel)
             .border_b_1()
             .border_color(theme.line)
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size - 1.))
             .children(names.collect::<Vec<_>>());
 
@@ -288,7 +356,7 @@ impl Shell {
         let glow = theme.accent.opacity(0.22);
         let target = target.to_string();
         area.drag_over::<DraggedBlock>(move |style, _, _, _| style.bg(glow))
-            .on_drop(cx.listener(move |shell, dragged: &DraggedBlock, _, cx| shell.dropped(&dragged.id, &target, side, cx)))
+            .on_drop(cx.listener(move |shell, dragged: &DraggedBlock, window, cx| shell.dropped(&dragged.id, &target, side, window, cx)))
             .into_any_element()
     }
 
@@ -355,7 +423,7 @@ impl Shell {
             .bg(theme.panel)
             .border_b_1()
             .border_color(theme.line)
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size + 1.))
             .child(div().text_color(theme.ink).font_weight(FontWeight::MEDIUM).child(name))
             .child(div().text_color(theme.ink_3).text_size(px(theme.ui_size)).truncate().child(detail))
@@ -395,7 +463,7 @@ impl Shell {
             .bg(theme.panel)
             .border_t_1()
             .border_color(theme.line)
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size - 1.))
             .children(entries.collect::<Vec<_>>())
     }
@@ -426,7 +494,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.bg)
+            .bg(theme.window)
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &Save, window, cx| shell.send(Command::Save, window, cx)))
             .on_action(cx.listener(|shell, _: &CloseTab, window, cx| shell.send(Command::CloseTab, window, cx)))
@@ -439,4 +507,31 @@ impl Render for Shell {
             .child(div().flex_1().min_h_0().children(arrangement))
             .child(self.status_bar(theme, cx))
     }
+}
+
+/// Makes a template that was just read usable here. One that arranges nothing gets the built-in
+/// arrangement (its other settings stay). A block that exists but that the arrangement does not
+/// mention would be unreachable: it joins the first group as a tab, from where it can be
+/// dragged anywhere.
+fn complete(template: &mut Template, blocks: &[Rc<dyn Block>]) {
+    if template.layout.root.is_none() {
+        template.layout = Template::built_in().layout;
+    }
+    for block in blocks {
+        template.layout.add(block.id());
+    }
+}
+
+/// What to tell the user about settings in the template that were skipped; None when every
+/// setting was read.
+fn skipped_settings(template: &Template) -> Option<String> {
+    (!template.notes.is_empty()).then(|| format!("Template: {}", template.notes.join("; ")))
+}
+
+/// When the template file in `dir` was last changed and how long it is; None when there is no
+/// such file. The same answer twice means the file did not change in between. (The length is
+/// there for disks that keep times only to the second.)
+fn file_stamp(dir: Option<&std::path::Path>) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(dir?.join(TEMPLATE_FILE)).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }

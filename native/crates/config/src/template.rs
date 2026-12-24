@@ -11,10 +11,39 @@ use std::path::Path;
 /// The template that comes inside the program.
 const DEFAULT: &str = include_str!("../../../templates/default.json");
 
+/// Light, dark, or whatever the system is set to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+/// How the window looks. Everything left out keeps the built-in look.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub theme: Appearance,
+    /// Frosted glass: the window lets what is behind it shine through, blurred.
+    pub glass: bool,
+    /// The one strong colour (cursor, selection, marks), as red, green, blue.
+    pub accent: Option<(u8, u8, u8)>,
+    /// The font for code.
+    pub font: Option<String>,
+    /// The size of code text, in pixels.
+    pub size: Option<f32>,
+    /// The font for everything that is not code: bars, tabs, the file tree.
+    pub ui_font: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Template {
     pub name: String,
     pub layout: Layout,
+    pub look: Look,
+    /// Settings in the file that were skipped, each with the reason. Everything else in the
+    /// template is in use.
+    pub notes: Vec<String>,
     /// The whole file as read, so fields this version does not use survive a save.
     rest: Map<String, Value>,
 }
@@ -40,12 +69,16 @@ impl Template {
             None | Some(Value::Null) => None,
             Some(layout) => Some(node_from(layout)?),
         };
+        let (look, notes) = match rest.get("look") {
+            None | Some(Value::Null) => (Look::default(), Vec::new()),
+            Some(look) => look_from(look),
+        };
         let layout = root.map(Layout::new).unwrap_or_default();
         let blocks = layout.blocks();
         if let Some(twice) = blocks.iter().enumerate().find(|(i, b)| blocks[..*i].contains(b)).map(|(_, b)| *b) {
             return Err(format!("block \"{twice}\" appears twice in \"layout\""));
         }
-        Ok(Template { name, layout, rest })
+        Ok(Template { name, layout, look, notes, rest })
     }
 
     /// The template as the text of its file, with the current layout.
@@ -75,6 +108,92 @@ impl Template {
     pub fn save(&self, dir: &Path, file: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         std::fs::write(dir.join(file), self.to_json())
+    }
+}
+
+/// The `look` part of a template. Nothing in here can make the template unusable: a setting
+/// this version does not know, or cannot read, keeps its built-in value and is named in the
+/// notes. That way a template written for a later version still opens, layout and all.
+fn look_from(value: &Value) -> (Look, Vec<String>) {
+    let mut look = Look::default();
+    let mut notes = Vec::new();
+    let Some(fields) = value.as_object() else {
+        notes.push("\"look\" must be an object: { \"accent\": \"#3b6bff\" } (ignored)".to_string());
+        return (look, notes);
+    };
+    for (field, value) in fields {
+        if value.is_null() {
+            continue;
+        }
+        // The value as text, when it is text and not empty.
+        let text = value.as_str().map(str::trim).filter(|text| !text.is_empty());
+        let problem: Option<String> = match (field.as_str(), text) {
+            ("theme", Some("system")) => {
+                look.theme = Appearance::System;
+                None
+            }
+            ("theme", Some("dark")) => {
+                look.theme = Appearance::Dark;
+                None
+            }
+            ("theme", Some("light")) => {
+                look.theme = Appearance::Light;
+                None
+            }
+            ("theme", _) => Some("\"theme\" must be \"system\", \"dark\" or \"light\"".into()),
+            ("background", Some("solid")) => {
+                look.glass = false;
+                None
+            }
+            ("background", Some("glass")) => {
+                look.glass = true;
+                None
+            }
+            ("background", _) => Some("\"background\" must be \"solid\" or \"glass\"".into()),
+            ("accent", text) => match text.and_then(colour) {
+                Some(rgb) => {
+                    look.accent = Some(rgb);
+                    None
+                }
+                None => Some("\"accent\" must be a colour like \"#3b6bff\"".into()),
+            },
+            ("font", Some(name)) => {
+                look.font = Some(name.to_string());
+                None
+            }
+            ("ui_font", Some(name)) => {
+                look.ui_font = Some(name.to_string());
+                None
+            }
+            ("font" | "ui_font", None) => Some(format!("\"{field}\" in \"look\" must be text in quotes")),
+            ("size", _) => match value.as_f64() {
+                Some(n) if (8.0..=40.0).contains(&n) => {
+                    look.size = Some(n as f32);
+                    None
+                }
+                _ => Some("\"size\" in \"look\" must be a number from 8 to 40".into()),
+            },
+            _ => Some(format!("unknown field \"{field}\" in \"look\"")),
+        };
+        if let Some(problem) = problem {
+            notes.push(format!("{problem} (ignored)"));
+        }
+    }
+    (look, notes)
+}
+
+/// Reads `#rrggbb` (or the short `#rgb`).
+fn colour(text: &str) -> Option<(u8, u8, u8)> {
+    let hex = text.strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let part = |i: usize, len: usize| u8::from_str_radix(&hex[i..i + len], 16).ok();
+    match hex.len() {
+        6 => Some((part(0, 2)?, part(2, 2)?, part(4, 2)?)),
+        // #abc means #aabbcc.
+        3 => Some((part(0, 1)? * 17, part(1, 1)? * 17, part(2, 1)? * 17)),
+        _ => None,
     }
 }
 
@@ -179,6 +298,53 @@ mod tests {
         assert_eq!(saved["look"]["accent"], "#ff0000");
         assert_eq!(saved["keys"]["cmd-r"], "run");
         assert_eq!(saved["layout"]["parts"][0]["tabs"][0], "editor");
+    }
+
+    #[test]
+    fn the_look_is_read_and_everything_left_out_stays_built_in() {
+        assert_eq!(Template::built_in().look, Look::default());
+        let t = Template::parse(r##"{ "name": "X", "look": { "theme": "dark", "background": "glass", "accent": "#FF8800", "font": "JetBrains Mono", "size": 15, "ui_font": "Inter" } }"##).unwrap();
+        assert_eq!(
+            t.look,
+            Look { theme: Appearance::Dark, glass: true, accent: Some((255, 136, 0)), font: Some("JetBrains Mono".into()), size: Some(15.0), ui_font: Some("Inter".into()) }
+        );
+        assert!(t.notes.is_empty());
+        assert_eq!(Template::parse(r##"{ "name": "X", "look": { "accent": "#f80" } }"##).unwrap().look.accent, Some((255, 136, 0)));
+    }
+
+    #[test]
+    fn a_mistake_in_the_look_is_skipped_and_named_and_the_rest_applies() {
+        // "radius" is a setting this version does not know; "theme" and "size" have bad values.
+        let json = r##"{ "name": "X", "look": { "accent": "#f80", "radius": 6, "theme": "pink", "size": 200 }, "layout": { "tabs": ["editor"] } }"##;
+        let t = Template::parse(json).unwrap();
+        assert_eq!(t.look, Look { accent: Some((255, 136, 0)), ..Look::default() });
+        assert_eq!(t.layout.blocks(), ["editor"]);
+        let mut notes = t.notes.clone();
+        notes.sort();
+        assert_eq!(
+            notes,
+            [
+                "\"size\" in \"look\" must be a number from 8 to 40 (ignored)",
+                "\"theme\" must be \"system\", \"dark\" or \"light\" (ignored)",
+                "unknown field \"radius\" in \"look\" (ignored)",
+            ]
+        );
+        // The setting that was not understood is still in the file after a save.
+        assert!(t.to_json().contains("\"radius\""));
+    }
+
+    #[test]
+    fn every_kind_of_mistake_in_the_look_has_its_own_note() {
+        let note = |look: &str| {
+            let t = Template::parse(&format!(r#"{{ "name": "X", "look": {look} }}"#)).unwrap();
+            assert_eq!(t.look, Look::default());
+            t.notes.join("; ")
+        };
+        assert_eq!(note(r#"{ "accent": "red" }"#), "\"accent\" must be a colour like \"#3b6bff\" (ignored)");
+        assert_eq!(note(r##"{ "accent": "#12345" }"##), "\"accent\" must be a colour like \"#3b6bff\" (ignored)");
+        assert_eq!(note(r#"{ "background": "wood" }"#), "\"background\" must be \"solid\" or \"glass\" (ignored)");
+        assert_eq!(note(r#"{ "font": 3 }"#), "\"font\" in \"look\" must be text in quotes (ignored)");
+        assert!(note("[]").starts_with("\"look\" must be an object"));
     }
 
     #[test]
