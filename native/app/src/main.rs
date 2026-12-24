@@ -1,6 +1,7 @@
 // Our own editor: a native window, no browser. Usage: editor [folder | file]
 
 mod blocks;
+mod changes;
 mod editor;
 mod editor_area;
 mod hub;
