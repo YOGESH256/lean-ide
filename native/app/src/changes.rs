@@ -419,7 +419,9 @@ impl ChangesArea {
 
     /// One row of the list: the name of a group, or a file.
     fn draw_row(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let line = div().h(px(theme.row_height)).flex().items_center().gap(px(theme.space(2.))).px(px(theme.space(3.)));
+        // As wide as the list: the mark of the picked row and the hover run from edge to edge,
+        // and the tools of a row sit at its right end.
+        let line = div().w_full().h(px(theme.row_height)).flex().items_center().gap(px(theme.space(2.))).px(px(theme.space(3.)));
         match self.rows.get(ix) {
             Some(Row::Heading { group, count }) => line.text_color(theme.ink_3).child(group.title()).child(div().text_color(theme.ink_3.opacity(0.6)).child(count.to_string())).into_any_element(),
             Some(Row::More(count)) => line.text_color(theme.ink_3).child(div().min_w_0().truncate().child(format!("…and {count} more files"))).into_any_element(),
@@ -564,7 +566,9 @@ fn hint(text: String, bad: bool, theme: &Theme) -> AnyElement {
 
 /// One line of a diff, in the code font: its sign, then its text.
 fn draw_line(diff: &Diff, ix: usize, theme: &Theme) -> AnyElement {
-    let row = div().h(px(theme.line_height)).px(px(theme.space(3.))).flex().items_center().whitespace_nowrap().font_family(theme.mono_font.clone()).text_size(px(theme.font_size));
+    // Every line is as wide as the list (the widest line, or the room there is): the coat of
+    // colour behind an added or removed line then runs from edge to edge, not only under its text.
+    let row = div().w_full().h(px(theme.line_height)).px(px(theme.space(3.))).flex().items_center().whitespace_nowrap().font_family(theme.mono_font.clone()).text_size(px(theme.font_size));
     let Some(line) = diff.lines.get(ix) else {
         return row.text_color(theme.ink_3).child(format!("…and {} more lines", diff.more)).into_any_element();
     };
