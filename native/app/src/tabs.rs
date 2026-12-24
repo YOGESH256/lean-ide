@@ -1,11 +1,12 @@
 //! The tab bar above the editor: one tab per open file. Tabs keep their natural width; the bar
 //! scrolls sideways when they do not fit.
 
-use crate::shell::{Shell, display_name};
+use crate::editor_area::EditorArea;
+use crate::paths::display_name;
 use crate::theme::Theme;
 use gpui::{Context, MouseButton, div, prelude::*, px};
 
-impl Shell {
+impl EditorArea {
     pub(crate) fn tab_bar(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let editor = tab.editor.read(cx);
@@ -26,9 +27,9 @@ impl Shell {
                 .hover(|s| s.bg(theme.active).text_color(theme.ink))
                 .when(!is_active, |c| c.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |shell, _, window, cx| {
+                .on_click(cx.listener(move |area, _, window, cx| {
                     cx.stop_propagation();
-                    shell.close_by_id(id, window, cx);
+                    area.close_by_id(id, window, cx);
                 }))
                 .child("×");
 
@@ -46,7 +47,7 @@ impl Shell {
                 .border_color(theme.line)
                 .when(is_active, |t| t.bg(theme.bg).text_color(theme.ink))
                 .when(!is_active, |t| t.text_color(theme.ink_3).hover(|s| s.bg(theme.hover)))
-                .on_click(cx.listener(move |shell, _, window, cx| shell.activate_by_id(id, window, cx)))
+                .on_click(cx.listener(move |area, _, window, cx| area.activate_by_id(id, window, cx)))
                 .child(name)
                 // Unsaved changes: a small accent dot.
                 .when(editor.is_dirty(), |t| t.child(div().size(px(theme.space(1.5))).rounded_full().bg(theme.accent)))

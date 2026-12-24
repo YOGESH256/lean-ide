@@ -1,0 +1,43 @@
+//! Notes between blocks.
+//!
+//! Blocks never call each other. A block posts a note here ("please open this file", "this file
+//! is now the one being edited") and every block that cares listens. So the file tree does not
+//! know there is an editor, and a block added later can join in without the others changing.
+
+use gpui::{App, AppContext, Entity, EventEmitter, Global};
+use std::path::PathBuf;
+
+pub enum Note {
+    /// Someone asks for this file to be opened.
+    OpenFile(PathBuf),
+    /// The file being edited changed; None when no file is open.
+    ActiveFile(Option<PathBuf>),
+    /// This file was written to disk. (Today's listener only needs to know that a save
+    /// happened, not which file.)
+    FileSaved(#[allow(dead_code)] PathBuf),
+}
+
+/// The board the notes are pinned on. There is one for the whole program.
+pub struct Hub;
+
+impl EventEmitter<Note> for Hub {}
+
+struct HubHandle(Entity<Hub>);
+
+impl Global for HubHandle {}
+
+/// Creates the hub. Called once at start, before any block exists.
+pub fn init(cx: &mut App) {
+    let hub = cx.new(|_| Hub);
+    cx.set_global(HubHandle(hub));
+}
+
+/// The hub, for subscribing: `cx.subscribe(&hub::hub(cx), |this, _, note, cx| ...)`.
+pub fn hub(cx: &App) -> Entity<Hub> {
+    cx.global::<HubHandle>().0.clone()
+}
+
+/// Posts a note to every listener.
+pub fn post(note: Note, cx: &mut App) {
+    hub(cx).update(cx, |_, cx| cx.emit(note));
+}

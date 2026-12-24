@@ -1,0 +1,10 @@
+{
+  "name": "Default",
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["files"], "size": 240 },
+      { "tabs": ["editor"] }
+    ]
+  }
+}
