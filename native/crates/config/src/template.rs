@@ -703,7 +703,7 @@ mod tests {
             }
             seen += 1;
         }
-        assert!(seen >= 7, "only {seen} kits were found in {}", kits.display());
+        assert!(seen >= 8, "only {seen} kits were found in {}", kits.display());
     }
 
     #[test]

@@ -1,8 +1,8 @@
 {
-  "name": "SQL with Harlequin",
+  "name": "SQL with lazysql",
   "look": { "accent": "#38bdf8" },
   "programs": [
-    { "block": "sql", "title": "SQL", "run": "harlequin" }
+    { "block": "sql", "title": "SQL", "run": "lazysql" }
   ],
   "layout": {
     "split": "row",

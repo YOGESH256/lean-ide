@@ -1,0 +1,4 @@
+{
+  "name": "Workbench",
+  "about": "Code, git, a database, an API client and a monitor as tabs of one window. Needs lazygit, lazysql, atac and btop (brew install lazygit lazysql atac btop)"
+}
