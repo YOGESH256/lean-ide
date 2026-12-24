@@ -5,14 +5,14 @@
 //! name with a space, a quote or a `$` in it is one argument and nothing else.
 
 use crate::Problem;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long git gets for one answer. A repository on a disk that has gone away, or one so
 /// large that a look takes this long, must not hold up every later look for good.
@@ -30,11 +30,108 @@ const POINTERS: [&str; 7] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_
 /// Runs git in `folder` with these arguments. What it prints is handed to `take` as it comes,
 /// so that an answer of any length can be read without being held in memory.
 pub(crate) fn ask(folder: &Path, args: &[&OsStr], take: &mut dyn FnMut(&[u8])) -> Result<(), Problem> {
-    // A repository's settings can name a program for git to start whenever it looks for changed
-    // files. Looking at a folder must not start a program that the folder names.
-    let mut words = vec![OsStr::new("-c"), OsStr::new("core.fsmonitor=false")];
+    let guards = guards(folder)?;
+    let mut words: Vec<&OsStr> = guards.iter().map(OsString::as_os_str).collect();
     words.extend_from_slice(args);
     run("git", folder, &words, TIME_LIMIT, take)
+}
+
+/// A place where no file is: what a setting is pointed at so that it finds nothing.
+const NOWHERE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+/// The settings that name a program for git to run a file's content through.
+const FILTERS: &str = r"^filter\..*\.(clean|smudge|process)$";
+/// How long the guards worked out for a folder are used again. A look asks git several things
+/// in a row; the folder's settings are read once for all of them.
+const GUARDS_KEPT: Duration = Duration::from_secs(2);
+
+/// The settings put in front of everything git is asked, so that looking at a folder never
+/// starts a program that the folder itself names.
+///
+/// A repository's own settings (`.git/config`, which comes along when a folder is unpacked from
+/// an archive or copied from someone) can name programs that git starts by itself:
+///
+/// - one to ask which files changed (`core.fsmonitor`),
+/// - "filters" that every file of some kind is run through when git compares it
+///   (`filter.<name>.clean` and the like), which a plain `git status` does,
+/// - "hooks", run when git has written its list of staged files.
+///
+/// Each of these is switched off for the git that is started here. Filters the person has set
+/// up for themselves, for all their repositories, are theirs and stay.
+fn guards(folder: &Path) -> Result<Vec<OsString>, Problem> {
+    // What the folder's settings file looks like now: when it changes, what was worked out
+    // from it a moment ago counts for nothing.
+    type Stamp = Option<(u64, Option<std::time::SystemTime>)>;
+    let stamp: Stamp = std::fs::metadata(folder.join(".git").join("config")).ok().map(|file| (file.len(), file.modified().ok()));
+    static KEPT: Mutex<Option<(PathBuf, Stamp, Instant, Vec<OsString>)>> = Mutex::new(None);
+    if let Ok(kept) = KEPT.lock()
+        && let Some((of, as_it_was, when, guards)) = kept.as_ref()
+        && of == folder
+        && *as_it_was == stamp
+        && when.elapsed() < GUARDS_KEPT
+    {
+        return Ok(guards.clone());
+    }
+    let mut settings = vec!["core.fsmonitor=false".to_string(), format!("core.hooksPath={NOWHERE}")];
+    for name in own_filters(folder) {
+        // A setting is handed over as "name=value". A filter whose own name has a "=" in it
+        // cannot be named that way, so it cannot be switched off: then git is not asked at all.
+        if name.contains('=') || name.contains('\n') {
+            return Err(Problem::Failed(format!("This folder's git settings name a program to run files through, under a name that cannot be switched off ({name}). git is not asked about this folder.")));
+        }
+        settings.extend(["clean", "smudge", "process"].map(|part| format!("filter.{name}.{part}=")));
+        // Without its program a filter does nothing. One marked as required would make git
+        // give up instead.
+        settings.push(format!("filter.{name}.required=false"));
+    }
+    let guards: Vec<OsString> = settings.into_iter().flat_map(|setting| [OsString::from("-c"), OsString::from(setting)]).collect();
+    if let Ok(mut kept) = KEPT.lock() {
+        *kept = Some((folder.to_path_buf(), stamp, Instant::now(), guards.clone()));
+    }
+    Ok(guards)
+}
+
+/// The names of the filters that the folder's own settings give a program to. Reading the
+/// settings starts nothing.
+fn own_filters(folder: &Path) -> Vec<String> {
+    let listing = |scoped: bool| -> Option<Vec<u8>> {
+        let mut args = vec!["-c", "core.fsmonitor=false", "config", "--name-only", "-z"];
+        if scoped {
+            args.insert(3, "--show-scope");
+        }
+        args.extend(["--get-regexp", FILTERS]);
+        let args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+        let mut printed = Vec::new();
+        // git says "nothing found" by failing; that and any other failure give nothing.
+        run("git", folder, &args, TIME_LIMIT, &mut |bytes| printed.extend_from_slice(bytes)).ok().map(|()| printed)
+    };
+    // Most folders name no filter anywhere: one question, and that is all.
+    let Some(all) = listing(false) else { return Vec::new() };
+    match listing(true) {
+        Some(scoped) => filters_of(&scoped, true),
+        // A git too old to say whose a setting is: then none of them is taken on trust.
+        None => filters_of(&all, false),
+    }
+}
+
+/// Reads git's list of filter settings (pieces parted by a zero byte: with `scoped`, where a
+/// setting comes from and then its name; without, the name only) and returns the names of the
+/// filters that are not the person's own for all repositories.
+pub(crate) fn filters_of(listing: &[u8], scoped: bool) -> Vec<String> {
+    let pieces: Vec<String> = listing.split(|byte| *byte == 0).filter(|piece| !piece.is_empty()).map(|piece| String::from_utf8_lossy(piece).into_owned()).collect();
+    let settings: Vec<(&str, &str)> = if scoped { pieces.chunks_exact(2).map(|pair| (pair[0].as_str(), pair[1].as_str())).collect() } else { pieces.iter().map(|name| ("", name.as_str())).collect() };
+    let mut names: Vec<String> = Vec::new();
+    for (scope, setting) in settings {
+        // "system" and "global" are the person's own settings, made outside of any folder.
+        if scope == "system" || scope == "global" {
+            continue;
+        }
+        // "filter.<name>.clean": the name is what stands between the first and the last dot.
+        let Some(name) = setting.split_once('.').and_then(|(_, rest)| rest.rsplit_once('.')).map(|(name, _)| name) else { continue };
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 /// `ask`, with the program's name and the time it gets left open (for the tests).

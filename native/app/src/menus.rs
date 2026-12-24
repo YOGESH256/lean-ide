@@ -96,7 +96,7 @@ pub fn init(cx: &mut App) {
 /// Runs `f` on the shell of the open window, when there is one. That is the main window: a
 /// floating window shows a single block and has no shell of its own, so a command given while
 /// a floating window has the keyboard is passed to the main window's shell all the same.
-fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>)) {
+pub(crate) fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>)) {
     let window = cx.windows().into_iter().find_map(|window| window.downcast::<Shell>());
     if let Some(window) = window
         && let Err(err) = window.update(cx, f)
