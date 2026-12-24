@@ -11,7 +11,7 @@
 //! A block can also be in a window of its own. Everything about that is in `floating.rs`; this
 //! file only says where the floating windows have to be told of something.
 
-use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, StatusItem, Tone};
+use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, StatusItem, TERMINAL, TerminalBlock, Tone};
 use crate::blocks::{CHANGES, ChangesBlock};
 use crate::changes::ChangesArea;
 use crate::editor_area::EditorArea;
@@ -27,6 +27,7 @@ use crate::plugins::PluginHost;
 use crate::quiet::{Quiet, QuietFailure};
 use crate::run::{self, Lookup};
 use crate::sidebar::Sidebar;
+use crate::terminal::TerminalArea;
 use crate::theme::Theme;
 use crate::Quit;
 use config::{Choice, DEFAULT_FILE, Template};
@@ -259,10 +260,11 @@ impl Shell {
         }
         blocks.push(editor);
         blocks.push(Rc::new(OutputBlock(cx.new(OutputArea::new))));
+        blocks.push(Rc::new(TerminalBlock(cx.new(|cx| TerminalArea::new(root.clone(), cx)))));
 
         // Blocks from plugins: the user's own (~/.lean/plugins), then those the kit brings.
         // Each plugin has one program; it is started when one of its blocks is on screen.
-        let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string()];
+        let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string(), TERMINAL.to_string()];
         taken.push(CHANGES.to_string());
         let mut plugin_problems = Vec::new();
         // The folder open in the window is a plugin's "project" only when the window is about

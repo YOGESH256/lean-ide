@@ -8,7 +8,7 @@
         "split": "column",
         "parts": [
           { "tabs": ["editor"] },
-          { "tabs": ["output"], "size": 200 }
+          { "tabs": ["output", "terminal"], "size": 200 }
         ]
       }
     ]
