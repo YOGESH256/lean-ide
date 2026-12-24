@@ -99,6 +99,10 @@ pub trait Block {
     /// The block is on screen now (maybe for the first time): whatever it needs running to
     /// have something to show may start.
     fn wake(&self, _cx: &mut App) {}
+    /// The user has come back to the floating window the block is in: whatever the block
+    /// shows of the world outside (files on disk) may have changed meanwhile. (In the main
+    /// window a block that cares listens for this itself.)
+    fn came_back(&self, _cx: &mut App) {}
     /// The files this block has open, the one in front last. The window is built anew when the
     /// kit changes; with this, what was open can be opened again afterwards.
     fn open_files(&self, _cx: &App) -> Vec<PathBuf> {
@@ -177,6 +181,9 @@ impl Block for EditorBlock {
     }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.0.update(cx, |area, cx| area.focus_now(window, cx));
+    }
+    fn came_back(&self, cx: &mut App) {
+        self.0.update(cx, |area, cx| area.came_back(cx));
     }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.0, |_, _, cx| cx.notify())
