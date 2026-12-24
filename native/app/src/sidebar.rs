@@ -21,7 +21,8 @@ impl Sidebar {
         // have made a new file).
         let notes = cx.subscribe(&hub::hub(cx), |tree, _, note: &Note, cx| match note {
             Note::ActiveFile(path) => tree.set_active(path.clone(), cx),
-            Note::FileSaved(_) => tree.refresh(cx),
+            // A save can have made a new file; so can a program that was run.
+            Note::FileSaved(_) | Note::CommandDone => tree.refresh(cx),
             Note::OpenFile(_) | Note::ShowBlock(_) | Note::RunCommand(_) => {}
         });
         Self { tree: Tree::new(root), active: None, _notes: notes }

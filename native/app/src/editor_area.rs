@@ -4,10 +4,11 @@
 //! is being edited and when one was saved. It does not know who listens.
 
 use crate::blocks::{Command, EDITOR, Heading, StatusItem, Tone};
-use crate::editor::{EditorEvent, EditorView};
-use crate::hub::{self, Note, RunRequest};
+use crate::editor::{DiskChange, EditorEvent, EditorView};
+use crate::hub::{self, Note};
 use crate::language::{Language, LanguageEvent, to_editor_diagnostics};
-use crate::packs::{PackStore, pack_for};
+use crate::packs::PackStore;
+use crate::run::{self, Lookup};
 use crate::paths::{canonical, display_name};
 use crate::theme::Theme;
 use gpui::{App, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, Subscription, Window, div, prelude::*, px};
@@ -49,9 +50,16 @@ impl EditorArea {
     pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![
             // Another block asks for a file to be opened.
-            cx.subscribe_in(&hub::hub(cx), window, |area, _, note: &Note, window, cx| {
-                if let Note::OpenFile(path) = note {
-                    area.open_path(path.clone(), window, cx);
+            cx.subscribe_in(&hub::hub(cx), window, |area, _, note: &Note, window, cx| match note {
+                Note::OpenFile(path) => area.open_path(path.clone(), window, cx),
+                // A program has ended: it may have changed files that are open here.
+                Note::CommandDone => area.follow_disk(cx),
+                _ => {}
+            }),
+            // Coming back to the window: another program may have changed the files meanwhile.
+            cx.observe_window_activation(window, |area, window, cx| {
+                if window.is_window_active() {
+                    area.follow_disk(cx);
                 }
             }),
         ];
@@ -152,13 +160,12 @@ impl EditorArea {
             self.show(format!("Save the file first: \"{name}\" needs a file on disk"), true, cx);
             return;
         };
-        let Some(pack) = pack_for(Some(&path), cx) else {
-            self.show(format!("No language pack covers {}, so there is no \"{name}\" for it", display_name(&path)), true, cx);
-            return;
-        };
-        let Some(command) = pack.commands.get(name) else {
-            self.show(format!("The {} pack has no \"{name}\" command", pack.name), true, cx);
-            return;
+        let request = match run::lookup(name, &path, self.root.as_deref(), cx) {
+            Lookup::Found(request) => request,
+            Lookup::Missing(why) | Lookup::Broken(why) => {
+                self.show(why, true, cx);
+                return;
+            }
         };
         // The program reads the file from disk, so what is on screen is written there first.
         if editor.read(cx).is_dirty() {
@@ -167,19 +174,22 @@ impl EditorArea {
                 return; // the save failed and has said so
             }
         }
-        let places = commands::Places { file: Some(&path), project: self.root.as_deref() };
-        let words = match commands::build(command, &places) {
-            Ok(words) => words,
-            Err(why) => {
-                self.show(format!("\"{name}\" of the {} pack: {why}", pack.name), true, cx);
-                return;
+        hub::post(Note::RunCommand(request), cx);
+    }
+
+    /// Looks whether another program changed the open files on disk, and shows the new text
+    /// of those that have no unsaved text here.
+    fn follow_disk(&mut self, cx: &mut Context<Self>) {
+        let mut kept = Vec::new();
+        for tab in &self.tabs {
+            if tab.editor.update(cx, |editor, cx| editor.follow_disk(cx)) == DiskChange::Conflict {
+                kept.extend(tab.editor.read(cx).path.as_deref().map(display_name));
             }
-        };
-        // Above the output the file goes by its name, not by its whole path.
-        let whole = path.to_string_lossy();
-        let title = words.iter().map(|word| if *word == whole { display_name(&path) } else { word.clone() }).collect::<Vec<_>>().join(" ");
-        let dir = self.root.clone().or_else(|| path.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
-        hub::post(Note::RunCommand(RunRequest { title, words, dir, project: self.root.clone() }), cx);
+        }
+        if !kept.is_empty() {
+            self.show(format!("{} changed on disk; the unsaved text here is kept", kept.join(", ")), true, cx);
+        }
+        cx.notify();
     }
 
     /// Gives the keyboard to the active editor, or to the empty area when no tab is open.

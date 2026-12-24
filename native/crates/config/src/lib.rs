@@ -7,7 +7,9 @@
 //! `~/.lean/packs/` replaces the built-in one.
 
 mod template;
+mod wiring;
 
+pub use wiring::{EVENTS, SHELL_COMMANDS};
 pub use template::{Appearance, COLOR_NAMES, Choice, DEFAULT_FILE, Look, PICTURE_LIMIT, Template, choices, picture_path, remember, remembered};
 
 use serde_json::Value;

@@ -118,8 +118,17 @@ Inside the template the arrangement is a tree of splits and tab groups:
     A named `background` also picks the starting point: dark for a dark colour, light for a
     light one, whatever `theme` says, so that everything not named still suits it.
   - `line_height` is the height of a line as a multiple of the text size.
-- `keys`: a key runs a command by name.
-- `on`: when an event happens (`save`, `open file`, `open project`), run these commands.
+- `keys`: a key runs a command by name. A key is one key with what is held down in front of
+  it: `cmd-shift-f`, `ctrl-enter`, `f5`. The template's keys come on top of the built-in ones
+  and win over them. A key that types or moves in text needs `cmd`, `ctrl` or `alt` in front.
+- A command's name is either one of the shell's own (`save`, `close_tab`, `next_tab`,
+  `prev_tab`, `new_file`, `open_file`, `stop`, `quit`) or the name of a command in the pack of
+  the file in front (`run`, `format`, anything a pack defines). So one key does the right
+  thing in every language.
+- `on`: when something happens, run these commands of the pack, one after the other and out of
+  sight; only a failure is reported, and it stops the rest. Today the one event is `save`
+  (`open file` and `open project` are to come). A file whose pack has no such command is left
+  alone.
 - A change to the file, or a drag in the window, takes effect at once, with no restart.
 - A template with a mistake is not applied: the last working one stays and the status bar says
   what is wrong.
@@ -327,7 +336,7 @@ that matter, and is tried by hand before the next begins.
    be read changes nothing when chosen. When the file in use is deleted, the default template
    takes over.
 5. Commands: `run` and `format`, keys, `on save`; the output block.
-   **Part one done: running a command.** Run (Cmd+R) starts the `run` command of the pack that
+   **Done.** Run (Cmd+R) starts the `run` command of the pack that
    covers the file in front, after saving it; the output block shows what the program prints
    while it prints it, with its error stream in the error colour, and how it ended. Stop
    (Cmd+.) ends the program and everything it started; so does running again, and quitting.
@@ -341,8 +350,13 @@ that matter, and is tried by hand before the next begins.
    line or a whole output that grows without end is cut; memory stays bounded.
    Most programs hold their output back when it does not go to a terminal. The pack says how
    to stop that (`python3 -u {file}`); the terminal block is the general answer.
-   Still to do: keys and events from the template, `format`, and showing a file again after a
-   command changed it on disk.
+   The template's `keys` are bound on top of the built-in keys, and bound again whenever the
+   template changes; a key that cannot be used is named in the status bar. The template's
+   `on` runs commands out of sight after a save. When a command has ended, and when the
+   window comes back to the front, open files are looked at again: one that another program
+   changed is shown anew (one Undo brings the old text back), unless there is unsaved text
+   here, which is never thrown away. All commands of the menus and keys are answered by the
+   app and passed to the window, so they work wherever the keyboard focus is.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.

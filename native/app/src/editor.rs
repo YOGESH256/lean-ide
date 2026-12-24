@@ -5,6 +5,7 @@
 //! and remembers the shaped lines so mouse clicks can be mapped back to positions.
 
 use crate::packs::pack_for;
+use crate::paths;
 use crate::theme::Theme;
 use config::Pack;
 use gpui::{
@@ -17,7 +18,7 @@ use gpui::{
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use syntax::{LineState, TokenKind};
 use text::{Buffer, Pos, Selection};
 
@@ -43,6 +44,29 @@ pub struct Diagnostic {
 
 pub enum EditorEvent {
     Changed,
+}
+
+/// What a look at the editor's file on disk found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskChange {
+    /// Nothing new.
+    None,
+    /// Another program changed the file, and its new text is shown now.
+    Reloaded,
+    /// Another program changed the file, but there is unsaved text here: nothing was touched.
+    Conflict,
+}
+
+/// What to do when the file on disk no longer is what this editor last read or wrote.
+fn disk_change(on_disk: &str, in_editor: &str, unsaved: bool) -> DiskChange {
+    if on_disk == in_editor {
+        // Written again with the same text: nothing to show.
+        DiskChange::None
+    } else if unsaved {
+        DiskChange::Conflict
+    } else {
+        DiskChange::Reloaded
+    }
 }
 
 /// Gap between the gutter edge and the first character of a line.
@@ -94,6 +118,9 @@ pub struct EditorView {
     caret_drawn: Option<(f32, f32)>,
     /// When the caret was last painted, so the glide runs on time, not on frame count.
     caret_time: Option<Instant>,
+    /// The file on disk as this editor last read or wrote it: when it was changed and how
+    /// long it is. Something else there later means another program changed the file.
+    disk: Option<(SystemTime, u64)>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -106,8 +133,8 @@ impl Focusable for EditorView {
 
 impl EditorView {
     pub fn new(text: &str, path: Option<PathBuf>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::bind_keys(cx);
         let buffer = Buffer::new(text);
+        let disk = path.as_deref().and_then(paths::stamp);
         Self {
             buffer,
             selection: Selection::default(),
@@ -129,6 +156,7 @@ impl EditorView {
             dragging: false,
             caret_drawn: None,
             caret_time: None,
+            disk,
         }
     }
 
@@ -227,8 +255,39 @@ impl EditorView {
 
     fn saved(&mut self, cx: &mut Context<Self>) {
         self.buffer.mark_saved();
+        self.disk = self.path.as_deref().and_then(paths::stamp);
         cx.emit(EditorEvent::Changed);
         cx.notify();
+    }
+
+    /// Looks whether another program (a formatter, say) changed this editor's file since it
+    /// was last read or written here. If so, and nothing is unsaved, the new text is shown. It
+    /// replaces the old text in one step, so one Undo brings the old text back. With unsaved
+    /// text nothing is touched, and the caller is told.
+    pub fn follow_disk(&mut self, cx: &mut Context<Self>) -> DiskChange {
+        let Some(path) = self.path.clone() else { return DiskChange::None };
+        let stamp = paths::stamp(&path);
+        // Unchanged, or gone: the text here stays, and saving writes the file again.
+        if stamp == self.disk || stamp.is_none() {
+            return DiskChange::None;
+        }
+        // Seen from now on, so that one change is reported once.
+        self.disk = stamp;
+        let Ok(on_disk) = std::fs::read_to_string(&path) else { return DiskChange::None };
+        let change = disk_change(&on_disk, &self.buffer.text_for_file(), self.is_dirty());
+        if change == DiskChange::Reloaded {
+            let head = self.selection.head;
+            let end = Pos::new(self.buffer.line_count() - 1, usize::MAX);
+            self.buffer.break_undo_group();
+            self.buffer.replace(Pos::new(0, 0)..end, &on_disk.replace("\r\n", "\n"));
+            self.buffer.break_undo_group();
+            // What is shown is what is on disk.
+            self.buffer.mark_saved();
+            self.selection = Selection::at(self.buffer.clamp(head));
+            self.marked = None;
+            self.changed(cx);
+        }
+        change
     }
 
     // ---- state helpers ----
@@ -985,7 +1044,17 @@ fn rescaled_scroll(scroll_y: f32, old_line_h: f32, new_line_h: f32, line_count: 
 
 #[cfg(test)]
 mod tests {
-    use super::{newline_text, rescaled_scroll, write_whole};
+    use super::{DiskChange, disk_change, newline_text, rescaled_scroll, write_whole};
+
+    #[test]
+    fn a_file_changed_by_another_program_is_shown_unless_text_here_is_unsaved() {
+        assert_eq!(disk_change("x = 1\n", "x=1\n", false), DiskChange::Reloaded);
+        // Unsaved text is never thrown away.
+        assert_eq!(disk_change("x = 1\n", "x=1  # mine\n", true), DiskChange::Conflict);
+        // Written again with the same text (a formatter with nothing to do): nothing happens.
+        assert_eq!(disk_change("x = 1\n", "x = 1\n", false), DiskChange::None);
+        assert_eq!(disk_change("x = 1\n", "x = 1\n", true), DiskChange::None);
+    }
 
     #[test]
     fn the_same_lines_stay_in_view_when_the_text_size_changes() {
