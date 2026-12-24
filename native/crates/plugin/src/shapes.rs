@@ -6,7 +6,7 @@
 //! { "text": "3 tasks left", "quiet": true }
 //! { "button": "Add", "id": "add" }
 //! { "checkbox": "Buy milk", "id": 1, "done": false }
-//! { "input": "Add a task...", "id": "new", "value": "" }
+//! { "input": "Add a task...", "id": "new" }          add "value": "" to empty it
 //! { "item": "calc.py", "icon": "file", "id": 7 }
 //! { "list": [ ...shapes... ] }
 //! { "table": { "columns": ["Name", "Size"], "rows": [["a.py", "2 kB"]] }, "id": "files" }
@@ -68,8 +68,9 @@ pub enum Shape {
     Button { label: String, id: Id },
     /// A box to tick, with its label.
     Checkbox { label: String, id: Id, done: bool },
-    /// A line to type in. `hint` shows while it is empty; `value` is what it holds.
-    Input { hint: String, id: Id, value: String },
+    /// A line to type in. `hint` shows while it is empty. `value`, when given, replaces what
+    /// the line holds; left out, whatever the person has typed stays.
+    Input { hint: String, id: Id, value: Option<String> },
     /// A line that can be clicked, with a small picture in front: a file, a table, a song.
     Item { text: String, icon: Option<String>, id: Option<Id> },
     /// Shapes one under the other, in an area that scrolls.
@@ -133,7 +134,7 @@ impl Shape {
         } else if fields.contains_key("checkbox") {
             Ok(Shape::Checkbox { label: text("checkbox")?, id: id("checkbox")?, done: flag("done")? })
         } else if fields.contains_key("input") {
-            let value = if fields.contains_key("value") { text("value")? } else { String::new() };
+            let value = if fields.get("value").is_some_and(|value| !value.is_null()) { Some(text("value")?) } else { None };
             Ok(Shape::Input { hint: text("input")?, id: id("input")?, value })
         } else if fields.contains_key("item") {
             let icon = if fields.get("icon").is_some_and(|icon| !icon.is_null()) { Some(text("icon")?) } else { None };
@@ -199,7 +200,8 @@ mod tests {
         assert_eq!(shape(json!({ "text": 42 })).unwrap(), Shape::Text { text: "42".into(), quiet: false });
         assert_eq!(shape(json!({ "button": "Add", "id": "add" })).unwrap(), Shape::Button { label: "Add".into(), id: Id::text("add") });
         assert_eq!(shape(json!({ "checkbox": "Buy milk", "id": 1, "done": true })).unwrap(), Shape::Checkbox { label: "Buy milk".into(), id: Id::number(1), done: true });
-        assert_eq!(shape(json!({ "input": "Add a task...", "id": "new", "value": "Call" })).unwrap(), Shape::Input { hint: "Add a task...".into(), id: Id::text("new"), value: "Call".into() });
+        assert_eq!(shape(json!({ "input": "Add a task...", "id": "new", "value": "Call" })).unwrap(), Shape::Input { hint: "Add a task...".into(), id: Id::text("new"), value: Some("Call".into()) });
+        assert_eq!(shape(json!({ "input": "Add a task...", "id": "new", "value": "" })).unwrap(), Shape::Input { hint: "Add a task...".into(), id: Id::text("new"), value: Some(String::new()) });
         assert_eq!(shape(json!({ "item": "calc.py", "icon": "file", "id": 7 })).unwrap(), Shape::Item { text: "calc.py".into(), icon: Some("file".into()), id: Some(Id::number(7)) });
         assert_eq!(shape(json!({ "item": "a heading" })).unwrap(), Shape::Item { text: "a heading".into(), icon: None, id: None });
     }
@@ -212,7 +214,7 @@ mod tests {
             Shape::Group {
                 across: false,
                 items: vec![
-                    Shape::Group { across: true, items: vec![Shape::Input { hint: "New".into(), id: Id::text("new"), value: String::new() }, Shape::Button { label: "Add".into(), id: Id::text("add") }] },
+                    Shape::Group { across: true, items: vec![Shape::Input { hint: "New".into(), id: Id::text("new"), value: None }, Shape::Button { label: "Add".into(), id: Id::text("add") }] },
                     Shape::List { items: vec![Shape::Text { text: "one".into(), quiet: false }] },
                 ]
             }

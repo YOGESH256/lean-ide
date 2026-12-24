@@ -14,3 +14,4 @@ lsp = { path = "../crates/lsp" }
 config = { path = "../crates/config" }
 dock = { path = "../crates/dock" }
 commands = { path = "../crates/commands" }
+plugin = { path = "../crates/plugin" }

@@ -56,7 +56,7 @@ fn tasks_are_added_ticked_cleared_and_kept_in_a_file() {
         &[
             // Enter in the input, then the Add button with what the input holds.
             ToPlugin::Input { id: Id::text("new"), text: "Buy milk".into() },
-            ToPlugin::Click { id: Id::text("add"), inputs: vec![(Id::text("new"), "Call Ravi".into())] },
+            ToPlugin::Click { id: Id::text("add"), row: None, inputs: vec![(Id::text("new"), "Call Ravi".into())] },
             ToPlugin::Check { id: Id::number(0), done: true },
             // Something this plugin has no use for must not upset it.
             ToPlugin::Save { file: "/somewhere/calc.py".into() },
@@ -67,7 +67,7 @@ fn tasks_are_added_ticked_cleared_and_kept_in_a_file() {
     assert_eq!(std::fs::read_to_string(dir.join("todo.txt")).unwrap(), "[x] Buy milk\n[ ] Call Ravi\n");
 
     // A second run finds the tasks again, and clearing takes the finished one away.
-    let said = talk(&dir, &[ToPlugin::Click { id: Id::text("clear"), inputs: vec![] }]);
+    let said = talk(&dir, &[ToPlugin::Click { id: Id::text("clear"), row: None, inputs: vec![] }]);
     assert_eq!(checkboxes(&said), [("Call Ravi".to_string(), false)]);
     assert_eq!(std::fs::read_to_string(dir.join("todo.txt")).unwrap(), "[ ] Call Ravi\n");
     std::fs::remove_dir_all(&dir).unwrap();

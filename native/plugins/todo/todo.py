@@ -44,11 +44,14 @@ def save():
             out.write(("[x] " if task["done"] else "[ ] ") + task["text"] + "\n")
 
 
-def show():
+def show(empty_the_input=False):
     """Says what the block shows now. It replaces whatever it showed before."""
     left = sum(1 for task in tasks if not task["done"])
+    new = {"input": "Add a task...", "id": "new"}
+    if empty_the_input:
+        new["value"] = ""  # without "value", what the person has typed so far stays
     shapes = [
-        {"row": [{"input": "Add a task...", "id": "new"}, {"button": "Add", "id": "add"}]},
+        {"row": [new, {"button": "Add", "id": "add"}]},
         {"list": [{"checkbox": task["text"], "id": number, "done": task["done"]} for number, task in enumerate(tasks)]},
     ]
     if len(tasks) > left:
@@ -63,6 +66,7 @@ def add(text):
     text = text.strip()
     if text:
         tasks.append({"text": text, "done": False})
+    return bool(text)
 
 
 for line in sys.stdin:
@@ -71,14 +75,15 @@ for line in sys.stdin:
     except ValueError:
         continue
     kind = event.get("event")
+    added = False
     if kind == "start":
         project = event.get("project")
         file = os.path.join(project, "todo.txt") if project else None
         load()
     elif kind == "input" and event.get("id") == "new":
-        add(event.get("text", ""))
+        added = add(event.get("text", ""))
     elif kind == "click" and event.get("id") == "add":
-        add(event.get("inputs", {}).get("new", ""))
+        added = add(event.get("inputs", {}).get("new", ""))
     elif kind == "click" and event.get("id") == "clear":
         tasks[:] = [task for task in tasks if not task["done"]]
     elif kind == "check":
@@ -88,4 +93,4 @@ for line in sys.stdin:
     else:
         continue  # an event this plugin has no use for, such as a file being saved
     save()
-    show()
+    show(empty_the_input=added)

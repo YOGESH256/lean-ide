@@ -6,6 +6,7 @@
 
 use crate::editor_area::EditorArea;
 use crate::output::OutputArea;
+use crate::plugin_block::PluginArea;
 use crate::shell::Shell;
 use crate::sidebar::Sidebar;
 use dock::Side;
@@ -58,9 +59,9 @@ pub struct Heading {
 
 pub trait Block {
     /// The name templates use for this block: "editor", "files".
-    fn id(&self) -> &'static str;
+    fn id(&self) -> &str;
     /// The name people see on its tab: "Editor", "Files".
-    fn title(&self) -> &'static str;
+    fn title(&self) -> &str;
     /// What it draws.
     fn view(&self) -> AnyView;
     /// What the title bar should say, if this block has something to say.
@@ -100,10 +101,10 @@ pub const OUTPUT: &str = "output";
 pub struct FilesBlock(pub Entity<Sidebar>);
 
 impl Block for FilesBlock {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         FILES
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         "Files"
     }
     fn view(&self) -> AnyView {
@@ -118,10 +119,10 @@ impl Block for FilesBlock {
 pub struct EditorBlock(pub Entity<EditorArea>);
 
 impl Block for EditorBlock {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         EDITOR
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         "Editor"
     }
     fn view(&self) -> AnyView {
@@ -151,10 +152,10 @@ impl Block for EditorBlock {
 pub struct OutputBlock(pub Entity<OutputArea>);
 
 impl Block for OutputBlock {
-    fn id(&self) -> &'static str {
+    fn id(&self) -> &str {
         OUTPUT
     }
-    fn title(&self) -> &'static str {
+    fn title(&self) -> &str {
         "Output"
     }
     fn home(&self) -> Option<(&'static str, Side, f32)> {
@@ -180,5 +181,37 @@ impl Block for OutputBlock {
     }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.0, |_, _, cx| cx.notify())
+    }
+}
+
+/// A block that a plugin fills. The plugin's program says what to show; the shell draws it.
+pub struct PluginBlock {
+    pub area: Entity<PluginArea>,
+    /// The name templates use for the block, from the plugin's description.
+    pub id: String,
+    /// The name people see on its tab.
+    pub title: String,
+}
+
+impl Block for PluginBlock {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn view(&self) -> AnyView {
+        self.area.clone().into()
+    }
+    fn status(&self, cx: &App) -> Vec<StatusItem> {
+        let status = self.area.read(cx).status();
+        if status.is_empty() { Vec::new() } else { vec![StatusItem::quiet(status)] }
+    }
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.area.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+    fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
+        cx.observe(&self.area, |_, _, cx| cx.notify())
     }
 }

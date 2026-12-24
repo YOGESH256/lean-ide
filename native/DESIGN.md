@@ -204,22 +204,52 @@ Plugin to shell:
 { "status": "3 tasks left" }
 ```
 
+- `show` replaces what the block showed before. A plugin with several blocks adds
+  `"block": "<id>"`; without it the first block is meant.
+
 Shell to plugin:
 
 ```json
 { "event": "start", "block": "todo", "project": "/path/to/project" }
-{ "event": "click", "id": 1 }
+{ "event": "click", "id": "add", "inputs": { "new": "Call Ravi" } }
+{ "event": "check", "id": 1, "done": true }
 { "event": "input", "id": "new", "text": "Call Ravi" }
 { "event": "save", "file": "/path/to/project/calc.py" }
 ```
 
+- `click` carries what every input of the block holds at that moment, so a button can act on
+  a form; a click on a table row adds `"row": <number from 0>`.
+- `input` is sent when Enter is pressed in an input.
+
 Shapes a plugin can ask for:
 
-- First: text, row (with an icon), button, checkbox, input, list, table, and groups that lay these
-  out in a row or a column.
-- Later: a drawing surface ("line from here to there, box here, text there") for charts, diagrams
-  and anything unusual. Still native.
+```json
+{ "text": "3 tasks left", "quiet": true }
+{ "button": "Add", "id": "add" }
+{ "checkbox": "Buy milk", "id": 1, "done": false }
+{ "input": "Add a task...", "id": "new" }
+{ "item": "calc.py", "icon": "file", "id": 7 }
+{ "list": [ ...shapes... ] }
+{ "table": { "columns": ["Name", "Rows"], "rows": [["users", 12]] }, "id": "tables" }
+{ "row": [ ...shapes... ] }
+{ "column": [ ...shapes... ] }
+```
+
+- An `id` is a number or a short text. It is handed back unchanged, so the plugin knows
+  which shape was used. Buttons, checkboxes and inputs need one.
+- An input keeps what the person has typed from one `show` to the next. `"value"` replaces
+  it: `"value": ""` empties the line.
+- A `list` scrolls. A `row` lays shapes side by side, a `column` one under the other.
+- One message may hold 5000 shapes at most, 16 deep.
+- Later: a drawing surface ("line from here to there, box here, text there") for charts,
+  diagrams and anything unusual. Still native.
 - No web pages inside blocks.
+
+Where plugins come from: every folder in `~/.lean/plugins/` that has a `plugin.json`. The
+program is started in its own folder, once per plugin, when the window opens. A block id that
+is already in use (by the shell or by an earlier plugin) leaves the later plugin out, with a
+line in the status bar. A plugin that stops says why in its block, with a button to start it
+again.
 
 A crashing or slow plugin cannot freeze the window: it is a separate program.
 
@@ -365,6 +395,10 @@ that matter, and is tried by hand before the next begins.
    than 30 seconds is stopped and reported. A file changed by a program that is still
    writing is believed only when two looks, a moment apart, find the same file.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
+   **Parts one and two done:** plugins in `~/.lean/plugins/` are started and talked to, and
+   their shapes are drawn natively in the template's look; the sample to-do plugin
+   (`native/plugins/todo`, 95 lines of Python) works as a block. Still to do: asking before a
+   plugin runs for the first time, and kits.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.
 8. Changes block.

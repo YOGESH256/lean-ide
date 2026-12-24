@@ -1076,6 +1076,7 @@ dependencies = [
  "gpui-pre-platform",
  "lsp",
  "motion",
+ "plugin",
  "syntax",
  "text",
 ]

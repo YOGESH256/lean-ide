@@ -5,6 +5,7 @@
 //! ```
 
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// One block a plugin brings: the name templates use for it, and the name people see.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,9 +67,70 @@ impl Manifest {
     }
 }
 
+/// A plugin that was found on disk: the folder it lives in, and its description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub folder: PathBuf,
+    pub manifest: Manifest,
+}
+
+/// The plugins in `dir`: every folder in it that has a `plugin.json`, by name. A description
+/// that cannot be used, and a block id that an earlier plugin or the shell itself (`taken`)
+/// already uses, leave that plugin out; the second value says so, one line each.
+pub fn find(dir: Option<&Path>, taken: &[&str]) -> (Vec<Found>, Vec<String>) {
+    let mut folders: Vec<PathBuf> = dir.and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.join("plugin.json").is_file()).collect();
+    folders.sort();
+    let (mut found, mut problems): (Vec<Found>, Vec<String>) = (Vec::new(), Vec::new());
+    for folder in folders {
+        let file = folder.join("plugin.json");
+        let manifest = match std::fs::read_to_string(&file).map_err(|err| err.to_string()).and_then(|json| Manifest::parse(&json)) {
+            Ok(manifest) => manifest,
+            Err(why) => {
+                problems.push(format!("plugin {}: {why}", file.display()));
+                continue;
+            }
+        };
+        let clash = manifest.blocks.iter().find(|block| taken.contains(&block.id.as_str()) || found.iter().any(|other| other.manifest.blocks.iter().any(|b| b.id == block.id)));
+        if let Some(block) = clash {
+            problems.push(format!("plugin {}: the block id \"{}\" is already in use", file.display(), block.id));
+            continue;
+        }
+        found.push(Found { folder, manifest });
+    }
+    (found, problems)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugins_are_found_by_their_folders() {
+        let dir = std::env::temp_dir().join(format!("lean-plugin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugin = |name: &str, json: &str| {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join("plugin.json"), json).unwrap();
+        };
+        plugin("todo", r#"{ "name": "todo", "blocks": [{ "id": "todo", "title": "To do" }], "start": ["python3", "todo.py"] }"#);
+        plugin("broken", "{ not json");
+        // Folders are taken in the order of their names, so this one comes after "todo".
+        plugin("zz-copycat", r#"{ "name": "copycat", "blocks": [{ "id": "todo", "title": "Mine" }], "start": ["x"] }"#);
+        plugin("greedy", r#"{ "name": "greedy", "blocks": [{ "id": "editor", "title": "Better editor" }], "start": ["x"] }"#);
+        std::fs::create_dir_all(dir.join("not-a-plugin")).unwrap();
+
+        let (found, problems) = find(Some(&dir), &["editor", "files", "output"]);
+        assert_eq!(found.iter().map(|f| f.manifest.name.as_str()).collect::<Vec<_>>(), ["todo"]);
+        assert_eq!(found[0].folder, dir.join("todo"));
+        assert_eq!(problems.len(), 3);
+        assert!(problems[0].contains("broken") && problems[0].contains("not valid JSON"));
+        assert!(problems[1].ends_with("the block id \"editor\" is already in use"), "{}", problems[1]);
+        assert!(problems[2].ends_with("the block id \"todo\" is already in use"), "{}", problems[2]);
+        // No folder at all is simply no plugins.
+        assert_eq!(find(None, &[]), (Vec::new(), Vec::new()));
+        assert_eq!(find(Some(&dir.join("nowhere")), &[]), (Vec::new(), Vec::new()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_plugin_describes_itself() {
