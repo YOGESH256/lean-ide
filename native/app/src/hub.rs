@@ -12,14 +12,16 @@ pub enum Note {
     OpenFile(PathBuf),
     /// The file being edited changed; None when no file is open.
     ActiveFile(Option<PathBuf>),
-    /// This file was written to disk. (Today's listener only needs to know that a save
-    /// happened, not which file.)
-    FileSaved(#[allow(dead_code)] PathBuf),
+    /// This file was written to disk.
+    FileSaved(PathBuf),
     /// The block with this name has something new to show and asks to be in front, in case it
     /// sits behind another block as a tab.
     ShowBlock(&'static str),
     /// Someone asks for a program to be run and its output shown.
     RunCommand(RunRequest),
+    /// A program that was run has ended. It may have changed, made or removed files: whoever
+    /// shows files should look again.
+    CommandDone,
 }
 
 /// A program to run: what a command such as a pack's `"run": "python3 {file}"` comes to once
@@ -33,6 +35,8 @@ pub struct RunRequest {
     pub dir: PathBuf,
     /// The project folder, where project-local tools are looked for.
     pub project: Option<PathBuf>,
+    /// The file the command is about, when it is about one.
+    pub file: Option<PathBuf>,
 }
 
 /// The board the notes are pinned on. There is one for the whole program.

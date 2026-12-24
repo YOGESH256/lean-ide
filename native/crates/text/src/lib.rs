@@ -100,26 +100,42 @@ pub struct Buffer {
 
 impl Buffer {
     pub fn new(text: &str) -> Self {
-        // A line end is LF or CR LF. Only the one CR that belongs to a line end is taken off;
-        // any other CR stays in the line as it is. The last piece has no line end after it.
-        let pieces: Vec<&str> = text.split('\n').collect();
-        let line_ends = pieces.len() - 1;
-        let mut crlf_ends = 0;
-        let lines: Vec<String> = pieces
-            .iter()
-            .enumerate()
-            .map(|(i, piece)| match piece.strip_suffix('\r') {
-                Some(rest) if i < line_ends => {
-                    crlf_ends += 1;
-                    rest.to_string()
-                }
-                _ => piece.to_string(),
-            })
-            .collect();
-        // The file is saved with the line end most of its lines have, so one stray Windows line
-        // in a Unix file (or the other way round) does not rewrite every line.
-        let crlf = crlf_ends * 2 > line_ends;
+        let (lines, crlf) = split_lines(text);
         Self { lines, crlf, version: 0, saved_len: Some(0), undo_list: Vec::new(), redo_list: Vec::new(), next_group: 0, group_open: false }
+    }
+
+    /// Whether the text of a file holds the same lines as this buffer, whatever line ends the
+    /// file uses.
+    pub fn same_lines(&self, file_text: &str) -> bool {
+        split_lines(file_text).0 == self.lines
+    }
+
+    /// Saves with the kind of line end that `file_text` uses, from now on. For when another
+    /// program changed nothing in the file but its line ends.
+    pub fn take_line_ends_from(&mut self, file_text: &str) {
+        self.crlf = split_lines(file_text).1;
+    }
+
+    /// Takes on the text of the file as another program left it. The whole text is replaced in
+    /// one step, which one Undo takes back; the kind of line end becomes that of the new text;
+    /// and the new text counts as saved, since it is what is on disk.
+    pub fn take_from_file(&mut self, file_text: &str) {
+        let (lines, crlf) = split_lines(file_text);
+        self.crlf = crlf;
+        if lines != self.lines {
+            let end = Pos::new(self.lines.len() - 1, usize::MAX);
+            self.break_undo_group();
+            self.replace(Pos::new(0, 0)..end, &lines.join("\n"));
+            self.break_undo_group();
+        }
+        self.mark_saved();
+    }
+
+    /// Forgets which state was the saved one: the text counts as changed until it is saved
+    /// again, whatever is undone. For when the file on disk is no longer what was saved from
+    /// here.
+    pub fn forget_saved(&mut self) {
+        self.saved_len = None;
     }
 
     /// The whole text with `\n` between lines. This is what the editor works with.
@@ -368,6 +384,30 @@ impl Buffer {
     }
 }
 
+/// The lines of a file's text, and whether the file uses Windows line ends (CR LF).
+///
+/// A line end is LF or CR LF. Only the one CR that belongs to a line end is taken off; any
+/// other CR stays in the line as it is. The last piece has no line end after it. The file
+/// counts as using the line end most of its lines have, so one stray Windows line in a Unix
+/// file (or the other way round) does not rewrite every line.
+fn split_lines(text: &str) -> (Vec<String>, bool) {
+    let pieces: Vec<&str> = text.split('\n').collect();
+    let line_ends = pieces.len() - 1;
+    let mut crlf_ends = 0;
+    let lines: Vec<String> = pieces
+        .iter()
+        .enumerate()
+        .map(|(i, piece)| match piece.strip_suffix('\r') {
+            Some(rest) if i < line_ends => {
+                crlf_ends += 1;
+                rest.to_string()
+            }
+            _ => piece.to_string(),
+        })
+        .collect();
+    (lines, crlf_ends * 2 > line_ends)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,6 +527,54 @@ mod tests {
         assert_eq!(b.text(), "xab");
         b.undo();
         assert_eq!(b.text(), "ab");
+    }
+
+    #[test]
+    fn text_from_the_file_replaces_everything_in_one_undoable_step() {
+        let mut b = Buffer::new("x=1\ny=2\n");
+        type_text(&mut b, Pos::new(0, 3), "0");
+        b.mark_saved();
+        b.take_from_file("x = 10\ny = 2\n");
+        assert_eq!(b.text(), "x = 10\ny = 2\n");
+        // It is what is on disk, so nothing is unsaved.
+        assert!(!b.is_modified());
+        // One Undo brings back the text from before, and that is then unsaved.
+        b.undo();
+        assert_eq!(b.text(), "x=10\ny=2\n");
+        assert!(b.is_modified());
+        // The same text again changes nothing and adds no step to undo.
+        b.redo();
+        let steps = b.history_len();
+        b.take_from_file("x = 10\ny = 2\n");
+        assert_eq!(b.history_len(), steps);
+    }
+
+    #[test]
+    fn the_kind_of_line_end_follows_the_file() {
+        let mut b = Buffer::new("a\r\nb\r\n");
+        assert_eq!(b.text_for_file(), "a\r\nb\r\n");
+        // A formatter rewrote the file with Unix line ends and changed nothing else.
+        assert!(b.same_lines("a\nb\n"));
+        b.take_line_ends_from("a\nb\n");
+        assert_eq!(b.text_for_file(), "a\nb\n");
+        assert!(!b.is_modified());
+        // New text takes its line ends along.
+        b.take_from_file("a\r\nb\r\nc\r\n");
+        assert_eq!(b.text_for_file(), "a\r\nb\r\nc\r\n");
+        assert!(!b.same_lines("a\nb\n"));
+    }
+
+    #[test]
+    fn a_forgotten_saved_state_cannot_be_undone_back_to() {
+        let mut b = Buffer::new("saved");
+        type_text(&mut b, Pos::new(0, 5), "!");
+        // The file on disk changed meanwhile: "saved" is no longer what is there.
+        b.forget_saved();
+        b.undo();
+        assert_eq!(b.text(), "saved");
+        assert!(b.is_modified());
+        b.mark_saved();
+        assert!(!b.is_modified());
     }
 
     #[test]

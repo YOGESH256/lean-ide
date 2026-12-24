@@ -5,7 +5,8 @@
 
 use crate::blocks::Command;
 use crate::shell::Shell;
-use crate::{CloseTab, NewFile, OpenFile, Quit, Run, Save, Stop, editor};
+use crate::keys::RunNamed;
+use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Run, Save, Stop, editor};
 use config::Choice;
 use gpui::{Action, App, Context, Menu, MenuItem, Window, actions};
 
@@ -19,29 +20,35 @@ pub struct UseTemplate {
 
 actions!(lean, [ShowTemplatesFolder]);
 
-/// Some commands are about the window as a whole, not about the part that has the keyboard:
-/// those of the Template menu, and running or stopping a program. So the app answers them here and passes them to the window. (A menu line that
-/// only a focused part could answer is greyed out whenever that part is not in focus.)
+/// The commands of the menus and of the keys are for the window as a whole, not for the part
+/// that has the keyboard. So the app answers them here and passes them to the window: they work
+/// while the keyboard is in the editor, in the file tree, in the output, or nowhere. (A menu
+/// line that only a focused part could answer is greyed out whenever that part is not in focus.)
 ///
 /// The work is put off with `defer` until the command has finished travelling. When the window
 /// is the active one, the command reaches these handlers while that window is already being
-/// worked on, and a window cannot be worked on twice at once: without `defer` the choice would
-/// silently do nothing.
+/// worked on, and a window cannot be worked on twice at once: without `defer` nothing would
+/// happen, silently.
 pub fn init(cx: &mut App) {
+    fn pass(command: Command, cx: &mut App) {
+        cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.send(command, window, cx)));
+    }
+    cx.on_action(|_: &Save, cx: &mut App| pass(Command::Save, cx));
+    cx.on_action(|_: &CloseTab, cx: &mut App| pass(Command::CloseTab, cx));
+    cx.on_action(|_: &NextTab, cx: &mut App| pass(Command::NextTab, cx));
+    cx.on_action(|_: &PrevTab, cx: &mut App| pass(Command::PrevTab, cx));
+    cx.on_action(|_: &NewFile, cx: &mut App| pass(Command::NewFile, cx));
+    cx.on_action(|_: &OpenFile, cx: &mut App| pass(Command::OpenFile, cx));
+    cx.on_action(|_: &Stop, cx: &mut App| pass(Command::Stop, cx));
+    cx.on_action(|_: &Run, cx: &mut App| pass(Command::Pack("run".to_string()), cx));
+    // A key from the template that names a command of the pack.
+    cx.on_action(|named: &RunNamed, cx: &mut App| pass(Command::Pack(named.name.clone()), cx));
     cx.on_action(|chosen: &UseTemplate, cx: &mut App| {
         let file = chosen.file.clone();
         cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.use_template(&file, window, cx)));
     });
     cx.on_action(|_: &ShowTemplatesFolder, cx: &mut App| {
         cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.show_templates_folder(cx)));
-    });
-    // Running and stopping a program are for the window as a whole too: they must work while
-    // the keyboard is in the file tree, in the output, or nowhere.
-    cx.on_action(|_: &Run, cx: &mut App| {
-        cx.defer(|cx| with_shell(cx, |shell, window, cx| shell.send(Command::Pack("run".to_string()), window, cx)));
-    });
-    cx.on_action(|_: &Stop, cx: &mut App| {
-        cx.defer(|cx| with_shell(cx, |shell, window, cx| shell.send(Command::Stop, window, cx)));
     });
 }
 

@@ -5,6 +5,7 @@
 //! and remembers the shaped lines so mouse clicks can be mapped back to positions.
 
 use crate::packs::pack_for;
+use crate::paths;
 use crate::theme::Theme;
 use config::Pack;
 use gpui::{
@@ -17,7 +18,7 @@ use gpui::{
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use syntax::{LineState, TokenKind};
 use text::{Buffer, Pos, Selection};
 
@@ -42,7 +43,23 @@ pub struct Diagnostic {
 }
 
 pub enum EditorEvent {
+    /// The text or the cursor changed because of something done here.
     Changed,
+    /// The text was replaced by what another program wrote to the file.
+    Reloaded,
+}
+
+/// What a look at the editor's file on disk found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiskChange {
+    /// Nothing new.
+    None,
+    /// Another program changed the file, and its new text is shown now.
+    Reloaded,
+    /// Another program changed the file, but there is unsaved text here: nothing was touched.
+    Conflict,
+    /// The file is changing, or cannot be read right now: look again in a moment.
+    Unsettled,
 }
 
 /// Gap between the gutter edge and the first character of a line.
@@ -94,6 +111,11 @@ pub struct EditorView {
     caret_drawn: Option<(f32, f32)>,
     /// When the caret was last painted, so the glide runs on time, not on frame count.
     caret_time: Option<Instant>,
+    /// The file on disk as this editor last read or wrote it: when it was changed and how
+    /// long it is. Something else there later means another program changed the file.
+    disk: Option<(SystemTime, u64)>,
+    /// A changed file that was seen once and is not believed yet (it may be half written).
+    disk_seen_once: Option<(SystemTime, u64)>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -106,8 +128,8 @@ impl Focusable for EditorView {
 
 impl EditorView {
     pub fn new(text: &str, path: Option<PathBuf>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::bind_keys(cx);
         let buffer = Buffer::new(text);
+        let disk = path.as_deref().and_then(paths::stamp);
         Self {
             buffer,
             selection: Selection::default(),
@@ -129,6 +151,8 @@ impl EditorView {
             dragging: false,
             caret_drawn: None,
             caret_time: None,
+            disk,
+            disk_seen_once: None,
         }
     }
 
@@ -227,8 +251,64 @@ impl EditorView {
 
     fn saved(&mut self, cx: &mut Context<Self>) {
         self.buffer.mark_saved();
+        self.accept_disk();
         cx.emit(EditorEvent::Changed);
         cx.notify();
+    }
+
+    /// Looks whether another program (a formatter, say) changed this editor's file since it
+    /// was last read or written here. If so, and nothing is unsaved, the new text is shown. It
+    /// replaces the old text in one step, so one Undo brings the old text back. With unsaved
+    /// text nothing is touched, and the caller is told.
+    ///
+    /// `settled` says the writing is known to be over (the program that wrote has ended).
+    /// Otherwise the file may be caught half written, so a change is believed only when two
+    /// looks find the same file; until then the answer is `Unsettled`.
+    pub fn follow_disk(&mut self, settled: bool, cx: &mut Context<Self>) -> DiskChange {
+        let Some(path) = self.path.clone() else { return DiskChange::None };
+        let stamp = paths::stamp(&path);
+        // Unchanged, or gone: the text here stays, and saving writes the file again.
+        if stamp == self.disk || stamp.is_none() {
+            self.disk_seen_once = None;
+            return DiskChange::None;
+        }
+        if !settled && self.disk_seen_once != stamp {
+            self.disk_seen_once = stamp;
+            return DiskChange::Unsettled;
+        }
+        // A file that cannot be read now is looked at again: the change is not forgotten.
+        let Ok(on_disk) = std::fs::read_to_string(&path) else { return DiskChange::Unsettled };
+        self.disk = stamp;
+        self.disk_seen_once = None;
+        if self.buffer.same_lines(&on_disk) && !self.is_dirty() {
+            // Written again with the same lines; at most the kind of line end is new.
+            self.buffer.take_line_ends_from(&on_disk);
+            return DiskChange::None;
+        }
+        if self.is_dirty() {
+            // The saved state is gone from disk. Undoing every edit must not make this text
+            // look saved: it is not what the file holds.
+            self.buffer.forget_saved();
+            cx.notify();
+            return DiskChange::Conflict;
+        }
+        let head = self.selection.head;
+        self.buffer.take_from_file(&on_disk);
+        self.selection = Selection::at(self.buffer.clamp(head));
+        self.marked = None;
+        self.autoscroll(cx);
+        self.autoscroll_x = true;
+        // Not `Changed`: nobody typed. Listeners that clear messages on an edit must not.
+        cx.emit(EditorEvent::Reloaded);
+        cx.notify();
+        DiskChange::Reloaded
+    }
+
+    /// Takes the file on disk as known, without reading it. For when the text here is about to
+    /// be written over it anyway.
+    pub fn accept_disk(&mut self) {
+        self.disk = self.path.as_deref().and_then(paths::stamp);
+        self.disk_seen_once = None;
     }
 
     // ---- state helpers ----
