@@ -22,7 +22,9 @@ impl Session {
     /// Starts the plugin in `folder` and tells it that each of its blocks is on screen.
     pub fn start(folder: &Path, project: &Path, data: &Path) -> Session {
         let manifest = Manifest::parse(&std::fs::read_to_string(folder.join("plugin.json")).unwrap()).unwrap();
-        let mut child = Command::new(&manifest.start[0]).args(&manifest.start[1..]).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // A plugin that would make itself heard or seen outside the conversation (play a sound)
+        // is told that this is a test.
+        let mut child = Command::new(&manifest.start[0]).args(&manifest.start[1..]).current_dir(folder).env("LEAN_PLUGIN_TEST", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let output = child.stdout.take().unwrap();
         let (found, lines) = mpsc::channel();
         std::thread::spawn(move || {
@@ -81,11 +83,17 @@ impl Session {
 }
 
 fn is_shown(said: &[FromPlugin], block: &str) -> bool {
-    said.iter().any(|message| matches!(message, FromPlugin::Show { block: Some(named), .. } if named == block))
+    said.iter().any(|message| match message {
+        FromPlugin::Show { block: Some(named), .. } => named == block,
+        FromPlugin::Show { block: None, .. } => true,
+        _ => false,
+    })
 }
 
 /// What one block was last asked to show, line by line: texts and items as they are, a button
-/// in square brackets, a table as its heading and rows with " | " between the cells.
+/// in square brackets, a table as its heading and rows with " | " between the cells, a
+/// drawing as the number of its marks. A plugin with one block need not name it: `block` is
+/// then that block's name all the same.
 pub fn shown(said: &[FromPlugin], block: &str) -> Vec<String> {
     fn collect(shapes: &[Shape], found: &mut Vec<String>) {
         for shape in shapes {
@@ -93,6 +101,7 @@ pub fn shown(said: &[FromPlugin], block: &str) -> Vec<String> {
                 Shape::Text { text, .. } | Shape::Item { text, .. } => found.push(text.clone()),
                 Shape::Button { label, .. } => found.push(format!("[{label}]")),
                 Shape::List { items } | Shape::Group { items, .. } => collect(items, found),
+                Shape::Draw { drawing, .. } => found.push(format!("a drawing of {} marks", drawing.marks.len())),
                 Shape::Table { columns, rows, .. } => {
                     found.push(columns.join(" | "));
                     found.extend(rows.iter().map(|row| row.join(" | ")));
@@ -103,6 +112,7 @@ pub fn shown(said: &[FromPlugin], block: &str) -> Vec<String> {
     }
     let last = said.iter().rev().find_map(|message| match message {
         FromPlugin::Show { block: Some(named), shapes } if named == block => Some(shapes),
+        FromPlugin::Show { block: None, shapes } => Some(shapes),
         _ => None,
     });
     let mut found = Vec::new();

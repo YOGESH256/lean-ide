@@ -1,0 +1,12 @@
+{
+  "name": "Song",
+  "id": "song",
+  "files": [".song"],
+
+  "comment": "//",
+
+  "keywords": ["tempo", "wave", "volume"],
+  "builtins": ["sine", "square", "saw", "triangle"],
+
+  "indent": 2
+}
