@@ -61,11 +61,15 @@ todo/
   were open are opened again when a kit with the editor comes back.
 - Starting the app with a file is a wish for the code editor: a kit without an editor steps
   aside for that run and stays the noted choice.
-- The Blocks menu lists every block there is, with a check mark on those on screen, and puts
-  a block on screen or takes it off. The last block on screen stays, and so does one with
-  unsaved work or a running program (off the screen, Save and Stop could not reach it). A
-  block that is put back gets its old place. A block that has something to show (Output, when a
-  program is run) puts itself on screen.
+- The Blocks menu lists every block there is. Each line opens into the three places a block
+  can be in, with a check mark on the one it is in: in the main window, floating in a window
+  of its own, or not shown. Choosing another place moves the block there. A line also says
+  "(floating)" or "(not shown)" after the block's name when the block is not in the main
+  window. The main window always keeps one block, however many float: its last block can
+  neither be taken off the screen nor pulled out. A block with unsaved work or a running
+  program is not taken off the screen, from the main window or from a floating one (off the
+  screen, Save and Stop could not reach it). A block that is put back gets its old place. A
+  block that has something to show (Output, when a program is run) puts itself on screen.
 - A kit without a `template.json` is not offered yet (one that only adds a language is to
   come).
 - The first time a kit that brings programs is chosen, the shell lists what it would start
@@ -103,6 +107,53 @@ Inside the template the arrangement is a tree of splits and tab groups:
   ]
 }
 ```
+
+### Floating windows
+
+- Any block that is on screen can be pulled out into a window of its own: with the small
+  arrow that shows next to the block's name while the pointer is over it, or from the Blocks
+  menu. The window opens exactly where the block was. It can be moved and resized freely and
+  put on another display.
+- A floating window shows that one block under a slim bar with the block's name and "Put
+  back". "Put back", or closing the window, returns the block to the main window: to the
+  place it came from when the arrangement is still the same, else to where such a block
+  belongs.
+- A block is in one place only: in the main window, in a window of its own, or not shown.
+- A floating window looks like the main window: same colours, fonts, glass and picture.
+- Commands and keys work the same whichever window has the keyboard. A floating block takes
+  its commands inside its own window. A window takes the keyboard from another only when
+  something inside it was given the keyboard: opening a file from the file tree puts the
+  cursor into a floating editor; running a program does not move the keyboard to a floating
+  Output.
+- A floating block that asks to be in front is brought forward only when no part of its
+  window can be seen (it is minimised or wholly covered).
+- Closing the main window quits the app, and the floating windows go with it. Choosing
+  another kit closes the floating windows of the kit that is left; they open again when it
+  comes back.
+
+Floating blocks are part of the template, next to the layout:
+
+```json
+"floating": [
+  { "block": "output", "x": 1240, "y": 80, "width": 640, "height": 420,
+    "display": "37D8832A-2D66-02CA-B9F7-8F30A301B230" }
+]
+```
+
+- `x`, `y`, `width` and `height` are the window's place and size as the system counts them
+  (on a Mac: from the top left corner of the display the window is on). `display` is the
+  name the system knows that display by. The shell writes all of these when a window is
+  moved. Written by hand, a block's name alone is enough (`"floating": ["output"]`): the
+  window then opens over the middle of the main window.
+- A template without `floating` has none.
+- A window whose display is gone, or whose place is on no display any more, opens wholly on
+  a display that is there. A window whose bar can still be reached stays exactly where it
+  was, even when the rest of it hangs over an edge.
+- As in `look`, a mistake costs only the entry it is in and is named in the status bar: an
+  entry that cannot be read is skipped and kept in the file; a block that is also in the
+  layout, or twice in the list, is skipped; a place that cannot be read is left out and the
+  block still floats. A block that is not installed here is skipped and kept in the file, as
+  in the layout.
 
 ## Template file
 
@@ -229,6 +280,7 @@ Shell to plugin:
 ```json
 { "event": "start", "block": "todo", "project": "/path/to/project", "data": "/home/me/.lean/data/todo" }
 { "event": "click", "id": "add", "inputs": { "new": "Call Ravi" } }
+{ "event": "click", "id": "chart", "at": [120, 80.5], "inputs": {} }
 { "event": "check", "id": 1, "done": true }
 { "event": "input", "id": "new", "text": "Call Ravi" }
 { "event": "save", "file": "/path/to/project/calc.py" }
@@ -238,7 +290,8 @@ Shell to plugin:
   window is about a folder at all (it shows files or an editor); else it is empty. `data`
   belongs to the plugin, for whatever it wants to keep (`~/.lean/data/<plugin name>`).
 - `click` carries what every input of the block holds at that moment, so a button can act on
-  a form; a click on a table row adds `"row": <number from 0>`.
+  a form; a click on a table row adds `"row": <number from 0>`; a click on a drawing adds
+  `"at": [x, y]`, the place in the drawing's own coordinates.
 - `input` is sent when Enter is pressed in an input.
 
 Shapes a plugin can ask for:
@@ -253,6 +306,7 @@ Shapes a plugin can ask for:
 { "table": { "columns": ["Name", "Rows"], "rows": [["users", 12]] }, "id": "tables" }
 { "row": [ ...shapes... ] }
 { "column": [ ...shapes... ] }
+{ "draw": [ ...marks... ], "width": 400, "height": 200, "id": "chart" }
 ```
 
 - An `id` is a number or a short text. It is handed back unchanged, so the plugin knows
@@ -265,9 +319,68 @@ Shapes a plugin can ask for:
 - `open` with a `line` puts the cursor on that line and brings it into view.
 - When a plugin's program stops, its block is emptied: nothing is left that looks as if it
   still worked. A plugin that no longer reads what the shell tells it is named in its block.
-- Later: a drawing surface ("line from here to there, box here, text there") for charts,
-  diagrams and anything unusual. Still native.
 - No web pages inside blocks.
+
+### Drawing (a surface for anything the shapes cannot say)
+
+A chart, a diagram, a piano roll, a query plan. The plugin still does not draw: it says which
+marks lie where, and the shell paints them natively in the template's look.
+
+```json
+{ "draw": [
+    { "rect": [20, 40, 60, 120], "fill": "accent", "radius": 4 },
+    { "line": [0, 160, 400, 160], "stroke": "line" },
+    { "path": [[0, 100], [50, 60], [100, 80]], "stroke": "accent", "width": 2 },
+    { "circle": [200, 80, 6], "fill": "#ff6a00" },
+    { "text": "Sales", "at": [20, 20], "size": 12, "color": "quiet", "align": "left" }
+  ],
+  "width": 400, "height": 200, "id": "chart" }
+```
+
+- `width` and `height` are the drawing's own size. Every number of every mark is counted in
+  it, from the top left corner, x to the right and y down. The plugin never learns how large
+  the drawing is on screen.
+- The drawing is scaled as a whole to the width its block gives it, and its height follows
+  from its proportions: a 400 by 200 drawing in room 600 wide is 300 high, and everything on
+  it is one and a half times as large. It is never shown taller than 480. From there on, and
+  in a block too short for all it holds, it is made smaller, keeps its proportions and sits
+  in the middle. In a `list` it keeps its height and the list scrolls; in a `row` it takes
+  the width the other shapes leave.
+- Marks are painted in the order given: a later one covers an earlier one. What reaches over
+  the edge of the drawing is cut off there.
+
+| Mark | Its numbers | What else it takes |
+|---|---|---|
+| `rect` | `[x, y, width, height]`, from its top left corner | `fill`, `stroke`, `width`, `radius` (round corners), `opacity` |
+| `line` | `[x1, y1, x2, y2]` | `stroke`, `width`, `opacity` |
+| `path` | `[[x, y], [x, y], ...]`, two points or more, joined by straight lines | `closed` (true adds the line back to the start), `fill`, `stroke`, `width`, `opacity` |
+| `circle` | `[x, y, radius]`, around its centre | `fill`, `stroke`, `width`, `opacity` |
+| `text` | the text itself, one line; it needs `"at": [x, y]` | `size` (12 if left out), `color`, `align`, `opacity` |
+
+- `fill` is the colour inside. `stroke` is the colour of the outline and `width` how wide it
+  is; naming either one draws the outline (the other is then `ink`, or 1). The outline is
+  centred on the edge it follows.
+- A mark that names no colour at all is drawn in `ink`: a rect or a circle is filled, a line
+  or a path is outlined.
+- A colour is a name from the template's look, so that the drawing follows the theme: `ink`
+  (text), `quiet` and `faint` (quieter text), `accent`, `line` (hairlines), `error`, `warn`,
+  `good`, `background`, `panel`. Or it is a fixed colour, `#rrggbb` or `#rgb`, the same in
+  every theme.
+- `opacity`, from 0 to 1, makes the whole mark see-through.
+- A text is one line, `size` high, in the look's font. `at` is its top; `align` says which
+  part of it sits there: `left` (its start; this is what it is if left out), `center` or
+  `right` (its end).
+- With an `id`, a click on the drawing is told to the plugin with its place in the drawing's
+  own coordinates, to a thousandth: `"at": [120, 80.5]`. A click beside the drawing is not
+  told.
+- Limits: every mark counts as one of the 5000 shapes a message may hold, and so does every
+  point of a path. Every number must lie between -100000 and 100000, and a drawing's `width`
+  and `height` between 1 and 100000. A text cannot be taller than the drawing, and is cut
+  after 10,000 letters like any other text.
+- A mistake in a mark is named with the mark's number ("mark 3 of the drawing: ..."). Unlike
+  the other shapes, a mark refuses a field it does not know: a misspelled one would silently
+  give the wrong picture.
+- A sample is in `examples/plugins/chart`: a bar chart whose bars can be clicked.
 
 Where plugins come from: every folder with a `plugin.json` in `~/.lean/plugins/` (the user's
 own, at hand in every kit) and in the `plugins/` folder of the kit that is chosen. A plugin's
@@ -286,7 +399,25 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | file tree | built |
 | output (what the last command printed) | built |
 | terminal | to build |
-| changes (version control) | to build |
+| changes (version control) | built: see "The Changes block" below |
+
+### The Changes block
+
+What has changed in the project's git repository, as a tab beside the file tree.
+
+- The branch at the top (and in the status bar), with how far it is ahead of or behind the
+  branch it follows. Then the files in groups: Staged, Changes, New files, and Conflicts
+  during a merge. Each row has a letter (M changed, A added, D deleted, R renamed, ? new).
+- A click on a file shows what changed in it below the list, in the code font: added lines
+  green, removed lines red. A double click, or "Open" on the row, opens the file at its first
+  changed line.
+- `+` on a row stages the file and `−` takes it out of the staged ones again. A file with a
+  conflict has no `+`: one click must not call it settled.
+- The block asks git itself (the `git` program), never a library: what it shows is what git
+  would say in a terminal. It asks only while it is on screen: after a save, after a program
+  that was run, when the window comes back to the front, and every few seconds.
+- Limits: 2000 files, 5000 lines of one file's changes. git gets 30 seconds.
+- Not built yet: writing a commit, push and pull, discarding changes.
 
 ## Where things live
 
@@ -519,7 +650,12 @@ that matter, and is tried by hand before the next begins.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.
 8. Changes block.
+   **Done**, without a commit box yet: see "The Changes block" above.
 9. Floating windows; the drawing surface for plugins.
+   **Done.** A block is pulled out with the arrow next to its name or from the Blocks menu,
+   and put back with "Put back" or by closing its window; which blocks float, and where, is
+   kept in the template's `floating` list. A plugin can ask for a drawing: see "Drawing"
+   above. Not built: dragging a block out of the window to float it, and back in.
 10. Windows and Linux builds checked automatically.
 11. JavaScript and TypeScript packs.
     **Done.** Four packs come built in next to Python: JavaScript (`.js`, `.mjs`, `.cjs`),
