@@ -199,7 +199,7 @@ impl ChangesArea {
     }
 
     /// The window is in front again.
-    fn came_back(&mut self, cx: &mut Context<Self>) {
+    pub fn came_back(&mut self, cx: &mut Context<Self>) {
         if self.looking {
             // Also without git: this is the moment it may just have been installed.
             self.want_look(true, cx);
