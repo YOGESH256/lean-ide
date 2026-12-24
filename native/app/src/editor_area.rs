@@ -3,7 +3,7 @@
 //! It hears "open this file" notes from other blocks (the file tree), and tells them which file
 //! is being edited and when one was saved. It does not know who listens.
 
-use crate::blocks::{Command, Heading, StatusItem, Tone};
+use crate::blocks::{Command, EDITOR, Heading, StatusItem, Tone};
 use crate::editor::{EditorEvent, EditorView};
 use crate::hub::{self, Note};
 use crate::language::{Language, LanguageEvent, to_editor_diagnostics};
@@ -191,6 +191,8 @@ impl EditorArea {
         window.focus(&editor.focus_handle(cx), cx);
         let path = editor.read(cx).path.clone();
         hub::post(Note::ActiveFile(path), cx);
+        // If this block sits behind another one as a tab, the file just shown would be unseen.
+        hub::post(Note::ShowBlock(EDITOR), cx);
         cx.notify();
     }
 
@@ -281,6 +283,11 @@ impl EditorArea {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
             this.update_in(cx, |area, _window, cx| {
+                // The panel was open for a while. If the tab was closed meanwhile, there is
+                // nothing to save any more: writing now would bring back what was thrown away.
+                if !area.tabs.iter().any(|t| t.editor == editor) {
+                    return;
+                }
                 // The panel creates nothing; canonicalise through the (existing) parent folder.
                 let path = canonical(&path);
                 // Two tabs on one file would overwrite each other's saves.
@@ -300,7 +307,10 @@ impl EditorArea {
                             lang.update(cx, |l, _| l.opened(&path, &text));
                         }
                         hub::post(Note::FileSaved(path.clone()), cx);
-                        hub::post(Note::ActiveFile(Some(path)), cx);
+                        // Only the tab in front decides which file the other blocks highlight.
+                        if area.active_editor() == Some(&editor) {
+                            hub::post(Note::ActiveFile(Some(path)), cx);
+                        }
                     }
                     Err(err) => area.show(format!("Save failed: {err}"), true, cx),
                 }

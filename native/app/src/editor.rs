@@ -413,15 +413,10 @@ impl EditorView {
     /// Enter keeps the current indentation, plus one level when the text before the cursor ends
     /// in one of the pack's `indent_after` marks (`:` in Python, `{` in JavaScript).
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
-        let start = self.selection.range().start;
-        let line = self.buffer.line(start.line);
-        let before = line[..start.col.min(line.len())].trim_end();
-        let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-        let mut text = format!("\n{indent}");
-        let deeper = self.pack.as_ref().is_some_and(|p| p.indent_after.iter().any(|mark| before.ends_with(mark.as_str())));
-        if deeper {
-            text.push_str(&self.indent_unit());
-        }
+        let start = self.buffer.clamp(self.selection.range().start);
+        let no_marks: &[String] = &[];
+        let indent_after = self.pack.as_ref().map_or(no_marks, |p| p.indent_after.as_slice());
+        let text = newline_text(self.buffer.line(start.line), start.col, indent_after, &self.indent_unit());
         self.replace(None, &text, cx)
     }
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
@@ -457,7 +452,8 @@ impl EditorView {
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-            self.replace(None, &text.replace("\r\n", "\n"), cx)
+            // Whatever line ends the clipboard has (Windows, old Mac), the buffer gets plain ones.
+            self.replace(None, &text.replace("\r\n", "\n").replace('\r', "\n"), cx)
         }
     }
 
@@ -939,6 +935,20 @@ impl Element for EditorElement {
     }
 }
 
+/// What Enter inserts with the cursor at byte `col` of `line`: a line end, then the indentation
+/// of the text before the cursor, plus one `unit` when that text ends in one of `indent_after`.
+/// Only what is before the cursor counts: whitespace after it moves down with the rest of the
+/// line, and counting it too would indent that text twice.
+fn newline_text(line: &str, col: usize, indent_after: &[String], unit: &str) -> String {
+    let before = &line[..col.min(line.len())];
+    let indent: String = before.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let mut text = format!("\n{indent}");
+    if indent_after.iter().any(|mark| before.trim_end().ends_with(mark.as_str())) {
+        text.push_str(unit);
+    }
+    text
+}
+
 /// Writes `text` to `path` so that the file is never left half written: the text goes to a
 /// temporary file beside it first, which then takes the real file's place in one step.
 fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
@@ -956,7 +966,24 @@ fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::write_whole;
+    use super::{newline_text, write_whole};
+
+    #[test]
+    fn enter_indents_like_the_text_before_the_cursor() {
+        let colon = [":".to_string()];
+        // In the middle or at the end of an indented line: keep its indentation.
+        assert_eq!(newline_text("    return x", 12, &colon, "    "), "\n    ");
+        // After a mark that opens a block: one level deeper.
+        assert_eq!(newline_text("    if x:", 9, &colon, "    "), "\n        ");
+        assert_eq!(newline_text("if x:   ", 8, &colon, "  "), "\n  ");
+        // At the very start of an indented line: nothing is added, so the line that moves down
+        // keeps exactly the indentation it had.
+        assert_eq!(newline_text("    return x", 0, &colon, "    "), "\n");
+        // Inside the leading spaces: only the spaces before the cursor.
+        assert_eq!(newline_text("    return x", 2, &colon, "    "), "\n  ");
+        // Without a pack nothing opens a block.
+        assert_eq!(newline_text("if x:", 5, &[], "    "), "\n");
+    }
 
     #[test]
     fn saving_replaces_the_file_and_leaves_no_temporary_file() {

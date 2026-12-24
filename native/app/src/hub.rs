@@ -15,6 +15,9 @@ pub enum Note {
     /// This file was written to disk. (Today's listener only needs to know that a save
     /// happened, not which file.)
     FileSaved(#[allow(dead_code)] PathBuf),
+    /// The block with this name has something new to show and asks to be in front, in case it
+    /// sits behind another block as a tab.
+    ShowBlock(&'static str),
 }
 
 /// The board the notes are pinned on. There is one for the whole program.
