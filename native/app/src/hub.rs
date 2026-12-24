@@ -18,6 +18,21 @@ pub enum Note {
     /// The block with this name has something new to show and asks to be in front, in case it
     /// sits behind another block as a tab.
     ShowBlock(&'static str),
+    /// Someone asks for a program to be run and its output shown.
+    RunCommand(RunRequest),
+}
+
+/// A program to run: what a command such as a pack's `"run": "python3 {file}"` comes to once
+/// its places are filled in.
+pub struct RunRequest {
+    /// The command as people should see it above its output: "python3 shapes.py".
+    pub title: String,
+    /// The program and its arguments.
+    pub words: Vec<String>,
+    /// The folder the program runs in.
+    pub dir: PathBuf,
+    /// The project folder, where project-local tools are looked for.
+    pub project: Option<PathBuf>,
 }
 
 /// The board the notes are pinned on. There is one for the whole program.

@@ -218,9 +218,9 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 
 | Block | State today |
 |---|---|
-| editor (open files as tabs) | built, to be turned into a block |
-| file tree | built, to be turned into a block |
-| output (results of commands) | to build |
+| editor (open files as tabs) | built |
+| file tree | built |
+| output (what the last command printed) | built |
 | terminal | to build |
 | changes (version control) | to build |
 
@@ -327,6 +327,22 @@ that matter, and is tried by hand before the next begins.
    be read changes nothing when chosen. When the file in use is deleted, the default template
    takes over.
 5. Commands: `run` and `format`, keys, `on save`; the output block.
+   **Part one done: running a command.** Run (Cmd+R) starts the `run` command of the pack that
+   covers the file in front, after saving it; the output block shows what the program prints
+   while it prints it, with its error stream in the error colour, and how it ended. Stop
+   (Cmd+.) ends the program and everything it started; so does running again, and quitting.
+   A command is started directly, without a shell: its text is split into words and the places
+   are filled in afterwards, so a path with spaces or odd characters is always one argument.
+   Only `{file}`, `{dir}` and `{project}` are places; any other braces are ordinary text. A
+   pipe is written by starting a shell and handing it the file as an argument of its own:
+   `sh -c 'python3 "$1" | sort' sh {file}`.
+   Programs are looked up in the project's own tools (`.venv`, `node_modules`) before the PATH.
+   A program that prints faster than its output is taken is held back, as in a terminal, and a
+   line or a whole output that grows without end is cut; memory stays bounded.
+   Most programs hold their output back when it does not go to a terminal. The pack says how
+   to stop that (`python3 -u {file}`); the terminal block is the general answer.
+   Still to do: keys and events from the template, `format`, and showing a file again after a
+   command changed it on disk.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.
