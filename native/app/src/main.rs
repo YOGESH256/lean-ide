@@ -4,17 +4,20 @@ mod blocks;
 mod editor;
 mod editor_area;
 mod hub;
+mod keys;
 mod language;
 mod menus;
 mod output;
 mod packs;
 mod paths;
+mod quiet;
+mod run;
 mod shell;
 mod sidebar;
 mod tabs;
 mod theme;
 
-use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
 use gpui_platform::application;
 use std::path::PathBuf;
 
@@ -74,22 +77,8 @@ fn main() {
         // The board on which blocks leave notes for each other.
         hub::init(cx);
 
-        // Keys and menus.
-        cx.bind_keys([
-            KeyBinding::new("cmd-s", Save, None),
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-w", CloseTab, None),
-            KeyBinding::new("cmd-n", NewFile, None),
-            KeyBinding::new("cmd-o", OpenFile, None),
-            KeyBinding::new("cmd-r", Run, None),
-            KeyBinding::new("cmd-.", Stop, None),
-            KeyBinding::new("cmd-}", NextTab, None),
-            KeyBinding::new("cmd-shift-]", NextTab, None),
-            KeyBinding::new("ctrl-tab", NextTab, None),
-            KeyBinding::new("cmd-{", PrevTab, None),
-            KeyBinding::new("cmd-shift-[", PrevTab, None),
-            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        ]);
+        // Keys and menus. The window binds the keys again when it knows its template.
+        keys::bind(&[], cx);
         // Quit that does not reach the window through focus (the app menu, the Dock) still asks
         // the window first, so unsaved work is not dropped without a word.
         cx.on_action(|_: &Quit, cx: &mut App| {

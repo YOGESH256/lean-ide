@@ -11,16 +11,19 @@
 use crate::blocks::{Block, Command, EditorBlock, FilesBlock, OutputBlock, StatusItem, Tone};
 use crate::editor_area::EditorArea;
 use crate::hub::{self, Note};
+use crate::keys;
 use crate::menus;
 use crate::output::OutputArea;
 use crate::paths::display_name;
+use crate::quiet::{Quiet, QuietFailure};
+use crate::run::{self, Lookup};
 use crate::sidebar::Sidebar;
 use crate::theme::Theme;
-use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Save};
+use crate::Quit;
 use config::{Choice, DEFAULT_FILE, Template};
 use dock::{Axis, Kind, Node, Side};
 use gpui::{
-    AnyElement, Context, FocusHandle, Focusable, FontWeight, ImgResourceLoader, ObjectFit, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, ImgResourceLoader, ObjectFit, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px,
     relative,
 };
 use std::path::PathBuf;
@@ -84,6 +87,8 @@ pub struct Shell {
     template_file: String,
     /// The templates the Template menu lists right now.
     template_choices: Vec<Choice>,
+    /// Runs what the template says should run by itself ("on save: format"), out of sight.
+    quiet: Entity<Quiet>,
     /// Where the template's picture should be on disk (also when it is not there yet), and its
     /// file as last seen. A difference on disk means the picture came, changed or went.
     picture_file: Option<PathBuf>,
@@ -117,13 +122,23 @@ impl Shell {
             // Follow the system when it flips between light and dark.
             cx.observe_window_appearance(window, |shell, window, cx| shell.apply_look(window, cx)),
             // A block asks to be in front (it has something new to show).
-            cx.subscribe(&hub::hub(cx), |shell, _, note: &Note, cx| {
-                if let Note::ShowBlock(id) = note {
+            cx.subscribe(&hub::hub(cx), |shell, _, note: &Note, cx| match note {
+                Note::ShowBlock(id) => {
                     shell.template.layout.show(id);
                     cx.notify();
                 }
+                // Something happened that the template may have commands for.
+                Note::FileSaved(path) => shell.happened("save", &path.clone(), cx),
+                _ => {}
             }),
         ];
+        let quiet = cx.new(Quiet::new);
+        // A command that ran by itself has failed: nothing showed it running, so say so.
+        subscriptions.push(cx.subscribe(&quiet, |shell, _, failure: &QuietFailure, cx| {
+            shell.show(format!("\"{}\" failed: {}", failure.title, failure.why), true, cx);
+        }));
+        // The status bar says when one is running.
+        subscriptions.push(cx.observe(&quiet, |_, _, cx| cx.notify()));
 
         // The built-in blocks. (Which blocks, and where, will come from the template.)
         let mut blocks: Vec<Rc<dyn Block>> = Vec::new();
@@ -187,8 +202,9 @@ impl Shell {
             }
             leave
         });
-        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, templates_dir, template_file, template_choices: Vec::new(), picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, templates_dir, template_file, template_choices: Vec::new(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
         shell.apply_look(window, cx);
+        shell.bind_keys(cx);
         shell.refresh_choices(cx);
         shell
     }
@@ -333,7 +349,49 @@ impl Shell {
         self.template = template;
         self.template_file_is_broken = false;
         self.apply_look(window, cx);
+        self.bind_keys(cx);
         cx.notify();
+    }
+
+    /// Binds the template's keys on top of the built-in ones. A key that cannot be bound is
+    /// named in the status bar; the menus are set again so that they show the keys of now.
+    fn bind_keys(&mut self, cx: &mut Context<Self>) {
+        let problems = keys::bind(&self.template.keys, cx);
+        if !problems.is_empty() {
+            let problems = format!("Template: {}", problems.join("; "));
+            let text = match &self.message {
+                Some(message) => format!("{}; {problems}", message.text),
+                None => problems,
+            };
+            self.message = Some(Message { text, is_error: true });
+        }
+        menus::set(&self.template_choices, &self.template_file, cx);
+    }
+
+    /// Something happened to a file ("save"). The template may name commands to run then:
+    /// each is looked up in the pack of that file and run out of sight, one after the other.
+    fn happened(&mut self, event: &str, path: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(names) = self.template.on.get(event).cloned() else { return };
+        let mut requests = Vec::new();
+        for name in &names {
+            // Only a pack's commands run by themselves: "on save: save" would never end.
+            if config::SHELL_COMMANDS.contains(&name.as_str()) {
+                self.show(format!("Template: \"{name}\" cannot run on \"{event}\" (only a pack's commands can)"), true, cx);
+                continue;
+            }
+            match run::lookup(name, path, self.root.as_deref(), cx) {
+                Lookup::Found(request) => requests.push(request),
+                // A file whose language has no such command is simply left alone.
+                Lookup::Missing(_) => {}
+                Lookup::Broken(why) => {
+                    self.show(why, true, cx);
+                    return;
+                }
+            }
+        }
+        if !requests.is_empty() {
+            self.quiet.update(cx, |quiet, cx| quiet.run(requests, cx));
+        }
     }
 
     /// A template was chosen from the menu: read its file and make the window follow it. From
@@ -550,12 +608,19 @@ impl Shell {
     pub fn send(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         self.message = None;
         self.quit_armed = None;
+        let mut taken = false;
         for block in self.blocks.clone() {
             if block.command(command.clone(), window, cx) {
                 // Whoever took the command should be seen doing it, not sit behind another tab.
                 self.template.layout.show(block.id());
+                taken = true;
                 break;
             }
+        }
+        // Stop also reaches the commands that run out of sight, when no block had a program
+        // of its own to stop.
+        if !taken && command == Command::Stop {
+            self.quiet.update(cx, |quiet, cx| quiet.stop(cx));
         }
         cx.notify();
     }
@@ -618,6 +683,10 @@ impl Shell {
     /// takes the place of the entry that fills the middle.
     fn status_bar(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let mut items: Vec<StatusItem> = self.blocks.iter().flat_map(|b| b.status(cx)).collect();
+        // A command that runs out of sight is at least named while it runs.
+        if let Some(title) = self.quiet.read(cx).title() {
+            items.push(StatusItem { text: format!("Running {title}"), tone: Tone::Quiet, grow: false });
+        }
         if !items.iter().any(|item| item.grow) {
             items.push(StatusItem { text: String::new(), tone: Tone::Quiet, grow: true });
         }
@@ -685,12 +754,6 @@ impl Render for Shell {
             .bg(theme.window)
             .children(picture)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|shell, _: &Save, window, cx| shell.send(Command::Save, window, cx)))
-            .on_action(cx.listener(|shell, _: &CloseTab, window, cx| shell.send(Command::CloseTab, window, cx)))
-            .on_action(cx.listener(|shell, _: &NextTab, window, cx| shell.send(Command::NextTab, window, cx)))
-            .on_action(cx.listener(|shell, _: &PrevTab, window, cx| shell.send(Command::PrevTab, window, cx)))
-            .on_action(cx.listener(|shell, _: &NewFile, window, cx| shell.send(Command::NewFile, window, cx)))
-            .on_action(cx.listener(|shell, _: &OpenFile, window, cx| shell.send(Command::OpenFile, window, cx)))
             .on_action(cx.listener(Self::quit))
             .child(self.title_bar(theme, cx))
             .child(div().flex_1().min_h_0().children(arrangement))

@@ -131,6 +131,7 @@ impl OutputArea {
                 Ok(Event::Done { code, stopped }) => {
                     self.state = State::Done { code, stopped };
                     self.running = None;
+                    hub::post(Note::CommandDone, cx);
                     (changed, go_on) = (true, false);
                     break;
                 }

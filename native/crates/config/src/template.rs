@@ -5,6 +5,7 @@
 //! as they are, so a template written for a later version is not damaged by saving a layout.
 
 use dock::{Axis, Kind, Layout, Node};
+use crate::wiring;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -145,6 +146,12 @@ pub struct Template {
     pub name: String,
     pub layout: Layout,
     pub look: Look,
+    /// Keys of its own: each key as written ("cmd-shift-f") with the name of the command it
+    /// runs.
+    pub keys: Vec<(String, String)>,
+    /// What runs by itself when something happens: for each event ("save"), the names of the
+    /// commands, in order.
+    pub on: BTreeMap<String, Vec<String>>,
     /// Settings in the file that were skipped, each with the reason. Everything else in the
     /// template is in use.
     pub notes: Vec<String>,
@@ -173,16 +180,24 @@ impl Template {
             None | Some(Value::Null) => None,
             Some(layout) => Some(node_from(layout)?),
         };
-        let (look, notes) = match rest.get("look") {
+        let (look, mut notes) = match rest.get("look") {
             None | Some(Value::Null) => (Look::default(), Vec::new()),
             Some(look) => look_from(look),
+        };
+        let keys = match rest.get("keys") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(keys) => wiring::keys_from(keys, &mut notes),
+        };
+        let on = match rest.get("on") {
+            None | Some(Value::Null) => BTreeMap::new(),
+            Some(on) => wiring::events_from(on, &mut notes),
         };
         let layout = root.map(Layout::new).unwrap_or_default();
         let blocks = layout.blocks();
         if let Some(twice) = blocks.iter().enumerate().find(|(i, b)| blocks[..*i].contains(b)).map(|(_, b)| *b) {
             return Err(format!("block \"{twice}\" appears twice in \"layout\""));
         }
-        Ok(Template { name, layout, look, notes, rest })
+        Ok(Template { name, layout, look, keys, on, notes, rest })
     }
 
     /// The template as the text of its file, with the current layout.
@@ -483,6 +498,23 @@ mod tests {
         );
         // The setting that was not understood is still in the file after a save.
         assert!(t.to_json().contains("\"radius\""));
+    }
+
+    #[test]
+    fn keys_and_events_are_read_and_survive_a_save() {
+        let json = r#"{ "name": "X", "keys": { "cmd-shift-f": "format", "f5": "run" }, "on": { "save": ["format"] }, "layout": { "tabs": ["editor"] } }"#;
+        let t = Template::parse(json).unwrap();
+        assert!(t.notes.is_empty(), "{:?}", t.notes);
+        assert!(t.keys.contains(&("cmd-shift-f".to_string(), "format".to_string())) && t.keys.len() == 2);
+        assert_eq!(t.on.get("save"), Some(&vec!["format".to_string()]));
+        // Saving the arrangement must not lose them.
+        let again = Template::parse(&t.to_json()).unwrap();
+        assert_eq!((again.keys, again.on), (t.keys, t.on));
+        // A template without them has none, and a mistake in them does not cost the rest.
+        let t = Template::parse(r#"{ "name": "X", "keys": 3, "on": { "close": ["x"] }, "layout": { "tabs": ["editor"] } }"#).unwrap();
+        assert!(t.keys.is_empty() && t.on.is_empty());
+        assert_eq!(t.notes.len(), 2);
+        assert_eq!(t.layout.blocks(), ["editor"]);
     }
 
     #[test]
