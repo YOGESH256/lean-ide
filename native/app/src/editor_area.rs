@@ -64,7 +64,16 @@ impl EditorArea {
         let mut subscriptions = vec![
             // Another block asks for a file to be opened.
             cx.subscribe_in(&hub::hub(cx), window, |area, _, note: &Note, window, cx| match note {
-                Note::OpenFile(path) => area.open_path(path.clone(), window, cx),
+                Note::OpenFile(path, line) => {
+                    area.open_path(path.clone(), window, cx);
+                    // The file is in front now, if it could be opened: go to the line asked for.
+                    let path = canonical(path);
+                    if let (Some(line), Some(editor)) = (line, area.active_editor().cloned())
+                        && editor.read(cx).path.as_deref() == Some(path.as_path())
+                    {
+                        editor.update(cx, |editor, cx| editor.go_to_line(*line, cx));
+                    }
+                }
                 Note::CommandDone => area.after_command(window, cx),
                 _ => {}
             }),

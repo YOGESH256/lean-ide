@@ -211,6 +211,33 @@ mod running {
     }
 
     #[test]
+    fn a_program_can_be_talked_to_line_by_line() {
+        // `cat` writes back what it is told, and ends when its input is closed.
+        let (_running, events, input) = Running::start_talking(&list(&["cat"]), Path::new("/"), None).unwrap();
+        assert!(input.say("hello"));
+        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Output { text: "hello\n".into(), is_error: false }));
+        assert!(input.say("{\"event\":\"click\",\"id\":1}"));
+        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Output { text: "{\"event\":\"click\",\"id\":1}\n".into(), is_error: false }));
+        drop(input);
+        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Done { code: Some(0), stopped: false }));
+    }
+
+    #[test]
+    fn talking_to_a_program_that_never_reads_does_not_block() {
+        let (running, events, input) = Running::start_talking(&list(&["sleep", "30"]), Path::new("/"), None).unwrap();
+        let before = std::time::Instant::now();
+        // Far more than fits in the pipe to the program, and more than is kept for it.
+        let taken = (0..5000).filter(|_| input.say(&"x".repeat(200))).count();
+        assert!(before.elapsed() < Duration::from_secs(2), "writing waited {:?}", before.elapsed());
+        // The rest was refused instead of stored: the caller learns the program is not listening.
+        assert!(taken < 5000 && taken >= 1024, "{taken} lines were taken");
+        assert!(!input.say("one more"));
+        running.stop();
+        let (_, _, end) = collect(events, Duration::from_secs(10));
+        assert!(matches!(end, Some(Event::Done { stopped: true, .. })), "{end:?}");
+    }
+
+    #[test]
     fn a_program_that_does_not_exist_is_named() {
         let err = Running::start(&list(&["no-such-program-anywhere"]), Path::new("/"), None).err().unwrap();
         assert_eq!(err, "no-such-program-anywhere was not found (looked in the project's own tools and in the PATH)");
