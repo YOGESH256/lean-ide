@@ -294,6 +294,11 @@ impl Block for ChangesBlock {
         // git is asked only while the block is on screen: this is where that begins.
         self.0.update(cx, |area, cx| area.wake(cx));
     }
+    fn came_back(&self, cx: &mut App) {
+        // In a window of its own the block does not hear the main window come to the front:
+        // a commit may have been made elsewhere meanwhile all the same.
+        self.0.update(cx, |area, cx| area.came_back(cx));
+    }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.0, |_, _, cx| cx.notify())
     }
