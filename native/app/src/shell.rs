@@ -74,9 +74,12 @@ pub struct Shell {
     template_file_is_broken: bool,
     /// Where templates are kept (`~/.lean/templates`); None when there is no home folder.
     templates_dir: Option<PathBuf>,
-    /// When the template file was last changed, as far as the shell has seen. A different
-    /// time on disk means someone edited the file: it is read again and applied at once.
-    template_stamp: Option<SystemTime>,
+    /// The template file as the shell last read it: when it was changed and how long it is.
+    /// Something else on disk means someone edited the file: it is read again and applied.
+    template_stamp: Option<(SystemTime, u64)>,
+    /// At the last look the file was broken or missing, and that is not believed yet (it may
+    /// have been caught while an editor was saving it). The next look decides.
+    template_in_doubt: bool,
     message: Option<Message>,
     /// Quit was refused once because of unsaved work; asking again soon goes through.
     quit_armed: Option<Instant>,
@@ -128,19 +131,16 @@ impl Shell {
 
         // The arrangement comes from the template: the user's own file, else the built-in one.
         let templates_dir = config::user_dir().map(|dir| dir.join("templates"));
+        // The stamp is taken before reading: a change that lands in between is seen at the
+        // next look.
+        let template_stamp = file_stamp(templates_dir.as_deref());
         let (mut template, problem) = Template::load(templates_dir.as_deref(), TEMPLATE_FILE);
         let template_file_is_broken = problem.is_some();
-        // A template that arranges nothing gets the built-in arrangement (its other settings stay).
-        if template.layout.root.is_none() {
-            template.layout = Template::built_in().layout;
-        }
-        // A block that exists but that the arrangement does not mention would be unreachable:
-        // it joins the first group as a tab, from where it can be dragged anywhere.
-        for block in &blocks {
-            template.layout.add(block.id());
-        }
-        let message = problem.map(|text| Message { text: format!("{text} (using the built-in template; changes are not saved)"), is_error: true });
-        let template_stamp = file_stamp(templates_dir.as_deref());
+        complete(&mut template, &blocks);
+        let message = problem
+            .map(|text| format!("{text} (using the built-in template; changes are not saved)"))
+            .or_else(|| skipped_settings(&template))
+            .map(|text| Message { text, is_error: true });
 
         // Look at the template file twice a second; an edit to it takes effect without a restart.
         cx.spawn_in(window, async move |shell, cx| {
@@ -163,7 +163,7 @@ impl Shell {
             }
             leave
         });
-        let mut shell = Self { root, blocks, template, template_file_is_broken, templates_dir, template_stamp, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, template, template_file_is_broken, templates_dir, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
         shell.apply_look(window, cx);
         shell
     }
@@ -187,26 +187,31 @@ impl Shell {
     /// Reads the template file again if it changed on disk since the shell last looked.
     /// A file with a mistake changes nothing on screen; the status bar says what is wrong.
     fn reload_template_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The stamp is taken before reading: a change that lands in between is seen next time.
         let stamp = file_stamp(self.templates_dir.as_deref());
         if stamp == self.template_stamp {
+            self.template_in_doubt = false;
             return;
         }
-        self.template_stamp = stamp;
         let (mut template, problem) = Template::load(self.templates_dir.as_deref(), TEMPLATE_FILE);
+        // An editor saving the file can be caught half way: the file is empty, cut short, or
+        // gone for a moment. So a file that is broken or missing is not believed at first
+        // sight. The stamp stays as it was, which makes the next look read the file again.
+        if (problem.is_some() || stamp.is_none()) && !self.template_in_doubt {
+            self.template_in_doubt = true;
+            return;
+        }
+        self.template_in_doubt = false;
+        self.template_stamp = stamp;
         if let Some(problem) = problem {
             self.template_file_is_broken = true;
             self.show(format!("{problem} (keeping what was there; changes are not saved)"), true, cx);
             return;
         }
-        if template.layout.root.is_none() {
-            template.layout = Template::built_in().layout;
-        }
-        for block in &self.blocks {
-            template.layout.add(block.id());
-        }
+        complete(&mut template, &self.blocks);
+        self.message = skipped_settings(&template).map(|text| Message { text, is_error: true });
         self.template = template;
         self.template_file_is_broken = false;
-        self.message = None;
         self.apply_look(window, cx);
         cx.notify();
     }
@@ -218,7 +223,9 @@ impl Shell {
     }
 
     /// A dragged block was let go on one of the drop areas of the group that holds `target`.
-    fn dropped(&mut self, block: &str, target: &str, side: Side, cx: &mut Context<Self>) {
+    fn dropped(&mut self, block: &str, target: &str, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        // An edit to the template file made a moment ago must not be lost under this change.
+        self.reload_template_if_changed(window, cx);
         if self.template.layout.move_block(block, target, side) {
             self.save_template(cx);
         }
@@ -226,7 +233,9 @@ impl Shell {
     }
 
     /// A click on a block's name in a group of several: bring that one to the front.
-    fn bring_forward(&mut self, block: &str, cx: &mut Context<Self>) {
+    fn bring_forward(&mut self, block: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // As in `dropped`: read an edit to the file first, then change and save.
+        self.reload_template_if_changed(window, cx);
         self.template.layout.show(block);
         self.save_template(cx);
         cx.notify();
@@ -237,10 +246,16 @@ impl Shell {
         // The user's file could not be read: leave it alone, so that fixing the mistake brings
         // their settings back. Saving would replace it with the built-in template.
         if self.template_file_is_broken {
-            self.show("Layout not saved: the template file has a mistake; fix it and restart", true, cx);
+            self.show("Layout not saved: the template file has a mistake; fix the file first", true, cx);
             return;
         }
         let Some(dir) = self.templates_dir.clone() else { return };
+        // The file holds something the shell has not read (it is being written right now, or
+        // looked broken a moment ago). Writing would destroy that; the next look sorts it out.
+        if file_stamp(Some(&dir)) != self.template_stamp {
+            self.show("Layout not saved: the template file is being changed", true, cx);
+            return;
+        }
         if let Err(err) = self.template.save(&dir, TEMPLATE_FILE) {
             self.show(format!("Could not save the layout: {err}"), true, cx);
         }
@@ -295,7 +310,7 @@ impl Shell {
                     .px(px(theme.space(3.)))
                     .text_color(if i == active { theme.ink_2 } else { theme.ink_3 })
                     .hover(|s| s.text_color(theme.ink))
-                    .on_click(cx.listener(move |shell, _, _, cx| shell.bring_forward(&id, cx)))
+                    .on_click(cx.listener(move |shell, _, window, cx| shell.bring_forward(&id, window, cx)))
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragChip { title: dragged.title }))
                     .child(title),
             )
@@ -341,7 +356,7 @@ impl Shell {
         let glow = theme.accent.opacity(0.22);
         let target = target.to_string();
         area.drag_over::<DraggedBlock>(move |style, _, _, _| style.bg(glow))
-            .on_drop(cx.listener(move |shell, dragged: &DraggedBlock, _, cx| shell.dropped(&dragged.id, &target, side, cx)))
+            .on_drop(cx.listener(move |shell, dragged: &DraggedBlock, window, cx| shell.dropped(&dragged.id, &target, side, window, cx)))
             .into_any_element()
     }
 
@@ -479,7 +494,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.bg)
+            .bg(theme.window)
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &Save, window, cx| shell.send(Command::Save, window, cx)))
             .on_action(cx.listener(|shell, _: &CloseTab, window, cx| shell.send(Command::CloseTab, window, cx)))
@@ -494,7 +509,29 @@ impl Render for Shell {
     }
 }
 
-/// When the template file in `dir` was last changed; None when there is no such file.
-fn file_stamp(dir: Option<&std::path::Path>) -> Option<SystemTime> {
-    std::fs::metadata(dir?.join(TEMPLATE_FILE)).and_then(|meta| meta.modified()).ok()
+/// Makes a template that was just read usable here. One that arranges nothing gets the built-in
+/// arrangement (its other settings stay). A block that exists but that the arrangement does not
+/// mention would be unreachable: it joins the first group as a tab, from where it can be
+/// dragged anywhere.
+fn complete(template: &mut Template, blocks: &[Rc<dyn Block>]) {
+    if template.layout.root.is_none() {
+        template.layout = Template::built_in().layout;
+    }
+    for block in blocks {
+        template.layout.add(block.id());
+    }
+}
+
+/// What to tell the user about settings in the template that were skipped; None when every
+/// setting was read.
+fn skipped_settings(template: &Template) -> Option<String> {
+    (!template.notes.is_empty()).then(|| format!("Template: {}", template.notes.join("; ")))
+}
+
+/// When the template file in `dir` was last changed and how long it is; None when there is no
+/// such file. The same answer twice means the file did not change in between. (The length is
+/// there for disks that keep times only to the second.)
+fn file_stamp(dir: Option<&std::path::Path>) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(dir?.join(TEMPLATE_FILE)).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }

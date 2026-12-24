@@ -41,6 +41,9 @@ pub struct Template {
     pub name: String,
     pub layout: Layout,
     pub look: Look,
+    /// Settings in the file that were skipped, each with the reason. Everything else in the
+    /// template is in use.
+    pub notes: Vec<String>,
     /// The whole file as read, so fields this version does not use survive a save.
     rest: Map<String, Value>,
 }
@@ -66,16 +69,16 @@ impl Template {
             None | Some(Value::Null) => None,
             Some(layout) => Some(node_from(layout)?),
         };
-        let look = match rest.get("look") {
-            None | Some(Value::Null) => Look::default(),
-            Some(look) => look_from(look)?,
+        let (look, notes) = match rest.get("look") {
+            None | Some(Value::Null) => (Look::default(), Vec::new()),
+            Some(look) => look_from(look),
         };
         let layout = root.map(Layout::new).unwrap_or_default();
         let blocks = layout.blocks();
         if let Some(twice) = blocks.iter().enumerate().find(|(i, b)| blocks[..*i].contains(b)).map(|(_, b)| *b) {
             return Err(format!("block \"{twice}\" appears twice in \"layout\""));
         }
-        Ok(Template { name, layout, look, rest })
+        Ok(Template { name, layout, look, notes, rest })
     }
 
     /// The template as the text of its file, with the current layout.
@@ -108,45 +111,75 @@ impl Template {
     }
 }
 
-/// The `look` part of a template.
-fn look_from(value: &Value) -> Result<Look, String> {
+/// The `look` part of a template. Nothing in here can make the template unusable: a setting
+/// this version does not know, or cannot read, keeps its built-in value and is named in the
+/// notes. That way a template written for a later version still opens, layout and all.
+fn look_from(value: &Value) -> (Look, Vec<String>) {
+    let mut look = Look::default();
+    let mut notes = Vec::new();
     let Some(fields) = value.as_object() else {
-        return Err("\"look\" must be an object: { \"accent\": \"#3b6bff\" }".into());
+        notes.push("\"look\" must be an object: { \"accent\": \"#3b6bff\" } (ignored)".to_string());
+        return (look, notes);
     };
-    const KNOWN: &[&str] = &["theme", "background", "accent", "font", "size", "ui_font"];
-    if let Some(unknown) = fields.keys().find(|k| !KNOWN.contains(&k.as_str())) {
-        return Err(format!("unknown field \"{unknown}\" in \"look\""));
-    }
-    let word = |field: &str| -> Result<Option<&str>, String> {
-        match fields.get(field) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
-            Some(_) => Err(format!("\"{field}\" in \"look\" must be text in quotes")),
+    for (field, value) in fields {
+        if value.is_null() {
+            continue;
         }
-    };
-    let theme = match word("theme")? {
-        None | Some("system") => Appearance::System,
-        Some("dark") => Appearance::Dark,
-        Some("light") => Appearance::Light,
-        Some(_) => return Err("\"theme\" must be \"system\", \"dark\" or \"light\"".into()),
-    };
-    let glass = match word("background")? {
-        None | Some("solid") => false,
-        Some("glass") => true,
-        Some(_) => return Err("\"background\" must be \"solid\" or \"glass\"".into()),
-    };
-    let accent = match word("accent")? {
-        None => None,
-        Some(text) => Some(colour(text).ok_or("\"accent\" must be a colour like \"#3b6bff\"")?),
-    };
-    let size = match fields.get("size") {
-        None | Some(Value::Null) => None,
-        Some(n) => match n.as_f64() {
-            Some(n) if (8.0..=40.0).contains(&n) => Some(n as f32),
-            _ => return Err("\"size\" in \"look\" must be a number from 8 to 40".into()),
-        },
-    };
-    Ok(Look { theme, glass, accent, font: word("font")?.map(String::from), size, ui_font: word("ui_font")?.map(String::from) })
+        // The value as text, when it is text and not empty.
+        let text = value.as_str().map(str::trim).filter(|text| !text.is_empty());
+        let problem: Option<String> = match (field.as_str(), text) {
+            ("theme", Some("system")) => {
+                look.theme = Appearance::System;
+                None
+            }
+            ("theme", Some("dark")) => {
+                look.theme = Appearance::Dark;
+                None
+            }
+            ("theme", Some("light")) => {
+                look.theme = Appearance::Light;
+                None
+            }
+            ("theme", _) => Some("\"theme\" must be \"system\", \"dark\" or \"light\"".into()),
+            ("background", Some("solid")) => {
+                look.glass = false;
+                None
+            }
+            ("background", Some("glass")) => {
+                look.glass = true;
+                None
+            }
+            ("background", _) => Some("\"background\" must be \"solid\" or \"glass\"".into()),
+            ("accent", text) => match text.and_then(colour) {
+                Some(rgb) => {
+                    look.accent = Some(rgb);
+                    None
+                }
+                None => Some("\"accent\" must be a colour like \"#3b6bff\"".into()),
+            },
+            ("font", Some(name)) => {
+                look.font = Some(name.to_string());
+                None
+            }
+            ("ui_font", Some(name)) => {
+                look.ui_font = Some(name.to_string());
+                None
+            }
+            ("font" | "ui_font", None) => Some(format!("\"{field}\" in \"look\" must be text in quotes")),
+            ("size", _) => match value.as_f64() {
+                Some(n) if (8.0..=40.0).contains(&n) => {
+                    look.size = Some(n as f32);
+                    None
+                }
+                _ => Some("\"size\" in \"look\" must be a number from 8 to 40".into()),
+            },
+            _ => Some(format!("unknown field \"{field}\" in \"look\"")),
+        };
+        if let Some(problem) = problem {
+            notes.push(format!("{problem} (ignored)"));
+        }
+    }
+    (look, notes)
 }
 
 /// Reads `#rrggbb` (or the short `#rgb`).
@@ -275,20 +308,43 @@ mod tests {
             t.look,
             Look { theme: Appearance::Dark, glass: true, accent: Some((255, 136, 0)), font: Some("JetBrains Mono".into()), size: Some(15.0), ui_font: Some("Inter".into()) }
         );
+        assert!(t.notes.is_empty());
         assert_eq!(Template::parse(r##"{ "name": "X", "look": { "accent": "#f80" } }"##).unwrap().look.accent, Some((255, 136, 0)));
     }
 
     #[test]
-    fn mistakes_in_the_look_are_named() {
-        let err = |look: &str| Template::parse(&format!(r#"{{ "name": "X", "look": {look} }}"#)).unwrap_err();
-        assert_eq!(err(r#"{ "colour": "red" }"#), "unknown field \"colour\" in \"look\"");
-        assert_eq!(err(r#"{ "accent": "red" }"#), "\"accent\" must be a colour like \"#3b6bff\"");
-        assert_eq!(err(r##"{ "accent": "#12345" }"##), "\"accent\" must be a colour like \"#3b6bff\"");
-        assert_eq!(err(r#"{ "theme": "pink" }"#), "\"theme\" must be \"system\", \"dark\" or \"light\"");
-        assert_eq!(err(r#"{ "background": "wood" }"#), "\"background\" must be \"solid\" or \"glass\"");
-        assert_eq!(err(r#"{ "size": 200 }"#), "\"size\" in \"look\" must be a number from 8 to 40");
-        assert_eq!(err(r#"{ "font": 3 }"#), "\"font\" in \"look\" must be text in quotes");
-        assert!(err("[]").starts_with("\"look\" must be an object"));
+    fn a_mistake_in_the_look_is_skipped_and_named_and_the_rest_applies() {
+        // "radius" is a setting this version does not know; "theme" and "size" have bad values.
+        let json = r##"{ "name": "X", "look": { "accent": "#f80", "radius": 6, "theme": "pink", "size": 200 }, "layout": { "tabs": ["editor"] } }"##;
+        let t = Template::parse(json).unwrap();
+        assert_eq!(t.look, Look { accent: Some((255, 136, 0)), ..Look::default() });
+        assert_eq!(t.layout.blocks(), ["editor"]);
+        let mut notes = t.notes.clone();
+        notes.sort();
+        assert_eq!(
+            notes,
+            [
+                "\"size\" in \"look\" must be a number from 8 to 40 (ignored)",
+                "\"theme\" must be \"system\", \"dark\" or \"light\" (ignored)",
+                "unknown field \"radius\" in \"look\" (ignored)",
+            ]
+        );
+        // The setting that was not understood is still in the file after a save.
+        assert!(t.to_json().contains("\"radius\""));
+    }
+
+    #[test]
+    fn every_kind_of_mistake_in_the_look_has_its_own_note() {
+        let note = |look: &str| {
+            let t = Template::parse(&format!(r#"{{ "name": "X", "look": {look} }}"#)).unwrap();
+            assert_eq!(t.look, Look::default());
+            t.notes.join("; ")
+        };
+        assert_eq!(note(r#"{ "accent": "red" }"#), "\"accent\" must be a colour like \"#3b6bff\" (ignored)");
+        assert_eq!(note(r##"{ "accent": "#12345" }"##), "\"accent\" must be a colour like \"#3b6bff\" (ignored)");
+        assert_eq!(note(r#"{ "background": "wood" }"#), "\"background\" must be \"solid\" or \"glass\" (ignored)");
+        assert_eq!(note(r#"{ "font": 3 }"#), "\"font\" in \"look\" must be text in quotes (ignored)");
+        assert!(note("[]").starts_with("\"look\" must be an object"));
     }
 
     #[test]

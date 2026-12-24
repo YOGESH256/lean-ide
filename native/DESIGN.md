@@ -297,7 +297,9 @@ that matter, and is tried by hand before the next begins.
    `theme` (system, dark, light), `background` (solid, glass), `accent`, `font`, `size` and
    `ui_font`. The shell looks at the template file twice a second, so saving an edit to it
    changes the window while you work; a file with a mistake changes nothing and is named in the
-   status bar.
+   status bar. A `look` setting this version does not know or cannot read is skipped, named in
+   the status bar and kept in the file; everything else in the template applies. With a glass
+   background the window gets one see-through coat, and bars a thin one on top of it.
 5. Commands: `run` and `format`, keys, `on save`; the output block.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
