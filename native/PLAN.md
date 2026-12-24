@@ -2,6 +2,8 @@
 
 A code editor we write ourselves. Native window, no browser. As simple as it can be, every line ours.
 
+> **2026-12-24:** the direction changed. The rules below describe rounds 1 and 2 as they were built. What we are building from here on is in [DESIGN.md](DESIGN.md).
+
 ## Rules
 
 - **GPUI only** (Zed's drawing toolkit), pinned to an exact version. No gpui-kit. The one other outside crate is `serde_json`, used only by the language-server client.
