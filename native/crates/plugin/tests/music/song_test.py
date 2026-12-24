@@ -53,6 +53,9 @@ def a_mistake_names_its_line_and_what_would_be_right():
     # What could be read before the mistake is still there to be shown.
     assert len(music.parse("lead: c4 d4\nlead: zz")["voices"][0]["notes"]) == 2
     assert problem("tempo 20\nlead: " + "c4:64 " * 2).startswith("This song is 384 seconds long.")
+    # A chord of very many notes would take an hour to work out: it is refused, not begun.
+    assert problem("lead: [" + "c4 " * 4000 + "]:4").startswith("This song has too many notes sounding at once")
+    assert problem("lead: [" + "c4 " * 40 + "]:4") == ""
 
 
 def the_sound_of_a_note_swings_as_often_as_its_pitch_says():

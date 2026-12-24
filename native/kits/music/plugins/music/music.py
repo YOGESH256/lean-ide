@@ -43,6 +43,7 @@ import wave
 
 RATE = 22050  # moments of sound a second
 LONGEST = 180  # seconds: a longer song is not played
+MOST_SOUND = 1800  # seconds of single notes, all voices and chords added up, that are worked out
 TABLE = 2048  # how finely one swing of a wave is worked out, once
 MOST_SONGS = 100  # more song files than this are not listed
 MOST_FOLDERS = 2000  # more folders than this are not looked into
@@ -79,6 +80,7 @@ read = None  # that song as `parse` read it
 sound = None  # its sound, once worked out: {"text": the file's text, "moments": array of floats}
 playing = None  # {"process", "began", "from", "seconds"} while it plays
 working = False  # the sound is being worked out
+asked = 0  # counts every Play and every Stop: a sound that was worked out for an older one is not played
 trouble = ""
 lock = threading.RLock()  # the reader of messages and the workers never speak at once
 
@@ -199,6 +201,11 @@ def parse(text):
     found["seconds"] = found["beats"] * 60 / found["tempo"]
     if not found["problem"] and found["seconds"] > LONGEST:
         found["problem"] = "This song is %d seconds long. Up to %d seconds are played." % (found["seconds"], LONGEST)
+    # Every note of every chord is worked out moment by moment. A chord of a thousand notes
+    # would keep the plugin busy for an hour.
+    sounding = sum(beats * len(chord) for voice in found["voices"] for _, beats, chord in voice["notes"]) * 60 / found["tempo"]
+    if not found["problem"] and sounding > MOST_SOUND:
+        found["problem"] = "This song has too many notes sounding at once to work out its sound. Fewer voices or smaller chords will do."
     return found
 
 
@@ -393,8 +400,9 @@ def load(also=()):
 
 
 def stop():
-    """Ends the playing, and the program that plays."""
-    global playing
+    """Ends the playing, and the program that plays. A sound still being worked out is not played."""
+    global playing, asked
+    asked += 1
     if playing and playing["process"]:
         try:
             playing["process"].terminate()
@@ -412,16 +420,17 @@ def play(share=0.0):
     if sound and sound["text"] == read["text"]:
         return begin(share)
     working = True
-    wanted = read
+    wanted, mine = read, asked
 
     def work():
         global working, sound
         moments = render(wanted)
         with lock:
             working = False
-            # Only if the song is still the one whose sound this is.
-            if read is wanted:
-                sound = {"text": wanted["text"], "moments": moments}
+            sound = {"text": wanted["text"], "moments": moments}
+            # Only if nothing was asked since: Stop was not pressed, and the song is still
+            # the one whose sound this is.
+            if asked == mine and read is wanted:
                 begin(share)
             else:
                 show()
