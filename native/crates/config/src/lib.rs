@@ -179,7 +179,13 @@ fn non_empty(text: Option<String>) -> Option<String> {
 }
 
 /// The packs that come inside the program: file name and contents.
-const BUILT_IN: &[(&str, &str)] = &[("python.json", include_str!("../../../packs/python.json"))];
+const BUILT_IN: &[(&str, &str)] = &[
+    ("python.json", include_str!("../../../packs/python.json")),
+    ("javascript.json", include_str!("../../../packs/javascript.json")),
+    ("javascript-jsx.json", include_str!("../../../packs/javascript-jsx.json")),
+    ("typescript.json", include_str!("../../../packs/typescript.json")),
+    ("typescript-tsx.json", include_str!("../../../packs/typescript-tsx.json")),
+];
 
 /// All packs the editor knows, built-in ones and the user's.
 #[derive(Clone, Debug, Default)]
@@ -257,6 +263,63 @@ pub fn home_dir() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// The words of a line with the kind each was coloured as, for the packs' own tests.
+    fn coloured(pack: &Pack, line: &str) -> Vec<(String, syntax::TokenKind)> {
+        let (spans, _) = syntax::highlight_line(line, syntax::LineState::Normal, &pack.rules);
+        spans.iter().map(|span| (line[span.range.clone()].to_string(), span.kind)).collect()
+    }
+
+    #[test]
+    fn javascript_and_typescript_come_built_in_each_with_the_name_its_server_knows() {
+        let (packs, problems) = Packs::load(None);
+        assert_eq!(problems, Vec::<String>::new());
+        let named = |file: &str| packs.for_path(Path::new(file)).map(|pack| (pack.name.clone(), pack.id.clone()));
+        let pair = |name: &str, id: &str| Some((name.to_string(), id.to_string()));
+        assert_eq!(named("/x/app.js"), pair("JavaScript", "javascript"));
+        assert_eq!(named("/x/lib.mjs"), pair("JavaScript", "javascript"));
+        assert_eq!(named("/x/View.jsx"), pair("JavaScript JSX", "javascriptreact"));
+        assert_eq!(named("/x/app.ts"), pair("TypeScript", "typescript"));
+        assert_eq!(named("/x/View.tsx"), pair("TypeScript TSX", "typescriptreact"));
+        // A declaration file is TypeScript; a file that only ends in "ts" is not.
+        assert_eq!(named("/x/types.d.ts"), pair("TypeScript", "typescript"));
+        assert_eq!(named("/x/notes.txt"), None);
+        // All four are checked by one and the same program, so one is enough for a project.
+        let servers: std::collections::HashSet<_> = ["/x/a.js", "/x/a.jsx", "/x/a.ts", "/x/a.tsx"].iter().map(|file| packs.for_path(Path::new(file)).unwrap().server.clone()).collect();
+        assert_eq!(servers.len(), 1);
+        let ts = packs.for_path(Path::new("/x/app.ts")).unwrap();
+        assert_eq!(ts.indent, 2);
+        assert_eq!(ts.commands.get("run").map(String::as_str), Some("tsx {file}"));
+        assert_eq!(packs.for_path(Path::new("/x/app.js")).unwrap().commands.get("run").map(String::as_str), Some("node {file}"));
+        // Node cannot run a file with tags in it; the same tool that runs TypeScript can.
+        assert_eq!(packs.for_path(Path::new("/x/View.jsx")).unwrap().commands.get("run").map(String::as_str), Some("tsx {file}"));
+    }
+
+    #[test]
+    fn typescript_is_coloured_from_its_pack() {
+        use syntax::TokenKind::*;
+        let (packs, _) = Packs::load(None);
+        let ts = packs.for_path(Path::new("/x/app.ts")).unwrap();
+        let found = coloured(&ts, "interface User { name: string } // who");
+        assert!(found.contains(&("interface".to_string(), Keyword)));
+        assert!(found.contains(&("User".to_string(), Definition)));
+        assert!(found.contains(&("string".to_string(), Builtin)));
+        assert!(found.contains(&("// who".to_string(), Comment)));
+        let found = coloured(&ts, "export const greet = (n: number) => console.log(`hi ${n}`, 'x', 42)");
+        assert!(found.contains(&("export".to_string(), Keyword)) && found.contains(&("const".to_string(), Keyword)));
+        assert!(found.contains(&("`hi ${n}`".to_string(), String)));
+        assert!(found.contains(&("'x'".to_string(), String)));
+        assert!(found.contains(&("42".to_string(), Number)));
+        // A template text can run over several lines; a block comment too.
+        let (_, state) = syntax::highlight_line("const text = `first line", syntax::LineState::Normal, &ts.rules);
+        assert_ne!(state, syntax::LineState::Normal);
+        let (_, state) = syntax::highlight_line("/* a note", syntax::LineState::Normal, &ts.rules);
+        assert_eq!(state, syntax::LineState::InBlockComment);
+        // JavaScript does not know TypeScript's own words.
+        let js = packs.for_path(Path::new("/x/app.js")).unwrap();
+        assert!(!coloured(&js, "interface User {}").contains(&("interface".to_string(), Keyword)));
+        assert!(coloured(&js, "function greet() {}").contains(&("greet".to_string(), Definition)));
+    }
+
     #[test]
     fn the_built_in_python_pack_loads_and_covers_python_files() {
         let (packs, problems) = Packs::load(None);
@@ -310,9 +373,12 @@ mod tests {
         let (packs, problems) = Packs::load(Some(&dir));
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("broken.json") && problems[0].contains("not valid JSON"));
-        assert_eq!(packs.all().len(), 2);
+        // Both of the user's packs take the place of a built-in one of the same name: there
+        // are no more packs than came built in.
+        assert_eq!(packs.all().len(), Packs::load(None).0.all().len());
         assert_eq!(packs.for_path(Path::new("a.py")).unwrap().indent, 2);
-        assert_eq!(packs.for_path(Path::new("a.mjs")).unwrap().name, "JavaScript");
+        let js = packs.for_path(Path::new("a.mjs")).unwrap();
+        assert_eq!((js.name.as_str(), js.server.is_none()), ("JavaScript", true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

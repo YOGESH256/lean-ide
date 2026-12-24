@@ -464,6 +464,7 @@ impl EditorArea {
                     area.show("That file is open in another tab; choose a different name", true, cx);
                     return;
                 }
+                let old_path = editor.read(cx).path.clone();
                 match editor.update(cx, |e, cx| e.save_as(path.clone(), cx)) {
                     Ok(()) => {
                         area.message = None;
@@ -472,7 +473,14 @@ impl EditorArea {
                         editor.update(cx, |e, _| e.path = Some(path.clone()));
                         let text = editor.read(cx).buffer.text();
                         if let Some(lang) = &area.language {
-                            lang.update(cx, |l, _| l.opened(&path, &text));
+                            lang.update(cx, |l, _| {
+                                // The file under its old name is no longer open here. Left open
+                                // at the server, its names would count as declared twice.
+                                if let Some(old) = old_path.as_ref().filter(|old| **old != path) {
+                                    l.closed(old);
+                                }
+                                l.opened(&path, &text)
+                            });
                         }
                         hub::post(Note::FileSaved(path.clone()), cx);
                         // Only the tab in front decides which file the other blocks highlight.

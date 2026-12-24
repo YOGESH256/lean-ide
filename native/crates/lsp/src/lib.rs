@@ -50,6 +50,9 @@ pub struct Diagnostic {
 pub enum Event {
     /// The complete, current list of problems for one file (replaces the previous list).
     Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
+    /// The server's output has ended: the server is gone (it was stopped, or it could not
+    /// run at all, such as a script whose own interpreter is not found).
+    Stopped,
 }
 
 /// The id of our `initialize` request; its reply means the server is ready.
@@ -106,15 +109,12 @@ pub struct Client {
     child: Child,
     /// Document version per open file; bumped on every change.
     versions: HashMap<PathBuf, i64>,
-    /// What the server calls the language of the files it is given: "python".
-    language_id: String,
 }
 
 impl Client {
-    /// Starts the server `program` with `args` for the project at `root`. `language_id` is what
-    /// the server calls the language ("python"). `on_event` is called on a background thread
-    /// each time the server reports something.
-    pub fn start(program: &Path, args: &[String], root: &Path, language_id: &str, on_event: impl Fn(Event) + Send + 'static) -> io::Result<Self> {
+    /// Starts the server `program` with `args` for the project at `root`. `on_event` is called
+    /// on a background thread each time the server reports something.
+    pub fn start(program: &Path, args: &[String], root: &Path, on_event: impl Fn(Event) + Send + 'static) -> io::Result<Self> {
         let mut command = Command::new(program);
         command
             .args(args)
@@ -122,6 +122,11 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // The server starts helpers of its own (node, python): they are looked for where the
+        // user's shell would look, also when this app was started from the Dock.
+        if let Some(path) = commands::search_path() {
+            command.env("PATH", path);
+        }
         // Its own process group, so a forced stop also reaches helpers it starts (the pip
         // `pyright-langserver` is a Python script that runs node as a child).
         #[cfg(unix)]
@@ -164,16 +169,18 @@ impl Client {
 
         let reader_writer = writer.clone();
         std::thread::spawn(move || read_loop(stdout, reader_writer, on_event));
-        Ok(Self { writer, child, versions: HashMap::new(), language_id: language_id.to_string() })
+        Ok(Self { writer, child, versions: HashMap::new() })
     }
 
-    /// Tells the server a file is open, with its text.
-    pub fn open(&mut self, path: &Path, text: &str) {
+    /// Tells the server a file is open, with its text. `language_id` is what the server calls
+    /// the file's language ("python", "typescriptreact"). It is said per file, because one
+    /// server can serve several languages: the same program checks JavaScript and TypeScript.
+    pub fn open(&mut self, path: &Path, text: &str, language_id: &str) {
         self.versions.insert(path.to_path_buf(), 1);
         self.notify(
             "textDocument/didOpen",
             json!({ "textDocument": {
-                "uri": path_to_uri(path), "languageId": self.language_id, "version": 1, "text": text,
+                "uri": path_to_uri(path), "languageId": language_id, "version": 1, "text": text,
             }}),
         );
     }
@@ -250,6 +257,7 @@ fn read_loop(mut stdout: impl Read, writer: Arc<Mutex<Writer>>, on_event: impl F
             }
         }
     }
+    on_event(Event::Stopped);
 }
 
 /// Deals with one message from the server.

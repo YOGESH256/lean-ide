@@ -160,11 +160,11 @@ fn real_pyright_reports_and_clears_an_error() {
     std::fs::write(&file, "print(totl)\n").unwrap();
 
     let (tx, rx) = channel();
-    let mut client = Client::start(server, &["--stdio".to_string()], &root, "python", move |e| {
+    let mut client = Client::start(server, &["--stdio".to_string()], &root, move |e| {
         let _ = tx.send(e);
     })
     .expect("server starts");
-    client.open(&file, "print(totl)\n");
+    client.open(&file, "print(totl)\n", "python");
     let reported = wait_for(&rx, &file, |items| items.iter().any(|d| d.message.contains("totl")));
     let cleared = reported.as_ref().and_then(|_| {
         client.change(&file, "total = 1\nprint(total)\n");
