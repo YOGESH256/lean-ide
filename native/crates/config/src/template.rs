@@ -11,6 +11,72 @@ use std::path::Path;
 /// The template that comes inside the program.
 const DEFAULT: &str = include_str!("../../../templates/default.json");
 
+/// The file the shell uses when no other template was chosen. When the user's folder has no
+/// such file, the built-in template stands in for it.
+pub const DEFAULT_FILE: &str = "default.json";
+
+/// Where the shell notes which template was chosen, inside the user's folder. The shell writes
+/// this file itself; it is not a settings file.
+const STATE_FILE: &str = "state.json";
+
+/// One template to choose from: the file it lives in and the name to show for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub file: String,
+    pub name: String,
+}
+
+/// The templates to choose from: every `*.json` file in `dir`. The default one comes first and
+/// is always listed (without a file, the built-in template stands in for it); the rest follow
+/// by name. A file that cannot be read as a template is listed under its file name, so that
+/// choosing it says what is wrong with it.
+pub fn choices(dir: Option<&Path>) -> Vec<Choice> {
+    let mut found: Vec<Choice> = Vec::new();
+    let entries = dir.and_then(|dir| std::fs::read_dir(dir).ok());
+    for entry in entries.into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Some(file) = path.file_name().and_then(|name| name.to_str()) else { continue };
+        if !path.is_file() || !is_template_file_name(file) {
+            continue;
+        }
+        let name = std::fs::read_to_string(&path).ok().and_then(|json| Template::parse(&json).ok()).map(|template| template.name);
+        found.push(Choice { name: name.unwrap_or_else(|| file.trim_end_matches(".json").to_string()), file: file.to_string() });
+    }
+    if !found.iter().any(|choice| choice.file == DEFAULT_FILE) {
+        found.push(Choice { file: DEFAULT_FILE.to_string(), name: Template::built_in().name });
+    }
+    // Two templates with one name could not be told apart in a menu: say which file each is.
+    let names: Vec<String> = found.iter().map(|choice| choice.name.clone()).collect();
+    for choice in &mut found {
+        if names.iter().filter(|name| **name == choice.name).count() > 1 {
+            choice.name = format!("{} ({})", choice.name, choice.file);
+        }
+    }
+    found.sort_by_key(|choice| (choice.file != DEFAULT_FILE, choice.name.to_lowercase(), choice.file.clone()));
+    found
+}
+
+/// The template chosen in an earlier run, as a file name; None when nothing was noted down.
+pub fn remembered(user_dir: Option<&Path>) -> Option<String> {
+    let text = std::fs::read_to_string(user_dir?.join(STATE_FILE)).ok()?;
+    let note: Value = serde_json::from_str(&text).ok()?;
+    let file = note.get("template")?.as_str()?;
+    is_template_file_name(file).then(|| file.to_string())
+}
+
+/// Notes down which template was chosen, for the next run.
+pub fn remember(user_dir: &Path, file: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(user_dir)?;
+    std::fs::write(user_dir.join(STATE_FILE), format!("{}\n", json!({ "template": file })))
+}
+
+/// A template is named by a plain file name ending in `.json`: no folders in front (a name
+/// like `../x.json` must never lead out of the templates folder), and no hidden files.
+fn is_template_file_name(file: &str) -> bool {
+    let plain = Path::new(file).file_name().and_then(|name| name.to_str()) == Some(file);
+    plain && file.ends_with(".json") && file.len() > ".json".len() && !file.starts_with('.')
+}
+
 /// Light, dark, or whatever the system is set to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {
@@ -345,6 +411,70 @@ mod tests {
         assert_eq!(note(r#"{ "background": "wood" }"#), "\"background\" must be \"solid\" or \"glass\" (ignored)");
         assert_eq!(note(r#"{ "font": 3 }"#), "\"font\" in \"look\" must be text in quotes (ignored)");
         assert!(note("[]").starts_with("\"look\" must be an object"));
+    }
+
+    /// A new, empty folder for one test.
+    fn scratch(test: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("lean-template-test-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_choices_are_the_template_files_with_the_default_first() {
+        // Without a folder there is still one choice: the built-in template.
+        assert_eq!(choices(None), [Choice { file: "default.json".into(), name: "Default".into() }]);
+
+        let dir = scratch("choices");
+        std::fs::write(dir.join("night.json"), r#"{ "name": "Night" }"#).unwrap();
+        std::fs::write(dir.join("day.json"), r#"{ "name": "day shift" }"#).unwrap();
+        std::fs::write(dir.join("oops.json"), "{ not a template").unwrap();
+        std::fs::write(dir.join("notes.txt"), "not a template at all").unwrap();
+        std::fs::write(dir.join(".hidden.json"), r#"{ "name": "Hidden" }"#).unwrap();
+        std::fs::create_dir(dir.join("folder.json")).unwrap();
+        let shown: Vec<(String, String)> = choices(Some(&dir)).into_iter().map(|c| (c.file, c.name)).collect();
+        let expect = |file: &str, name: &str| (file.to_string(), name.to_string());
+        assert_eq!(
+            shown,
+            [
+                expect("default.json", "Default"),
+                expect("day.json", "day shift"),
+                expect("night.json", "Night"),
+                // Not readable as a template: listed under its file name.
+                expect("oops.json", "oops"),
+            ]
+        );
+
+        // The user's own default.json replaces the built-in one, under the name it gives itself.
+        std::fs::write(dir.join("default.json"), r#"{ "name": "Mine" }"#).unwrap();
+        assert_eq!(choices(Some(&dir))[0], Choice { file: "default.json".into(), name: "Mine".into() });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn two_templates_with_one_name_show_their_files() {
+        let dir = scratch("same-name");
+        std::fs::write(dir.join("a.json"), r#"{ "name": "Night" }"#).unwrap();
+        std::fs::write(dir.join("b.json"), r#"{ "name": "Night" }"#).unwrap();
+        let names: Vec<String> = choices(Some(&dir)).into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["Default", "Night (a.json)", "Night (b.json)"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_chosen_template_is_remembered() {
+        let dir = scratch("remember");
+        assert_eq!(remembered(Some(&dir)), None);
+        assert_eq!(remembered(None), None);
+        remember(&dir, "night.json").unwrap();
+        assert_eq!(remembered(Some(&dir)), Some("night.json".to_string()));
+        // A note that points outside the templates folder, or is not a note, counts as none.
+        for bad in [r#"{ "template": "../../secret.json" }"#, r#"{ "template": "a/b.json" }"#, r#"{ "template": "night" }"#, r#"{ "template": 3 }"#, "junk"] {
+            std::fs::write(dir.join("state.json"), bad).unwrap();
+            assert_eq!(remembered(Some(&dir)), None, "{bad}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

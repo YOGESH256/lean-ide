@@ -5,6 +5,7 @@ mod editor;
 mod editor_area;
 mod hub;
 mod language;
+mod menus;
 mod packs;
 mod paths;
 mod shell;
@@ -12,10 +13,7 @@ mod sidebar;
 mod tabs;
 mod theme;
 
-use gpui::{
-    App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
-    prelude::*, px, size,
-};
+use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
 use gpui_platform::application;
 use std::path::PathBuf;
 
@@ -101,25 +99,9 @@ fn main() {
                 cx.quit();
             }
         });
-        cx.set_menus([
-            Menu::new("Editor").items([MenuItem::action("Quit", Quit)]),
-            Menu::new("File").items([
-                MenuItem::action("New", NewFile),
-                MenuItem::action("Open…", OpenFile),
-                MenuItem::separator(),
-                MenuItem::action("Save", Save),
-                MenuItem::action("Close Tab", CloseTab),
-            ]),
-            Menu::new("Edit").items([
-                MenuItem::action("Undo", editor::Undo),
-                MenuItem::action("Redo", editor::Redo),
-                MenuItem::separator(),
-                MenuItem::action("Cut", editor::Cut),
-                MenuItem::action("Copy", editor::Copy),
-                MenuItem::action("Paste", editor::Paste),
-                MenuItem::action("Select All", editor::SelectAll),
-            ]),
-        ]);
+        menus::init(cx);
+        // The window fills in the Template menu as soon as it knows which templates there are.
+        menus::set(&[], config::DEFAULT_FILE, cx);
 
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {
