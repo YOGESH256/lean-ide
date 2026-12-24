@@ -8,6 +8,7 @@ use crate::editor_area::EditorArea;
 use crate::output::OutputArea;
 use crate::shell::Shell;
 use crate::sidebar::Sidebar;
+use dock::Side;
 use gpui::{AnyView, App, Context, Entity, Subscription, Window};
 
 /// A command from a key or a menu, offered to the blocks in turn.
@@ -80,6 +81,12 @@ pub trait Block {
     }
     /// Gives the block the keyboard.
     fn focus(&self, _window: &mut Window, _cx: &mut App) {}
+    /// Where the block goes in an arrangement that does not mention it (one saved before the
+    /// block existed): next to which block, on which side, and how large. None means a tab in
+    /// the first group.
+    fn home(&self) -> Option<(&'static str, Side, f32)> {
+        None
+    }
     /// Makes the shell redraw its bars whenever this block changes.
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription;
 }
@@ -149,6 +156,10 @@ impl Block for OutputBlock {
     }
     fn title(&self) -> &'static str {
         "Output"
+    }
+    fn home(&self) -> Option<(&'static str, Side, f32)> {
+        // Under the editor, as in the built-in template; never in the file tree's narrow column.
+        Some((EDITOR, Side::Bottom, 200.0))
     }
     fn view(&self) -> AnyView {
         self.0.clone().into()

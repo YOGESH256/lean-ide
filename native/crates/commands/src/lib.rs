@@ -8,8 +8,9 @@
 //!
 //! No shell is involved: the program is started directly with its arguments. A path with spaces
 //! or odd characters is therefore always one argument and can never be read as something else,
-//! and the same command works on every system. Whoever wants a pipe writes it out:
-//! `sh -c "python3 {file} | sort"`.
+//! and the same command works on every system. Whoever wants a pipe starts a shell and hands
+//! it the file as an argument of its own, which keeps that promise:
+//! `sh -c 'python3 "$1" | sort' sh {file}`.
 
 mod log;
 
@@ -18,8 +19,8 @@ pub use log::{Line, Log};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -94,15 +95,15 @@ pub fn words(command: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// Fills in the places of one word. A place is a name of small letters in braces. Braces around
-/// anything else (`{print $1}`, `{}`) are ordinary text.
+/// Fills in the places of one word: `{file}`, `{dir}` and `{project}`. Braces around anything
+/// else (`{print $1}`, `${name}`, `{}`) are ordinary text and stay as they are.
 fn fill(word: &str, places: &Places) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = word;
     while let Some(open) = rest.find('{') {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
-        let name = after.find('}').map(|close| &after[..close]).filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+        let name = after.find('}').map(|close| &after[..close]).filter(|name| ["file", "dir", "project"].contains(name));
         let Some(name) = name else {
             out.push('{');
             rest = after;
@@ -114,8 +115,7 @@ fn fill(word: &str, places: &Places) -> Result<String, String> {
                 let file = places.file.ok_or("this command needs {dir}, and the text in front is not saved as a file yet")?;
                 file.parent().unwrap_or(Path::new(".")).to_path_buf()
             }
-            "project" => places.project.ok_or("this command needs {project}, and no folder is open")?.to_path_buf(),
-            other => return Err(format!("unknown place {{{other}}}: a command can use {{file}}, {{dir}} and {{project}}")),
+            _ => places.project.ok_or("this command needs {project}, and no folder is open")?.to_path_buf(),
         };
         out.push_str(&path.to_string_lossy());
         rest = &after[name.len() + 1..];
@@ -150,9 +150,13 @@ pub enum Event {
 
 /// How long a program gets to leave after a polite request to stop, before it is forced.
 const STOP_GRACE: Duration = Duration::from_millis(1500);
-/// How long output is still collected after the program itself has ended. (Something it
-/// started may hold on to the output and keep it open for ever.)
+/// How long output is still waited for after the program itself has ended, when none comes.
+/// (Something it started may hold on to the output and keep it open for ever.)
 const DRAIN_GRACE: Duration = Duration::from_millis(500);
+/// How many reports may wait to be picked up. When that many wait, reading the program's output
+/// pauses, and so, before long, does a program that prints faster than anyone takes it: as in a
+/// terminal. Memory stays bounded.
+const WAITING_ROOM: usize = 256;
 
 /// A program that was started by a command. Dropping it stops the program.
 pub struct Running {
@@ -176,13 +180,13 @@ impl Running {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().map_err(|err| format!("{name} could not be started: {err}"))?;
 
-        let (events, receiver) = channel();
-        let reading = Arc::new(AtomicUsize::new(0));
+        let (events, receiver) = sync_channel(WAITING_ROOM);
+        let readers = Arc::new(Readers { reading: AtomicUsize::new(0), handing_over: AtomicUsize::new(0), started: Instant::now(), last_read: AtomicU64::new(0) });
         if let Some(stream) = child.stdout.take() {
-            read_into(stream, false, events.clone(), reading.clone());
+            read_into(stream, false, events.clone(), readers.clone());
         }
         if let Some(stream) = child.stderr.take() {
-            read_into(stream, true, events.clone(), reading.clone());
+            read_into(stream, true, events.clone(), readers.clone());
         }
 
         let pid = child.id();
@@ -202,8 +206,21 @@ impl Running {
                     }
                 };
                 done.store(true, Ordering::SeqCst);
-                let deadline = Instant::now() + DRAIN_GRACE;
-                while reading.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+                // A stop is for the whole group. The program itself is gone now; whatever it
+                // started and that did not go with it is not asked a second time.
+                #[cfg(unix)]
+                if stopped.load(Ordering::SeqCst) {
+                    signal_group(pid, "-KILL");
+                }
+                // The end is reported after the last output. Output that is only waiting to be
+                // picked up is waited for without limit; output that might still come from
+                // something holding the stream open is waited for a moment only.
+                let ended = Instant::now();
+                while readers.reading.load(Ordering::SeqCst) > 0 {
+                    let quiet_since = ended.max(readers.started + Duration::from_millis(readers.last_read.load(Ordering::SeqCst)));
+                    if readers.handing_over.load(Ordering::SeqCst) == 0 && quiet_since.elapsed() > DRAIN_GRACE {
+                        break;
+                    }
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 let _ = events.send(Event::Done { code, stopped: stopped.load(Ordering::SeqCst) });
@@ -220,7 +237,9 @@ impl Running {
         }
         #[cfg(unix)]
         {
-            // The whole group: the program and anything it started. First politely.
+            // The whole group: the program and anything it started. First politely. When the
+            // program has gone, the thread that waits for it forces what is left of the group;
+            // when it has not gone after a moment, it is forced here.
             signal_group(self.pid, "-TERM");
             let (done, pid) = (self.done.clone(), self.pid);
             std::thread::spawn(move || {
@@ -267,18 +286,37 @@ fn signal_group(pid: u32, signal: &str) {
     let _ = Command::new("kill").args([signal, &format!("-{pid}")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+/// What the threads that read a program's output tell the thread that waits for its end.
+struct Readers {
+    /// How many streams are still being read.
+    reading: AtomicUsize,
+    /// How many of them hold a piece of output that nobody has picked up yet.
+    handing_over: AtomicUsize,
+    started: Instant,
+    /// When output last arrived, in milliseconds after `started`.
+    last_read: AtomicU64,
+}
+
 /// Reads one output stream on its own thread and passes on what arrives, as text.
-fn read_into(mut stream: impl Read + Send + 'static, is_error: bool, events: Sender<Event>, reading: Arc<AtomicUsize>) {
-    reading.fetch_add(1, Ordering::SeqCst);
+fn read_into(mut stream: impl Read + Send + 'static, is_error: bool, events: SyncSender<Event>, readers: Arc<Readers>) {
+    readers.reading.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
+        // Waits when too much is waiting to be picked up; fails when nobody listens any more.
+        let hand_over = |text: String| {
+            readers.handing_over.fetch_add(1, Ordering::SeqCst);
+            let taken = events.send(Event::Output { text, is_error }).is_ok();
+            readers.handing_over.fetch_sub(1, Ordering::SeqCst);
+            taken
+        };
         let mut text = Utf8::default();
         let mut bytes = [0u8; 8192];
         loop {
             match stream.read(&mut bytes) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    readers.last_read.store(readers.started.elapsed().as_millis() as u64, Ordering::SeqCst);
                     let piece = text.push(&bytes[..n]);
-                    if !piece.is_empty() && events.send(Event::Output { text: piece, is_error }).is_err() {
+                    if !piece.is_empty() && !hand_over(piece) {
                         break;
                     }
                 }
@@ -286,9 +324,9 @@ fn read_into(mut stream: impl Read + Send + 'static, is_error: bool, events: Sen
         }
         let rest = text.finish();
         if !rest.is_empty() {
-            let _ = events.send(Event::Output { text: rest, is_error });
+            hand_over(rest);
         }
-        reading.fetch_sub(1, Ordering::SeqCst);
+        readers.reading.fetch_sub(1, Ordering::SeqCst);
     });
 }
 

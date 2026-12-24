@@ -463,6 +463,17 @@ mod tests {
     }
 
     #[test]
+    fn a_block_added_later_can_be_put_under_another_at_a_given_size() {
+        // An arrangement saved before the output block existed: files beside the editor.
+        let mut layout = Layout::new(Node::split(Axis::Row, vec![Node::tabs(&["files"]).sized(240.0), Node::tabs(&["editor"])]));
+        layout.add("output");
+        assert!(layout.move_block("output", "editor", Side::Bottom));
+        layout.resize_group("output", 200.0);
+        // Under the editor, not a tab in the file tree's column; the tree keeps its width.
+        assert_eq!(show(&layout), "row[files:240 col[editor output:200]]");
+    }
+
+    #[test]
     fn drops_that_change_nothing_say_so() {
         let mut layout = default_layout();
         assert!(!layout.move_block("files", "files", Side::Center));

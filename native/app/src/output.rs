@@ -10,15 +10,15 @@ use commands::{Event, Log, Running};
 use gpui::{Context, FocusHandle, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
 use std::ops::Range;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often what a running program printed is picked up.
 const POLL: Duration = Duration::from_millis(40);
 /// How many lines are kept; older ones are dropped.
 const KEEP: usize = 20_000;
-/// How many reports are taken in one go; the rest waits for the next. So a program that prints
-/// without end can never freeze the window.
-const PER_LOOK: usize = 4000;
+/// How long one look at the reports may take; the rest waits for the next look. So a program
+/// that prints without end cannot freeze the window: it is held back instead, as in a terminal.
+const LOOK_TIME: Duration = Duration::from_millis(6);
 
 /// Where the last command stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +41,9 @@ pub struct OutputArea {
     state: State,
     /// Counts the runs, so that a late report of an earlier run is not taken for this one.
     run: usize,
+    /// Stop was asked for. Until the program is gone, what it still prints is thrown away, so
+    /// that the end is not kept waiting behind a pile of output.
+    stopping: bool,
     scroll: UniformListScrollHandle,
     pub focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -61,7 +64,7 @@ impl OutputArea {
                 async {}
             }),
         ];
-        Self { log: Log::new(KEEP), running: None, title: String::new(), state: State::Idle, run: 0, scroll: UniformListScrollHandle::new(), focus: cx.focus_handle(), _subscriptions: subscriptions }
+        Self { log: Log::new(KEEP), running: None, title: String::new(), state: State::Idle, run: 0, stopping: false, scroll: UniformListScrollHandle::new(), focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
     pub fn is_running(&self) -> bool {
@@ -79,6 +82,7 @@ impl OutputArea {
         self.running = None;
         self.log.clear();
         self.run += 1;
+        self.stopping = false;
         self.title = request.title.clone();
         match Running::start(&request.words, &request.dir, request.project.as_deref()) {
             Err(why) => {
@@ -116,8 +120,10 @@ impl OutputArea {
         // scrolled up to read is left in peace.
         let at_end = self.scroll.is_scrolled_to_end().unwrap_or(true);
         let (mut changed, mut go_on) = (false, true);
-        for _ in 0..PER_LOOK {
+        let began = Instant::now();
+        while began.elapsed() < LOOK_TIME {
             match events.try_recv() {
+                Ok(Event::Output { .. }) if self.stopping => {}
                 Ok(Event::Output { text, is_error }) => {
                     self.log.push(&text, is_error);
                     changed = true;
@@ -148,6 +154,7 @@ impl OutputArea {
     pub fn stop(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(running) = &self.running else { return false };
         running.stop();
+        self.stopping = true;
         cx.notify();
         true
     }
@@ -156,6 +163,7 @@ impl OutputArea {
     fn verdict(&self) -> (String, bool) {
         let (mut text, bad) = match self.state {
             State::Idle => (String::new(), false),
+            State::Running if self.stopping => ("stopping…".to_string(), false),
             State::Running => ("running…".to_string(), false),
             State::Failed => ("could not start".to_string(), true),
             State::Done { stopped: true, .. } => ("stopped".to_string(), false),

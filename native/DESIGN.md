@@ -333,7 +333,14 @@ that matter, and is tried by hand before the next begins.
    (Cmd+.) ends the program and everything it started; so does running again, and quitting.
    A command is started directly, without a shell: its text is split into words and the places
    are filled in afterwards, so a path with spaces or odd characters is always one argument.
+   Only `{file}`, `{dir}` and `{project}` are places; any other braces are ordinary text. A
+   pipe is written by starting a shell and handing it the file as an argument of its own:
+   `sh -c 'python3 "$1" | sort' sh {file}`.
    Programs are looked up in the project's own tools (`.venv`, `node_modules`) before the PATH.
+   A program that prints faster than its output is taken is held back, as in a terminal, and a
+   line or a whole output that grows without end is cut; memory stays bounded.
+   Most programs hold their output back when it does not go to a terminal. The pack says how
+   to stop that (`python3 -u {file}`); the terminal block is the general answer.
    Still to do: keys and events from the template, `format`, and showing a file again after a
    command changed it on disk.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.

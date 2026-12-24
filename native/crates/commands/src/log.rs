@@ -16,6 +16,11 @@ pub struct Line {
 
 /// A tab moves to the next multiple of this many letters.
 const TAB: usize = 8;
+/// The longest a line gets, in letters. A program that never ends its line would otherwise
+/// build one line without end; what does not fit goes on the next line.
+const LINE_LIMIT: usize = 2000;
+/// How much text is kept in all, in bytes, however many lines it is.
+const ROOM: usize = 8 * 1024 * 1024;
 
 pub struct Log {
     lines: VecDeque<Line>,
@@ -25,15 +30,26 @@ pub struct Log {
     restart: bool,
     /// The start of an escape sequence, while the rest has not arrived.
     escape: String,
-    /// How many lines are kept. Older ones are dropped, so a program that prints for ever
-    /// cannot fill the memory.
+    /// How many lines are kept, and how many bytes of text. Older lines are dropped, so a
+    /// program that prints for ever cannot fill the memory.
     limit: usize,
+    room: usize,
+    /// How many bytes of text the lines hold now.
+    bytes: usize,
+    /// How many letters the open line has.
+    width: usize,
     dropped: usize,
 }
 
 impl Log {
+    /// A log that keeps the newest `limit` lines.
     pub fn new(limit: usize) -> Self {
-        Self { lines: VecDeque::new(), open: false, restart: false, escape: String::new(), limit: limit.max(1), dropped: 0 }
+        Self::with_room(limit, ROOM)
+    }
+
+    /// A log that keeps the newest `limit` lines, and no more than `room` bytes of text.
+    pub fn with_room(limit: usize, room: usize) -> Self {
+        Self { lines: VecDeque::new(), open: false, restart: false, escape: String::new(), limit: limit.max(1), room, bytes: 0, width: 0, dropped: 0 }
     }
 
     /// Adds a piece of output, from the normal stream or from the error stream.
@@ -63,29 +79,45 @@ impl Log {
                         self.open = false;
                         self.restart = false;
                     }
+                    // A line that is full goes on as a new line.
+                    if self.open && self.width >= LINE_LIMIT && !self.restart {
+                        self.open = false;
+                    }
                     if !self.open {
                         self.lines.push_back(Line { text: String::new(), is_error });
                         self.open = true;
+                        self.width = 0;
                     }
                     let Some(line) = self.lines.back_mut() else { continue };
                     if self.restart {
+                        self.bytes -= line.text.len();
                         line.text.clear();
+                        self.width = 0;
                         self.restart = false;
                     }
                     match c {
                         '\t' => {
-                            let width = line.text.chars().count();
-                            line.text.extend(std::iter::repeat_n(' ', TAB - width % TAB));
+                            let spaces = TAB - self.width % TAB;
+                            line.text.extend(std::iter::repeat_n(' ', spaces));
+                            self.width += spaces;
+                            self.bytes += spaces;
                         }
                         // Other control characters (bell, backspace) draw nothing.
                         c if c.is_control() => {}
-                        c => line.text.push(c),
+                        c => {
+                            line.text.push(c);
+                            self.width += 1;
+                            self.bytes += c.len_utf8();
+                        }
                     }
                 }
             }
         }
-        while self.lines.len() > self.limit {
-            self.lines.pop_front();
+        // The oldest lines make room; the newest line always stays.
+        while self.lines.len() > self.limit || (self.bytes > self.room && self.lines.len() > 1) {
+            if let Some(line) = self.lines.pop_front() {
+                self.bytes -= line.text.len();
+            }
             self.dropped += 1;
         }
     }
@@ -108,7 +140,7 @@ impl Log {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::new(self.limit);
+        *self = Self::with_room(self.limit, self.room);
     }
 }
 
@@ -187,6 +219,40 @@ mod tests {
         let mut log = Log::new(100);
         log.push("a\tb\n\tc\n12345678\tx\n", false);
         assert_eq!(shown(&log), ["a       b", "        c", "12345678        x"]);
+    }
+
+    #[test]
+    fn output_without_a_line_end_is_cut_into_lines() {
+        let mut log = Log::new(100);
+        for _ in 0..5 {
+            log.push(&".".repeat(1000), false);
+        }
+        // Five thousand dots and never a line end: lines of two thousand, not one of five.
+        assert_eq!(shown(&log).iter().map(String::len).collect::<Vec<_>>(), [2000, 2000, 1000]);
+        log.push("\nnext\n", false);
+        assert_eq!(shown(&log)[3], "next");
+        // A progress bar that keeps rewriting its line stays one line.
+        let mut log = Log::new(100);
+        for i in 0..5000 {
+            log.push(&format!("\r{i} of 5000"), false);
+        }
+        assert_eq!(shown(&log), ["4999 of 5000"]);
+    }
+
+    #[test]
+    fn the_text_kept_has_a_largest_size_whatever_the_number_of_lines() {
+        // Room for a thousand letters: of fifty lines of a hundred, the newest ten stay.
+        let mut log = Log::with_room(10_000, 1000);
+        for i in 0..50 {
+            log.push(&format!("{i:0>99}\n"), false);
+        }
+        assert_eq!(log.len(), 10);
+        assert_eq!(log.dropped(), 40);
+        assert!(log.line(9).unwrap().text.ends_with("49"));
+        // One line larger than the room is still shown.
+        let mut log = Log::with_room(10_000, 10);
+        log.push("a line longer than the room\n", false);
+        assert_eq!(shown(&log), ["a line longer than the room"]);
     }
 
     #[test]

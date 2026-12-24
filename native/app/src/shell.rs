@@ -700,14 +700,24 @@ impl Render for Shell {
 
 /// Makes a template that was just read usable here. One that arranges nothing gets the built-in
 /// arrangement (its other settings stay). A block that exists but that the arrangement does not
-/// mention would be unreachable: it joins the first group as a tab, from where it can be
-/// dragged anywhere.
+/// mention would be unreachable: it is put where it says it belongs, or else joins the first
+/// group as a tab. From there it can be dragged anywhere.
 fn complete(template: &mut Template, blocks: &[Rc<dyn Block>]) {
     if template.layout.root.is_none() {
         template.layout = Template::built_in().layout;
     }
     for block in blocks {
-        template.layout.add(block.id());
+        let id = block.id();
+        if template.layout.contains(id) {
+            continue;
+        }
+        template.layout.add(id);
+        if let Some((beside, side, size)) = block.home()
+            && template.layout.contains(beside)
+            && template.layout.move_block(id, beside, side)
+        {
+            template.layout.resize_group(id, size);
+        }
     }
 }
 

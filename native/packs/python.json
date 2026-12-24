@@ -33,7 +33,7 @@
 
   "server": "pyright-langserver --stdio",
   "commands": {
-    "run": "python3 {file}",
+    "run": "python3 -u {file}",
     "format": "ruff format {file}"
   }
 }
