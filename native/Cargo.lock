@@ -683,6 +683,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
+name = "commands"
+version = "0.1.0"
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1064,6 +1068,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 name = "editor"
 version = "0.1.0"
 dependencies = [
+ "commands",
  "config",
  "dock",
  "files",
@@ -2659,6 +2664,7 @@ dependencies = [
 name = "lsp"
 version = "0.1.0"
 dependencies = [
+ "commands",
  "serde_json",
 ]
 

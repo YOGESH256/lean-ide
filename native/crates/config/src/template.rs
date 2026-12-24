@@ -421,10 +421,10 @@ mod tests {
     use dock::Side;
 
     #[test]
-    fn the_built_in_template_is_files_beside_the_editor() {
+    fn the_built_in_template_is_files_beside_the_editor_with_the_output_below() {
         let t = Template::built_in();
         assert_eq!(t.name, "Default");
-        assert_eq!(t.layout.blocks(), vec!["files", "editor"]);
+        assert_eq!(t.layout.blocks(), vec!["files", "editor", "output"]);
     }
 
     #[test]

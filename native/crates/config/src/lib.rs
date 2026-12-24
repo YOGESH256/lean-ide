@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(python.rules.comment.as_deref(), Some("#"));
         assert_eq!(python.rules.multiline_strings, vec!["\"\"\"", "'''"]);
         assert_eq!(python.server.as_deref(), Some(&["pyright-langserver".to_string(), "--stdio".to_string()][..]));
-        assert_eq!(python.commands.get("run").map(String::as_str), Some("python3 {file}"));
+        assert_eq!(python.commands.get("run").map(String::as_str), Some("python3 -u {file}"));
         assert_eq!(python.indent_after, vec![":"]);
         // Files no pack covers are plain text.
         assert!(packs.for_path(Path::new("/x/README.md")).is_none());

@@ -5,12 +5,14 @@
 //! do you want this command? A new kind of block answers the same questions and fits in.
 
 use crate::editor_area::EditorArea;
+use crate::output::OutputArea;
 use crate::shell::Shell;
 use crate::sidebar::Sidebar;
+use dock::Side;
 use gpui::{AnyView, App, Context, Entity, Subscription, Window};
 
 /// A command from a key or a menu, offered to the blocks in turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Save,
     CloseTab,
@@ -18,6 +20,10 @@ pub enum Command {
     PrevTab,
     NewFile,
     OpenFile,
+    /// Stop the program that is running.
+    Stop,
+    /// A command of the language in front, by its name in the pack: "run", "format".
+    Pack(String),
 }
 
 /// How strongly a status bar entry should stand out.
@@ -75,6 +81,12 @@ pub trait Block {
     }
     /// Gives the block the keyboard.
     fn focus(&self, _window: &mut Window, _cx: &mut App) {}
+    /// Where the block goes in an arrangement that does not mention it (one saved before the
+    /// block existed): next to which block, on which side, and how large. None means a tab in
+    /// the first group.
+    fn home(&self) -> Option<(&'static str, Side, f32)> {
+        None
+    }
     /// Makes the shell redraw its bars whenever this block changes.
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription;
 }
@@ -82,6 +94,7 @@ pub trait Block {
 /// The names templates use for the built-in blocks.
 pub const FILES: &str = "files";
 pub const EDITOR: &str = "editor";
+pub const OUTPUT: &str = "output";
 
 /// The file tree.
 pub struct FilesBlock(pub Entity<Sidebar>);
@@ -128,6 +141,42 @@ impl Block for EditorBlock {
     }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.0.update(cx, |area, cx| area.focus_now(window, cx));
+    }
+    fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
+        cx.observe(&self.0, |_, _, cx| cx.notify())
+    }
+}
+
+/// What the last command printed.
+pub struct OutputBlock(pub Entity<OutputArea>);
+
+impl Block for OutputBlock {
+    fn id(&self) -> &'static str {
+        OUTPUT
+    }
+    fn title(&self) -> &'static str {
+        "Output"
+    }
+    fn home(&self) -> Option<(&'static str, Side, f32)> {
+        // Under the editor, as in the built-in template; never in the file tree's narrow column.
+        Some((EDITOR, Side::Bottom, 200.0))
+    }
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn status(&self, cx: &App) -> Vec<StatusItem> {
+        let area = self.0.read(cx);
+        if area.is_running() { vec![StatusItem { text: format!("Running {}", area.title()), tone: Tone::Normal, grow: false }] } else { Vec::new() }
+    }
+    fn command(&self, command: Command, _window: &mut Window, cx: &mut App) -> bool {
+        match command {
+            Command::Stop => self.0.update(cx, |area, cx| area.stop(cx)),
+            _ => false,
+        }
+    }
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.0.read(cx).focus.clone();
+        window.focus(&focus, cx);
     }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.0, |_, _, cx| cx.notify())

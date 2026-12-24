@@ -5,9 +5,9 @@
 
 use crate::blocks::{Command, EDITOR, Heading, StatusItem, Tone};
 use crate::editor::{EditorEvent, EditorView};
-use crate::hub::{self, Note};
+use crate::hub::{self, Note, RunRequest};
 use crate::language::{Language, LanguageEvent, to_editor_diagnostics};
-use crate::packs::PackStore;
+use crate::packs::{PackStore, pack_for};
 use crate::paths::{canonical, display_name};
 use crate::theme::Theme;
 use gpui::{App, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, Subscription, Window, div, prelude::*, px};
@@ -133,8 +133,53 @@ impl EditorArea {
             Command::NextTab | Command::PrevTab => {}
             Command::NewFile => self.add_tab("", None, window, cx),
             Command::OpenFile => self.open_file(window, cx),
+            Command::Pack(name) => self.run_pack_command(&name, window, cx),
+            // Not for this block: whoever runs programs stops them.
+            Command::Stop => return false,
         }
         true
+    }
+
+    /// Runs a command of the language in front, by its name in the pack ("run", "format").
+    /// This block only works out which program that is; the block that listens for
+    /// `Note::RunCommand` starts it and shows what it prints.
+    fn run_pack_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else {
+            self.show(format!("Nothing to {name}: no file is open"), true, cx);
+            return;
+        };
+        let Some(path) = editor.read(cx).path.clone() else {
+            self.show(format!("Save the file first: \"{name}\" needs a file on disk"), true, cx);
+            return;
+        };
+        let Some(pack) = pack_for(Some(&path), cx) else {
+            self.show(format!("No language pack covers {}, so there is no \"{name}\" for it", display_name(&path)), true, cx);
+            return;
+        };
+        let Some(command) = pack.commands.get(name) else {
+            self.show(format!("The {} pack has no \"{name}\" command", pack.name), true, cx);
+            return;
+        };
+        // The program reads the file from disk, so what is on screen is written there first.
+        if editor.read(cx).is_dirty() {
+            self.save(window, cx);
+            if editor.read(cx).is_dirty() {
+                return; // the save failed and has said so
+            }
+        }
+        let places = commands::Places { file: Some(&path), project: self.root.as_deref() };
+        let words = match commands::build(command, &places) {
+            Ok(words) => words,
+            Err(why) => {
+                self.show(format!("\"{name}\" of the {} pack: {why}", pack.name), true, cx);
+                return;
+            }
+        };
+        // Above the output the file goes by its name, not by its whole path.
+        let whole = path.to_string_lossy();
+        let title = words.iter().map(|word| if *word == whole { display_name(&path) } else { word.clone() }).collect::<Vec<_>>().join(" ");
+        let dir = self.root.clone().or_else(|| path.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
+        hub::post(Note::RunCommand(RunRequest { title, words, dir, project: self.root.clone() }), cx);
     }
 
     /// Gives the keyboard to the active editor, or to the empty area when no tab is open.

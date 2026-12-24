@@ -1,0 +1,229 @@
+use super::*;
+
+fn list(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+#[test]
+fn spaces_separate_words_and_quotes_keep_them() {
+    assert_eq!(words("python3 main.py").unwrap(), list(&["python3", "main.py"]));
+    assert_eq!(words("  ruff   format\t x.py ").unwrap(), list(&["ruff", "format", "x.py"]));
+    assert_eq!(words(r#"sh -c "echo hi there""#).unwrap(), list(&["sh", "-c", "echo hi there"]));
+    assert_eq!(words("sh -c 'echo \"hi\"'").unwrap(), list(&["sh", "-c", "echo \"hi\""]));
+    // Quoted and unquoted parts that touch are one word; an empty pair of quotes is a word.
+    assert_eq!(words(r#"a"b c"d "" e"#).unwrap(), list(&["ab cd", "", "e"]));
+    assert_eq!(words(r#""say \"hi\" \\ bye""#).unwrap(), list(&[r#"say "hi" \ bye"#]));
+    assert_eq!(words("").unwrap(), Vec::<String>::new());
+    assert_eq!(words("echo 'oops").unwrap_err(), "a ' is never closed");
+    assert_eq!(words("echo \"oops").unwrap_err(), "a \" is never closed");
+}
+
+#[test]
+fn places_are_filled_in_and_a_path_with_spaces_stays_one_argument() {
+    let places = Places { file: Some(Path::new("/my files/a b.py")), project: Some(Path::new("/my files")) };
+    assert_eq!(build("python3 {file}", &places).unwrap(), list(&["python3", "/my files/a b.py"]));
+    assert_eq!(build("tool --in={file} --root {project} {dir}", &places).unwrap(), list(&["tool", "--in=/my files/a b.py", "--root", "/my files", "/my files"]));
+    // Nothing in a path is ever read as a command: it is one argument, as it is.
+    let odd = Places { file: Some(Path::new("/tmp/x; rm -rf ~ $(whoami).py")), project: None };
+    assert_eq!(build("python3 {file}", &odd).unwrap(), list(&["python3", "/tmp/x; rm -rf ~ $(whoami).py"]));
+}
+
+#[test]
+fn braces_that_are_not_places_are_left_alone() {
+    let places = Places { file: Some(Path::new("/a.txt")), project: None };
+    assert_eq!(build("awk '{print $1}' {file}", &places).unwrap(), list(&["awk", "{print $1}", "/a.txt"]));
+    assert_eq!(build("echo {} {A} { {file}", &places).unwrap(), list(&["echo", "{}", "{A}", "{", "/a.txt"]));
+    // A shell's own variables in braces, and any other name, are not ours to judge.
+    assert_eq!(build("sh -c 'for f in *.py; do echo ${f}; done'", &places).unwrap(), list(&["sh", "-c", "for f in *.py; do echo ${f}; done"]));
+    assert_eq!(build("awk '{print}' {file} {flie}", &places).unwrap(), list(&["awk", "{print}", "/a.txt", "{flie}"]));
+}
+
+#[test]
+fn a_shell_can_be_handed_the_file_without_reading_its_name_as_a_command() {
+    // The way to write a pipe: the file is an argument of its own, which the script names "$1".
+    let odd = Places { file: Some(Path::new("/tmp/x; rm -rf ~.py")), project: None };
+    assert_eq!(build(r#"sh -c 'python3 "$1" | sort' sh {file}"#, &odd).unwrap(), list(&["sh", "-c", "python3 \"$1\" | sort", "sh", "/tmp/x; rm -rf ~.py"]));
+}
+
+#[test]
+fn a_command_that_cannot_be_built_says_why() {
+    let nothing = Places::default();
+    assert_eq!(build("   ", &nothing).unwrap_err(), "the command is empty");
+    assert!(build("python3 {file}", &nothing).unwrap_err().contains("not saved as a file yet"));
+    assert!(build("ls {dir}", &nothing).unwrap_err().contains("not saved as a file yet"));
+    assert!(build("ls {project}", &nothing).unwrap_err().contains("no folder is open"));
+}
+
+#[test]
+fn text_that_arrives_in_pieces_is_put_together() {
+    let mut text = Utf8::default();
+    // "é" is two bytes, "€" is three: cut in the middle of each.
+    let bytes = "aé€b".as_bytes();
+    assert_eq!(text.push(&bytes[..2]), "a");
+    assert_eq!(text.push(&bytes[2..4]), "é");
+    assert_eq!(text.push(&bytes[4..]), "€b");
+    assert_eq!(text.finish(), "");
+    // Bytes that are no text become one mark each, and what follows is kept.
+    let mut text = Utf8::default();
+    assert_eq!(text.push(b"ok\xff\xfeok"), "ok\u{FFFD}\u{FFFD}ok");
+    // A letter that is never finished is still shown at the end.
+    let mut text = Utf8::default();
+    assert_eq!(text.push(&"é".as_bytes()[..1]), "");
+    assert_eq!(text.finish(), "\u{FFFD}");
+}
+
+#[cfg(unix)]
+mod running {
+    use super::*;
+    use std::time::Duration;
+
+    /// Everything a command reported until it ended: (normal output, error output, the end).
+    fn collect(events: Receiver<Event>, patience: Duration) -> (String, String, Option<Event>) {
+        let (mut out, mut err, mut end) = (String::new(), String::new(), None);
+        while let Ok(event) = events.recv_timeout(patience) {
+            match event {
+                Event::Output { text, is_error: false } => out.push_str(&text),
+                Event::Output { text, is_error: true } => err.push_str(&text),
+                done => {
+                    end = Some(done);
+                    break;
+                }
+            }
+        }
+        (out, err, end)
+    }
+
+    fn sh(script: &str) -> (Running, Receiver<Event>) {
+        Running::start(&list(&["sh", "-c", script]), Path::new("/"), None).unwrap()
+    }
+
+    #[test]
+    fn output_errors_and_the_exit_code_are_reported() {
+        let (_running, events) = sh("printf 'one\\ntwo\\n'; printf 'bad\\n' >&2; exit 3");
+        let (out, err, end) = collect(events, Duration::from_secs(10));
+        assert_eq!(out, "one\ntwo\n");
+        assert_eq!(err, "bad\n");
+        assert_eq!(end, Some(Event::Done { code: Some(3), stopped: false }));
+    }
+
+    #[test]
+    fn the_program_runs_in_the_folder_it_is_given() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let (_running, events) = Running::start(&list(&["pwd"]), &dir, None).unwrap();
+        let (out, _, end) = collect(events, Duration::from_secs(10));
+        assert_eq!(Path::new(out.trim()).canonicalize().unwrap(), dir);
+        assert_eq!(end, Some(Event::Done { code: Some(0), stopped: false }));
+    }
+
+    #[test]
+    fn a_lot_of_output_arrives_whole_and_in_order() {
+        let (_running, events) = sh("i=0; while [ $i -lt 20000 ]; do echo line $i; i=$((i+1)); done");
+        let (out, _, end) = collect(events, Duration::from_secs(30));
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 20000);
+        assert_eq!(lines[0], "line 0");
+        assert_eq!(lines[19999], "line 19999");
+        assert_eq!(end, Some(Event::Done { code: Some(0), stopped: false }));
+    }
+
+    #[test]
+    fn stop_ends_the_program_and_what_it_started() {
+        // The shell starts a second program and waits for it; both must go.
+        let (running, events) = sh("echo started; sleep 60 & wait");
+        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Output { text: "started\n".into(), is_error: false }));
+        let before = std::time::Instant::now();
+        running.stop();
+        let (_, _, end) = collect(events, Duration::from_secs(10));
+        assert!(matches!(end, Some(Event::Done { stopped: true, .. })), "{end:?}");
+        assert!(before.elapsed() < Duration::from_secs(5), "stopping took {:?}", before.elapsed());
+        assert!(running.is_done());
+    }
+
+    #[test]
+    fn a_program_that_ignores_the_polite_request_is_forced() {
+        let (running, events) = sh("trap '' TERM; echo ready; sleep 60");
+        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Output { text: "ready\n".into(), is_error: false }));
+        running.stop();
+        let (_, _, end) = collect(events, Duration::from_secs(10));
+        assert!(matches!(end, Some(Event::Done { stopped: true, .. })), "{end:?}");
+    }
+
+    #[test]
+    fn the_end_is_reported_even_when_something_keeps_the_output_open() {
+        // The shell ends at once, but the program it left behind still holds the output.
+        let (_running, events) = sh("sleep 5 & echo bye");
+        let before = std::time::Instant::now();
+        let (out, _, end) = collect(events, Duration::from_secs(10));
+        assert_eq!(out, "bye\n");
+        assert_eq!(end, Some(Event::Done { code: Some(0), stopped: false }));
+        assert!(before.elapsed() < Duration::from_secs(3), "waited {:?} for the end", before.elapsed());
+    }
+
+    /// Whether any process of the group that `running` started is still there.
+    fn group_is_alive(running: &Running) -> bool {
+        std::process::Command::new("kill").args(["-0", &format!("-{}", running.pid)]).stderr(std::process::Stdio::null()).status().is_ok_and(|status| status.success())
+    }
+
+    #[test]
+    fn stop_also_ends_a_child_that_ignores_the_polite_request() {
+        // The program itself goes at the first request; the child it started does not listen.
+        let (running, events) = sh("(trap '' TERM; echo ready; sleep 60) & wait");
+        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Output { text: "ready\n".into(), is_error: false }));
+        assert!(group_is_alive(&running));
+        running.stop();
+        let (_, _, end) = collect(events, Duration::from_secs(10));
+        assert!(matches!(end, Some(Event::Done { stopped: true, .. })), "{end:?}");
+        // The end has been reported: by now nothing of the group may be left.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!group_is_alive(&running), "something the program started is still running after stop");
+    }
+
+    #[test]
+    fn nothing_is_lost_or_out_of_order_when_output_is_picked_up_late() {
+        // Six million letters, far more than may wait: the reading has to pause until someone
+        // takes them. The program is long gone by then, and still the end comes last.
+        let (_running, events) = sh("head -c 6000000 /dev/zero | tr '\\0' 'x'");
+        std::thread::sleep(Duration::from_millis(1500));
+        let (out, _, end) = collect(events, Duration::from_secs(30));
+        assert_eq!(out.len(), 6_000_000);
+        assert!(out.bytes().all(|b| b == b'x'));
+        assert_eq!(end, Some(Event::Done { code: Some(0), stopped: false }));
+    }
+
+    #[test]
+    fn a_program_that_prints_without_end_is_held_back_not_stored() {
+        let (running, events) = sh("yes");
+        // Nobody picks anything up for a while. The program must be made to wait: without a
+        // limit, tens of thousands of reports would pile up in that time.
+        std::thread::sleep(Duration::from_millis(700));
+        running.stop();
+        // All that was ever stored: what waited, plus the little that was still on its way.
+        let mut stored = 0;
+        let end = loop {
+            match events.recv_timeout(Duration::from_secs(10)) {
+                Ok(Event::Output { .. }) => stored += 1,
+                Ok(done) => break Some(done),
+                Err(_) => break None,
+            }
+        };
+        assert!(matches!(end, Some(Event::Done { stopped: true, .. })), "{end:?}");
+        assert!(stored <= WAITING_ROOM + 40, "{stored} reports were stored while nobody took them");
+    }
+
+    #[test]
+    fn a_program_that_does_not_exist_is_named() {
+        let err = Running::start(&list(&["no-such-program-anywhere"]), Path::new("/"), None).err().unwrap();
+        assert_eq!(err, "no-such-program-anywhere was not found (looked in the project's own tools and in the PATH)");
+    }
+
+    #[test]
+    fn dropping_the_handle_stops_the_program() {
+        let marker = std::env::temp_dir().join(format!("lean-commands-test-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let (running, events) = sh(&format!("echo go; sleep 2; touch '{}'", marker.display()));
+        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Output { text: "go\n".into(), is_error: false }));
+        drop(running);
+        std::thread::sleep(Duration::from_millis(2600));
+        assert!(!marker.exists(), "the program went on after its handle was dropped");
+    }
+}
