@@ -3,6 +3,10 @@
 Agreed on 2026-12-24. This replaces the "Rules" in PLAN.md; the code built in rounds 1 and 2 stays
 and is reshaped step by step (see "From today's code to this design").
 
+## In one line
+
+Kits are installed, not apps. One native shell; each kit turns it into another working app.
+
 ## In one sentence
 
 A small native program that opens as an empty window and becomes a working app (a code editor
@@ -13,18 +17,42 @@ first) from parts that anyone can add and a template that anyone can make.
 Everyone. It runs on Mac, Windows and Linux. It is native: it draws its own window through GPUI
 and contains no browser.
 
-## The four pieces
+## The five words
 
-| Piece | Lego picture | What it is | Who makes it |
+| Word | Lego picture | What it is | Who makes it |
 |---|---|---|---|
 | Block | a brick | A part of the window that does something: editor, file tree, terminal | We build the first ones |
 | Plugin | a brick someone else made | Adds a block we did not build | Anyone |
 | Pack | a sticker set for the editor brick | Teaches the editor block one language | Anyone |
 | Template | the building instructions | Which blocks, where, how they look, which keys, what runs on which event | Anyone, by dragging and clicking |
+| Kit | the box on the shop shelf | What a person installs to get an app: a folder with a template, plugins and packs | Anyone |
 
 A template contains nothing itself; it points at blocks and packs. The same block can be used by
 many templates. Open the program with one template and it is a code editor; with another, a
 writing app. Same program, different instructions.
+
+Each word has one meaning. A pack is always one language. A kit is always the whole installable
+thing; people who only use kits never need the other four words.
+
+## Kit (what you install)
+
+A kit is a folder:
+
+```
+database/
+  kit.json          { "name": "Database", "about": "Browse tables and run SQL" }
+  template.json     the layout and look of this app
+  packs/sql.json    the languages it needs
+  plugins/tables/   the blocks it brings (each a plugin folder)
+```
+
+- Installing a kit is putting that folder into `~/.lean/kits/`. Removing the folder removes it.
+- Choosing a kit makes the shell use its template, with its packs and plugins at hand.
+- A kit may leave parts out: a kit with only a pack adds a language; one with only a template
+  is a look and an arrangement for blocks that already exist.
+- A kit's plugins and commands are programs. The first time, the shell shows what they will run
+  and asks (see Safety).
+- The code editor that ships with the shell is itself a kit, built in.
 
 ## The core (the shell)
 
@@ -181,7 +209,8 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 
 ## Where things live
 
-- Yours: `~/.lean/templates/`, `~/.lean/packs/`, `~/.lean/plugins/`.
+- Yours: `~/.lean/kits/` for installed kits; `~/.lean/templates/`, `~/.lean/packs/` and
+  `~/.lean/plugins/` for single pieces you make or change yourself.
 - A project can carry its own in `<project>/.lean/`. Open the folder and the shell becomes what
   that project asks for.
 - The program ships with a default template and a few packs built in; a file of the same name in
@@ -204,7 +233,7 @@ The design is proven when the same program, with no change to its code, does bot
    comment mark, indent, errors from the language's server, run and format from a pack file.
    Python, which is what the editor was first built around, moves into a pack as well, so three
    languages from two families go through the same path.
-2. **Three real pieces of software besides the code editor.** Each is a template plus a plugin,
+2. **Three real pieces of software besides the code editor.** Each is a kit (a template plus a plugin),
    and each is something people use a separate program for today:
    - **API tester** (like Postman): write a request, send it, read the reply, keep saved requests.
    - **Database explorer** (like pgAdmin): list tables, write SQL in the editor block, see the
@@ -271,14 +300,15 @@ that matter, and is tried by hand before the next begins.
    status bar.
 5. Commands: `run` and `format`, keys, `on save`; the output block.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
+   Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.
 8. Changes block.
 9. Floating windows; the drawing surface for plugins.
 10. Windows and Linux builds checked automatically.
 11. JavaScript and TypeScript packs.
-12. API tester: template and plugin.
-13. Database explorer: template and plugin.
-14. Music by code: template and plugin.
+12. API tester kit.
+13. Database explorer kit.
+14. Music by code kit.
 
 Missing basics are fitted in beside steps 1 to 5: scrollbar, find in file, new/rename/delete in
 the file tree, noticing files changed outside the editor.
