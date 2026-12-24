@@ -6,10 +6,12 @@
 //! Packs built into the program live in `native/packs/`; a file of the same name in
 //! `~/.lean/packs/` replaces the built-in one.
 
+mod consent;
 mod kit;
 mod template;
 mod wiring;
 
+pub use consent::{allow, as_list, is_allowed, mark, what_runs};
 pub use kit::{KIT_TEMPLATE, Kit, all_choices, is_choice, kit_folder, kit_of, kits, template_place};
 pub use wiring::{EVENTS, SHELL_COMMANDS};
 pub use template::{Appearance, COLOR_NAMES, Choice, DEFAULT_FILE, Look, PICTURE_LIMIT, Template, choices, picture_path, remember, remembered};

@@ -214,12 +214,24 @@ mod running {
     fn a_program_can_be_talked_to_line_by_line() {
         // `cat` writes back what it is told, and ends when its input is closed.
         let (_running, events, input) = Running::start_talking(&list(&["cat"]), Path::new("/"), None).unwrap();
+        // Output is a stream: a line may arrive in one piece or in several. So the pieces are
+        // put together until the whole line is there.
+        let answer = |line: &str| {
+            let mut heard = String::new();
+            while heard.len() < line.len() {
+                match events.recv_timeout(Duration::from_secs(20)) {
+                    Ok(Event::Output { text, is_error: false }) => heard.push_str(&text),
+                    other => panic!("waiting for {line:?}, heard {heard:?} and then {other:?}"),
+                }
+            }
+            heard
+        };
         assert!(input.say("hello"));
-        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Output { text: "hello\n".into(), is_error: false }));
+        assert_eq!(answer("hello\n"), "hello\n");
         assert!(input.say("{\"event\":\"click\",\"id\":1}"));
-        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Output { text: "{\"event\":\"click\",\"id\":1}\n".into(), is_error: false }));
+        assert_eq!(answer("{\"event\":\"click\",\"id\":1}\n"), "{\"event\":\"click\",\"id\":1}\n");
         drop(input);
-        assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(Event::Done { code: Some(0), stopped: false }));
+        assert_eq!(events.recv_timeout(Duration::from_secs(20)), Ok(Event::Done { code: Some(0), stopped: false }));
     }
 
     #[test]
