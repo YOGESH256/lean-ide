@@ -231,9 +231,19 @@ impl Shell {
         // The chosen template's file is gone for good. Only the default template can do
         // without a file (the built-in one stands in), so the default takes over.
         if stamp.is_none() && self.template_file != DEFAULT_FILE {
-            let gone = self.template_file.clone();
-            self.use_template(DEFAULT_FILE, window, cx);
-            self.show(format!("Template file {gone} is gone; using the default template"), true, cx);
+            let gone = std::mem::replace(&mut self.template_file, DEFAULT_FILE.to_string());
+            self.template_stamp = file_stamp(self.templates_dir.as_deref(), DEFAULT_FILE);
+            // When the default file has a mistake, this is the built-in template: the same as
+            // starting with a broken default. Nothing is saved until that file is fixed.
+            let (template, problem) = Template::load(self.templates_dir.as_deref(), DEFAULT_FILE);
+            self.take(template, window, cx);
+            self.template_file_is_broken = problem.is_some();
+            let said = match problem {
+                None => format!("Template file {gone} is gone; using the default template"),
+                Some(problem) => format!("Template file {gone} is gone, and {problem} (using the built-in template; changes are not saved)"),
+            };
+            self.show(said, true, cx);
+            self.note_choice(cx);
             return;
         }
         self.take(template, window, cx);
@@ -278,13 +288,17 @@ impl Shell {
         if self.message.is_none() {
             self.show(format!("Template: {name}"), false, cx);
         }
-        // Noted down, so the next start opens with this template.
+        self.note_choice(cx);
+    }
+
+    /// Another template is in use now: note it down, so the next start opens with it, and move
+    /// the check mark in the menu to its line.
+    fn note_choice(&mut self, cx: &mut Context<Self>) {
         if let Some(user_dir) = &self.user_dir
-            && let Err(err) = config::remember(user_dir, file)
+            && let Err(err) = config::remember(user_dir, &self.template_file)
         {
             self.show(format!("Could not note down the chosen template: {err}"), true, cx);
         }
-        // The check mark in the menu moves to the chosen line.
         menus::set(&self.template_choices, &self.template_file, cx);
     }
 
