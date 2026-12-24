@@ -174,15 +174,23 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 
 The design is proven when the same program, with no change to its code, does both of these:
 
-1. **Two languages.** Python and JavaScript each work through a pack file alone: colouring,
-   comment mark, indent, errors from the language's server, run and format.
-2. **Two real pieces of software.** Two templates turn it into two different apps that are
-   useful for real work:
-   - a code editor: file tree, editor, terminal, output, changes;
-   - a notes and tasks app: no code panels, a writing editor with the Markdown pack, and a task
-     board that comes from a plugin.
+1. **Two more languages through packs alone.** JavaScript and TypeScript each get colouring,
+   comment mark, indent, errors from the language's server, run and format from a pack file.
+   Python, which is what the editor was first built around, moves into a pack as well, so three
+   languages from two families go through the same path.
+2. **Three real pieces of software besides the code editor.** Each is a template plus a plugin,
+   and each is something people use a separate program for today:
+   - **API tester** (like Postman): write a request, send it, read the reply, keep saved requests.
+   - **Database explorer** (like pgAdmin): list tables, write SQL in the editor block, see the
+     result in a table.
+   - **Music by code**: type a few lines, hear them played, see the sound wave move.
 
-If either needs a change inside the core, the core is not generic yet.
+The code editor itself is the fourth: file tree, editor, terminal, output, changes.
+
+If any of these needs a change inside the core, the core is not generic yet.
+
+Each of the three gets its own short design when its turn comes. They are built last, after the
+plugin system, and music by code after the drawing surface, which it needs.
 
 ## Not in this design
 
@@ -229,6 +237,10 @@ that matter, and is tried by hand before the next begins.
 8. Changes block.
 9. Floating windows; the drawing surface for plugins.
 10. Windows and Linux builds checked automatically.
+11. JavaScript and TypeScript packs.
+12. API tester: template and plugin.
+13. Database explorer: template and plugin.
+14. Music by code: template and plugin.
 
 Missing basics are fitted in beside steps 1 to 5: scrollbar, find in file, new/rename/delete in
 the file tree, noticing files changed outside the editor.
