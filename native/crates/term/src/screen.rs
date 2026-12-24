@@ -119,6 +119,8 @@ pub struct Modes {
     pub mouse: bool,
     /// It wants to hear in the newer form, which can name any cell.
     pub mouse_sgr: bool,
+    /// It also wants to hear where the pointer goes while a button is held down.
+    pub mouse_drag: bool,
 }
 
 impl Modes {
@@ -130,6 +132,7 @@ impl Modes {
             wheel_as_arrows: mode.contains(TermMode::ALTERNATE_SCROLL),
             mouse: mode.intersects(TermMode::MOUSE_MODE),
             mouse_sgr: mode.contains(TermMode::SGR_MOUSE),
+            mouse_drag: mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION),
         }
     }
 }

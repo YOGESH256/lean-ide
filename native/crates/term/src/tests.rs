@@ -152,6 +152,16 @@ fn a_folder_that_is_gone_does_not_keep_the_shell_from_starting() {
 }
 
 #[test]
+fn one_program_can_take_the_place_of_the_shell() {
+    // A tool that lives in a terminal is started by itself, with its words as they are and
+    // with the list of folders it is given to look for programs in.
+    let launch = Launch::program("/bin/sh".into(), vec!["-c".into(), "printf 'said %s\\n' \"$1\"; printf 'looks in %s\\n' \"$PATH\"".into(), "tool".into(), "two words".into()], None, Some("/somewhere/bin:/bin".into()));
+    let (terminal, _events) = Terminal::start(&launch, size(100, 10)).unwrap();
+    let screen = until(&terminal, "what the program printed", |screen| screen.shows("looks in "));
+    assert_eq!(&screen.text()[..2], ["said two words", "looks in /somewhere/bin:/bin"]);
+}
+
+#[test]
 fn a_new_size_is_seen_by_the_program() {
     let (mut terminal, _events) = Terminal::start(&sh("while true; do stty size; sleep 0.1; done"), size(80, 24)).unwrap();
     until(&terminal, "the first size", |screen| screen.shows("24 80"));
@@ -307,6 +317,22 @@ fn lines_that_scroll_off_the_top_can_be_scrolled_back_to() {
     assert_eq!(terminal.snapshot().scrolled_back, 7);
     terminal.write(typed("x"));
     assert_eq!(terminal.snapshot().scrolled_back, 0);
+}
+
+#[test]
+fn a_click_reaches_a_program_that_asked_for_the_mouse() {
+    // A program that asks to hear about the mouse, reads the nine bytes of one click as they
+    // come, and prints them as plain characters.
+    let script = "stty raw -echo; printf '\\033[?1000h\\033[?1006h'; got=$(dd bs=1 count=9 2>/dev/null | od -An -c | tr -s ' \\n' ' '); stty sane; printf '\\033[?1000l'; echo \"got $got\"; sleep 600";
+    let (terminal, _events) = Terminal::start(&sh(script), size(80, 24)).unwrap();
+    until(&terminal, "the program's wish for the mouse", |screen| screen.modes.mouse && screen.modes.mouse_sgr);
+    // The third cell of the fifth row.
+    assert!(terminal.mouse(Press::Down, Mods::default(), 2, 4));
+    let screen = until(&terminal, "what the program read", |screen| screen.shows("got "));
+    assert!(screen.shows("033 [ < 0 ; 3 ; 5 M"), "the program read: {}", screen.text().join(" | "));
+    // Afterwards it no longer wants the mouse: a click is the terminal's own again.
+    until(&terminal, "the program letting go of the mouse", |screen| !screen.modes.mouse);
+    assert!(!terminal.mouse(Press::Down, Mods::default(), 2, 4));
 }
 
 #[test]
