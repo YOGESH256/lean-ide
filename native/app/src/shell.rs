@@ -26,7 +26,7 @@ use crate::Quit;
 use config::{Choice, DEFAULT_FILE, Template};
 use dock::{Axis, Kind, Node, Side};
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, ImgResourceLoader, ObjectFit, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, PromptButton, PromptLevel, Focusable, FontWeight, ImgResourceLoader, ObjectFit, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px,
     relative,
 };
 use std::path::PathBuf;
@@ -101,6 +101,11 @@ pub struct Shell {
     template_file: String,
     /// Everything the window can be, as the Kit menu lists it right now.
     template_choices: Vec<Choice>,
+    /// For a kit: what its template ran by itself ("on save") when the kit was opened, which
+    /// is what the user allowed. The template file is followed while the app runs, but a
+    /// command added there later does not run before the user was asked. None for the code
+    /// editor's own templates, which are the user's own.
+    on_allowed: Option<std::collections::BTreeMap<String, Vec<String>>>,
     /// The folder of the kit in use was taken away. The window goes back to the code editor as
     /// soon as that is possible (unsaved work holds it up); until then nothing is saved.
     kit_gone: bool,
@@ -190,9 +195,20 @@ impl Shell {
         // that does not show the editor steps aside for this run. It stays the noted choice,
         // so a start without a file opens the kit again.
         let a_file_was_named = first_tab.as_ref().is_some_and(|(_, path)| path.is_some());
-        if a_file_was_named && config::kit_of(&choice).is_some() && !was_read.3.layout.contains(EDITOR) {
-            choice = DEFAULT_FILE.to_string();
-            was_read = read(&choice);
+        let mut not_allowed = None;
+        if let (Some(dir), Some(kit)) = (&user_dir, user_dir.as_ref().and_then(|dir| config::kit_folder(dir, &choice))) {
+            if a_file_was_named && !was_read.3.layout.contains(EDITOR) {
+                choice = DEFAULT_FILE.to_string();
+                was_read = read(&choice);
+            } else if !config::what_runs(&kit).is_empty() && !config::is_allowed(Some(dir), &choice, &config::mark(&kit)) {
+                // A kit starts its programs only when the user has allowed them as they are
+                // now. One that was never asked about, or that has changed since, does not
+                // open by itself: the window opens as the code editor and says how to get to
+                // the question.
+                not_allowed = Some("The kit chosen last time has programs that are not allowed (yet, or any more): choose it in the Kit menu to see them".to_string());
+                choice = DEFAULT_FILE.to_string();
+                was_read = read(&choice);
+            }
         }
         let (templates_dir, template_file, template_stamp, mut template, problem) = was_read;
         let template_file_is_broken = problem.is_some();
@@ -270,8 +286,9 @@ impl Shell {
             None => window.focus(&focus, cx),
         }
 
-        let message = problem
-            .map(|text| format!("{text} (using the built-in template; changes are not saved)"))
+        // Why the window is not the kit of last time comes first: nothing else explains that.
+        let message = not_allowed
+            .or_else(|| problem.map(|text| format!("{text} (using the built-in template; changes are not saved)")))
             .or_else(|| skipped_settings(&template))
             // A pack or a plugin that could not be used is left out, and named.
             .or_else(|| pack_problems.first().cloned())
@@ -300,7 +317,10 @@ impl Shell {
             }
             leave
         });
-        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        if config::kit_of(&shell.choice).is_some() {
+            shell.on_allowed = Some(shell.template.on.clone());
+        }
         shell.apply_look(window, cx);
         shell.bind_keys(cx);
         shell.refresh_choices(cx);
@@ -461,6 +481,11 @@ impl Shell {
     fn take(&mut self, mut template: Template, window: &mut Window, cx: &mut Context<Self>) {
         complete(&mut template);
         self.message = skipped_settings(&template).map(|text| Message { text, is_error: true });
+        // A kit's template that now names other commands to run by itself is not followed in
+        // that: the user allowed the kit as it was.
+        if self.on_allowed.as_ref().is_some_and(|allowed| *allowed != template.on) && self.message.is_none() {
+            self.message = Some(Message { text: "The kit now names other commands to run by itself; they do not run. Choose the kit again in the Kit menu to be asked.".to_string(), is_error: true });
+        }
         self.template = template;
         self.template_file_is_broken = false;
         self.apply_look(window, cx);
@@ -559,7 +584,9 @@ impl Shell {
     /// Something happened to a file ("save"). The template may name commands to run then:
     /// each is looked up in the pack of that file and run out of sight, one after the other.
     fn happened(&mut self, event: &str, path: &std::path::Path, cx: &mut Context<Self>) {
-        let Some(names) = self.template.on.get(event).cloned() else { return };
+        // A kit runs by itself only what it ran when the user allowed it.
+        let on = self.on_allowed.as_ref().unwrap_or(&self.template.on);
+        let Some(names) = on.get(event).cloned() else { return };
         let mut requests = Vec::new();
         for name in &names {
             // Only a pack's commands run by themselves: "on save: save" would never end.
@@ -618,6 +645,18 @@ impl Shell {
                 self.show("A program is still running: stop it (Cmd+.) or let it finish before changing the kit", true, cx);
                 return;
             }
+            // A kit that brings programs is asked about before they run for the first time, and
+            // again if it ever wants to run something else than what was allowed.
+            if let Some(kit) = config::kit_folder(&user_dir, choice) {
+                let runs = config::what_runs(&kit);
+                if !runs.is_empty() {
+                    let mark = config::mark(&kit);
+                    if !config::is_allowed(Some(&user_dir), choice, &mark) {
+                        self.ask_before_running(choice.to_string(), kit, runs, mark, window, cx);
+                        return;
+                    }
+                }
+            }
             if let Err(err) = config::remember(&user_dir, choice) {
                 self.show(format!("Could not note down the choice: {err}"), true, cx);
                 return;
@@ -650,6 +689,38 @@ impl Shell {
             self.show(format!("Template: {name}"), false, cx);
         }
         self.note_choice(cx);
+    }
+
+    /// Says which programs a kit would start, and asks whether it may. "Allow" is noted down
+    /// together with a mark of the kit's programs as they are now, and the kit is then opened.
+    /// Anything else changes nothing, and the question comes again the next time the kit is
+    /// chosen.
+    fn ask_before_running(&mut self, choice: String, kit: PathBuf, runs: Vec<String>, mark: String, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.template_choices.iter().find(|known| known.file == choice).map(|known| known.name.clone()).unwrap_or_else(|| choice.clone());
+        let detail = format!(
+            "This kit is not part of the editor. Opening it starts:\n\n{}\n\nThese programs run as you and can read your files. Allowing is for the kit as it is now: if its programs change, you are asked again. Allow only a kit you trust.",
+            config::as_list(&runs)
+        );
+        // The keys must never say yes by accident. "Not now" is the cancel button: Escape
+        // answers it. No button answers Return. The keyboard's focus (the Space key) starts on
+        // the last button, which only opens the folder to look inside. "Allow" takes a click.
+        let answers = [PromptButton::cancel("Not now"), PromptButton::new("Allow"), PromptButton::new("Show the Kit's Folder")];
+        let answer = window.prompt(PromptLevel::Warning, &format!("Let the \"{name}\" kit run its programs?"), Some(&detail), &answers, cx);
+        cx.spawn_in(window, async move |shell, cx| {
+            let answer = answer.await;
+            let _ = shell.update_in(cx, |shell, window, cx| match answer {
+                Ok(1) => {
+                    let Some(user_dir) = shell.user_dir.clone() else { return };
+                    match config::allow(&user_dir, &choice, &mark) {
+                        Ok(()) => shell.use_template(&choice, window, cx),
+                        Err(err) => shell.show(format!("Could not note down the answer: {err}"), true, cx),
+                    }
+                }
+                Ok(2) => cx.open_with_system(&kit),
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     /// Something else was chosen: note it down, so the next start opens with it, and move the

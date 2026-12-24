@@ -8,3 +8,5 @@ version.workspace = true
 serde_json = "1"
 syntax = { path = "../syntax" }
 dock = { path = "../dock" }
+# The mark of a kit that was allowed to run its programs is a hash of its files.
+sha2 = "0.10"

@@ -17,10 +17,6 @@ const DEFAULT: &str = include_str!("../../../templates/default.json");
 /// such file, the built-in template stands in for it.
 pub const DEFAULT_FILE: &str = "default.json";
 
-/// Where the shell notes which template was chosen, inside the user's folder. The shell writes
-/// this file itself; it is not a settings file.
-const STATE_FILE: &str = "state.json";
-
 /// One template to choose from: the file it lives in and the name to show for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
@@ -60,16 +56,17 @@ pub fn choices(dir: Option<&Path>) -> Vec<Choice> {
 
 /// The template chosen in an earlier run, as a file name; None when nothing was noted down.
 pub fn remembered(user_dir: Option<&Path>) -> Option<String> {
-    let text = std::fs::read_to_string(user_dir?.join(STATE_FILE)).ok()?;
-    let note: Value = serde_json::from_str(&text).ok()?;
-    let choice = note.get("template")?.as_str()?;
+    let notes = crate::consent::read_state(user_dir?)?;
+    let choice = notes.get("template")?.as_str()?;
     crate::kit::is_choice(choice).then(|| choice.to_string())
 }
 
 /// Notes down which template was chosen, for the next run.
 pub fn remember(user_dir: &Path, file: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(user_dir)?;
-    std::fs::write(user_dir.join(STATE_FILE), format!("{}\n", json!({ "template": file })))
+    // The other notes in the file (which kits may run their programs) stay.
+    let mut notes = crate::consent::read_state(user_dir).unwrap_or_default();
+    notes.insert("template".to_string(), Value::from(file));
+    crate::consent::write_state(user_dir, &notes)
 }
 
 /// A template is named by a plain file name ending in `.json`: no folders in front (a name
@@ -644,6 +641,11 @@ mod tests {
         assert_eq!(remembered(None), None);
         remember(&dir, "night.json").unwrap();
         assert_eq!(remembered(Some(&dir)), Some("night.json".to_string()));
+        // A kit can be the choice; and noting a choice keeps what else is noted.
+        crate::allow(&dir, "kits/todo", "abc").unwrap();
+        remember(&dir, "kits/todo").unwrap();
+        assert_eq!(remembered(Some(&dir)), Some("kits/todo".to_string()));
+        assert!(crate::is_allowed(Some(&dir), "kits/todo", "abc"));
         // A note that points outside the templates folder, or is not a note, counts as none.
         for bad in [r#"{ "template": "../../secret.json" }"#, r#"{ "template": "a/b.json" }"#, r#"{ "template": "night" }"#, r#"{ "template": 3 }"#, "junk"] {
             std::fs::write(dir.join("state.json"), bad).unwrap();
