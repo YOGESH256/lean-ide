@@ -4,11 +4,14 @@
 //!
 //! The plugin is a Node program. Where there is no `node`, these tests say so and pass.
 
-use plugin::{FromPlugin, Id, Manifest, Shape, ToPlugin};
-use std::io::{BufRead, BufReader, Read, Write};
+mod common;
+
+use common::{Session, folder as fresh_folder, has, opened, shown};
+use plugin::{FromPlugin, Id, ToPlugin};
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -17,117 +20,25 @@ fn plugin_folder() -> PathBuf {
 }
 
 fn has_node() -> bool {
-    let found = Command::new("node").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
-    if !found {
-        eprintln!("node was not found: the API tester's plugin is not tested here");
-    }
-    found
+    has("node")
 }
 
 fn folder(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("lean-api-test-{}-{test}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    // The plugin names files by their real place (on a Mac, /tmp is another name for /private/tmp).
-    dir.canonicalize().unwrap()
+    fresh_folder("api", test)
 }
 
-/// A conversation with the plugin, run as its `plugin.json` says, with both of its blocks on
-/// screen.
-struct Session {
-    child: Child,
-    input: Option<ChildStdin>,
-    lines: mpsc::Receiver<String>,
-    said: Vec<FromPlugin>,
-}
-
-impl Session {
-    fn start(project: &Path, data: &Path) -> Session {
-        let folder = plugin_folder();
-        let manifest = Manifest::parse(&std::fs::read_to_string(folder.join("plugin.json")).unwrap()).unwrap();
-        assert_eq!(manifest.blocks.iter().map(|block| block.id.as_str()).collect::<Vec<_>>(), ["requests", "reply"]);
-        let mut child = Command::new(&manifest.start[0]).args(&manifest.start[1..]).current_dir(&folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let output = child.stdout.take().unwrap();
-        let (found, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                if found.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut session = Session { input: child.stdin.take(), child, lines, said: Vec::new() };
-        for block in ["requests", "reply"] {
-            session.tell(&ToPlugin::Start { block: block.into(), project: Some(project.to_string_lossy().into_owned()), data: Some(data.to_string_lossy().into_owned()) });
-        }
-        session
-    }
-
-    fn tell(&mut self, message: &ToPlugin) {
-        writeln!(self.input.as_mut().unwrap(), "{}", message.to_line()).unwrap();
-    }
-
-    fn click(&mut self, id: &str) {
-        self.tell(&ToPlugin::Click { id: Id::text(id), row: None, at: None, inputs: vec![] });
-    }
-
-    /// Every line the plugin writes must be a message the shell understands.
-    fn hear(&mut self, line: &str) {
-        self.said.push(FromPlugin::parse(line).unwrap_or_else(|why| panic!("the plugin wrote {line:?}, which is no message: {why}")));
-    }
-
-    /// Listens until what the plugin has said so far is `enough`.
-    fn until(&mut self, what: &str, enough: impl Fn(&[FromPlugin]) -> bool) {
-        while !enough(&self.said) {
-            let line = self.lines.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("waited in vain for {what}"));
-            self.hear(&line);
-        }
-    }
-
-    /// Closes the conversation, which is how the plugin learns that it is over (it still waits
-    /// for a reply that is on its way), and returns everything it said.
-    fn finish(mut self) -> Vec<FromPlugin> {
-        drop(self.input.take());
-        assert!(self.child.wait().unwrap().success());
-        while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(5)) {
-            self.hear(&line);
-        }
-        self.said
-    }
+/// A conversation with the plugin, with both of its blocks on screen.
+fn begin(project: &Path, data: &Path) -> Session {
+    Session::start(&plugin_folder(), project, data)
 }
 
 /// Sends the plugin the messages in one go and returns what it said.
 fn talk(project: &Path, data: &Path, messages: &[ToPlugin]) -> Vec<FromPlugin> {
-    let mut session = Session::start(project, data);
+    let mut session = begin(project, data);
     for message in messages {
         session.tell(message);
     }
     session.finish()
-}
-
-/// Every text, button label and item of what one block was last asked to show, in order.
-fn shown(said: &[FromPlugin], block: &str) -> Vec<String> {
-    fn collect(shapes: &[Shape], found: &mut Vec<String>) {
-        for shape in shapes {
-            match shape {
-                Shape::Text { text, .. } | Shape::Item { text, .. } => found.push(text.clone()),
-                Shape::Button { label, .. } => found.push(format!("[{label}]")),
-                Shape::List { items } | Shape::Group { items, .. } => collect(items, found),
-                _ => {}
-            }
-        }
-    }
-    let last = said.iter().rev().find_map(|message| match message {
-        FromPlugin::Show { block: Some(named), shapes } if named == block => Some(shapes),
-        _ => None,
-    });
-    let mut found = Vec::new();
-    collect(last.unwrap_or_else(|| panic!("the plugin never said what the {block} block shows")), &mut found);
-    found
-}
-
-fn opened(said: &[FromPlugin]) -> Vec<(String, Option<usize>)> {
-    said.iter().filter_map(|message| if let FromPlugin::Open { file, line } = message { Some((file.clone(), *line)) } else { None }).collect()
 }
 
 /// A whole HTTP answer with a JSON body.
@@ -280,7 +191,7 @@ fn every_reply_opens_as_a_file_of_its_own_with_the_servers_own_numbers() {
     std::fs::write(project.join("one.http"), format!("GET {address}/thing\n")).unwrap();
     let body_shows = |line: &'static str| move |said: &[FromPlugin]| said.iter().any(|message| matches!(message, FromPlugin::Show { block: Some(block), .. } if block == "reply")) && shown(said, "reply").iter().any(|shown| shown == line);
 
-    let mut session = Session::start(&project, &data);
+    let mut session = begin(&project, &data);
     session.click("send");
     session.until("the first reply", body_shows("  \"id\": 12345678901234567890,"));
     assert!(shown(&session.said, "reply").contains(&"  \"price\": 1.0".to_string()));
@@ -312,7 +223,7 @@ fn a_request_pasted_above_the_picked_one_is_not_sent_in_its_place() {
     let file = project.join("users.http");
     std::fs::write(&file, format!("### List the users\nGET {address}/users\n\n### Delete a user\nDELETE {address}/users/1\n")).unwrap();
 
-    let mut session = Session::start(&project, &data);
+    let mut session = begin(&project, &data);
     // "List the users" is picked (it is the first). Then another program puts a request above it.
     session.until("the list of requests", |said| said.iter().any(|message| matches!(message, FromPlugin::Status(text) if text == "2 requests")));
     // (Written beside the file and moved over it, so that the file is never seen half written.)
@@ -339,7 +250,7 @@ fn when_the_picked_request_cannot_be_found_again_nothing_is_sent() {
     let save = ToPlugin::Save { file: file.to_string_lossy().into_owned() };
     std::fs::write(&file, format!("### List the users\nGET {address}/users\n\n### Delete a user\nDELETE {address}/users/1\n")).unwrap();
 
-    let mut session = Session::start(&project, &data);
+    let mut session = begin(&project, &data);
     session.until("the list of requests", |said| said.iter().any(|message| matches!(message, FromPlugin::Status(text) if text == "2 requests")));
     // The file is seen empty for a moment, as it is while a program writes it anew, and then
     // holds other requests. The first of them must not be sent only because it is the first.
@@ -384,4 +295,25 @@ fn a_reply_too_long_for_the_screen_is_shown_in_part_and_says_so() {
     assert_eq!(reply.last().unwrap(), &format!("{} more lines are not shown. \"Open in the editor\" has all of them.", 1000 - lines));
     // No message was longer than the shell reads.
     assert!(said.iter().all(|message| !matches!(message, FromPlugin::Show { shapes, .. } if shapes.len() > 5000)));
+}
+
+#[test]
+fn without_any_folder_the_plugin_says_so_and_goes_on() {
+    if !has_node() {
+        return;
+    }
+    // Opened on the whole disk, and the editor could give the plugin no folder of its own:
+    // there is nowhere to keep requests. A request file saved somewhere is listed all the
+    // same, by its whole name, and can be sent; nothing makes the plugin give up.
+    let elsewhere = folder("nowhere");
+    let file = elsewhere.join("x.http");
+    std::fs::write(&file, "GET localhost:1/x\n").unwrap();
+    let mut session = Session::start_with(&plugin_folder(), Some(Path::new("/")), None);
+    session.until_shown("requests", "No requests yet.");
+    session.save(&file);
+    session.until_shown("requests", &file.to_string_lossy());
+    session.tell(&ToPlugin::Input { id: Id::text("new"), text: "another".into() });
+    session.until("the plugin to say why nothing was made", |said| common::status(said) == "There is no folder to keep requests in.");
+    let said = session.finish();
+    assert_eq!(&shown(&said, "requests")[1..3], [file.to_string_lossy().into_owned(), "GET  localhost:1/x".to_string()]);
 }

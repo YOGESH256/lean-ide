@@ -33,6 +33,11 @@ pub enum Problem {
     NoGit,
     /// git ran and failed, or could not be run. The text says why, in a line.
     Failed(String),
+    /// The repository's own settings name programs that git would start by itself, on every
+    /// look at what changed and on every staging. git is not asked anything until the person
+    /// has allowed them (`trust`). `programs` says what would run, a line each; `mark` stands
+    /// for exactly these settings, so that an answer holds only while they stay as they are.
+    Asks { top: PathBuf, programs: Vec<String>, mark: String },
 }
 
 impl std::fmt::Display for Problem {
@@ -41,8 +46,16 @@ impl std::fmt::Display for Problem {
             Problem::NotARepository => f.write_str("This folder is not a git repository"),
             Problem::NoGit => f.write_str("git was not found"),
             Problem::Failed(why) => f.write_str(why),
+            Problem::Asks { .. } => f.write_str("This folder's git settings name programs that git would start by itself"),
         }
     }
+}
+
+/// Allows the repository at `top` to run the programs its own settings name, as they are now:
+/// the answer to `Problem::Asks`. It holds until the app ends; whoever calls this keeps it
+/// longer if it should last.
+pub fn trust(top: &Path, mark: &str) {
+    git::trust(top, mark);
 }
 
 /// What has changed in the repository that `folder` is in: the branch, and the changed files.

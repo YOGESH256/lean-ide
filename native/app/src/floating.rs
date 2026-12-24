@@ -59,6 +59,8 @@ struct Float {
     /// Where the window really is, as far as the shell knows. Not the same as `place` for a
     /// window the template gave no place, or one that had to be brought back onto a display.
     at: Rect,
+    /// The display it is on, by the name the system knows it by; None while that is not known.
+    display: Option<String>,
 }
 
 /// The floating windows of one shell, and what the shell needs to remember for them.
@@ -139,7 +141,18 @@ impl Floats {
     /// is no other window the keyboard could be in.
     pub(crate) fn keyboard_follows(&mut self, window: &mut Window, cx: &App) {
         let other_windows = !self.open.is_empty();
-        self.keyboard.follow(other_windows, window, cx);
+        // Taking the keyboard brings a window to the front. The main window is large: brought
+        // forward it would hide the floating window the person is working in, whenever that
+        // one lies over it (a block that was just pulled out lies exactly where it was). So
+        // from such a window the main window does not take the keyboard by itself. What was
+        // asked for (a file opened from a floating file tree) is done and can be seen beside
+        // the floating window; a click into the main window brings it forward as always.
+        let in_front = cx.active_window();
+        let here = window.display(cx).and_then(|display| name_of(&display));
+        let would_hide = self.open.iter().any(|float| {
+            float.window.is_some() && float.window == in_front && float.at.overlaps(&rect_of(window.bounds())) && (float.display.is_none() || here.is_none() || float.display == here)
+        });
+        self.keyboard.follow(other_windows, would_hide, window, cx);
     }
 }
 
@@ -161,10 +174,12 @@ struct Keyboard {
 }
 
 impl Keyboard {
-    fn follow(&mut self, other_windows: bool, window: &mut Window, cx: &App) {
+    /// `would_hide`: coming to the front, this window would lie over the window the person is
+    /// working in.
+    fn follow(&mut self, other_windows: bool, would_hide: bool, window: &mut Window, cx: &App) {
         let now = window.focused(cx).map(|focused| focused.downgrade());
         let before = self.seen.replace(now.clone());
-        if takes_keyboard(before.as_ref(), &now, window.is_window_active(), other_windows) {
+        if takes_keyboard(before.as_ref(), &now, window.is_window_active(), other_windows) && !would_hide {
             window.activate_window();
         }
     }
@@ -358,7 +373,7 @@ impl Shell {
 
         self.floats.asked += 1;
         let nr = self.floats.asked;
-        self.floats.open.push(Float { nr, id: entry.block.clone(), window: None, place: entry.place, at });
+        self.floats.open.push(Float { nr, id: entry.block.clone(), window: None, place: entry.place, at, display: on.clone() });
         let shell = cx.weak_entity();
         let opening = cx.open_window(options, move |window, cx| cx.new(|cx| FloatWindow::new(block, shell, main, window, cx)));
         cx.spawn(async move |shell, cx| {
@@ -410,6 +425,7 @@ impl Shell {
         // A window that is on its way out has nothing to say any more.
         let Some(float) = self.floats.open.iter_mut().find(|float| float.id == id) else { return };
         float.at = place;
+        float.display = display.clone();
         if !self.template.set_place(id, place, display) {
             return;
         }
@@ -566,7 +582,8 @@ impl FloatWindow {
         // The block is alone here, so whatever is typed in this window is for the block.
         block.focus(window, cx);
         let mut keyboard = Keyboard::default();
-        keyboard.follow(true, window, cx);
+        // A floating window is small and is where the person looks next: it may come forward.
+        keyboard.follow(true, false, window, cx);
         Self { block, shell, main, focus: cx.focus_handle(), keyboard, _subscriptions: subscriptions }
     }
 
@@ -582,7 +599,7 @@ impl FloatWindow {
 
 impl Render for FloatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.keyboard.follow(true, window, cx);
+        self.keyboard.follow(true, false, window, cx);
         let theme = cx.global::<Theme>();
 
         let (id, main, shell) = (self.block.id().to_string(), self.main, self.shell.clone());

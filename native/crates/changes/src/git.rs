@@ -43,58 +43,86 @@ const FILTERS: &str = r"^filter\..*\.(clean|smudge|process)$";
 /// How long the guards worked out for a folder are used again. A look asks git several things
 /// in a row; the folder's settings are read once for all of them.
 const GUARDS_KEPT: Duration = Duration::from_secs(2);
+/// The repositories whose own programs the person has allowed: the top folder, and the mark
+/// of the settings that were allowed (see `Problem::Asks`).
+static TRUSTED: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+/// What was last worked out for a folder: see `guards`.
+type Stamp = Option<(u64, Option<std::time::SystemTime>)>;
+static KEPT: Mutex<Option<(PathBuf, Stamp, Instant, Result<Vec<OsString>, Problem>)>> = Mutex::new(None);
+
+/// Notes that the person allows the repository at `top` to run the programs its settings name,
+/// as they are now (`mark`). When the settings change, the mark does, and it is asked again.
+pub(crate) fn trust(top: &Path, mark: &str) {
+    if let Ok(mut trusted) = TRUSTED.lock() {
+        trusted.retain(|(folder, _)| folder != top);
+        trusted.push((top.to_path_buf(), mark.to_string()));
+    }
+    // What was worked out before the answer counts for nothing now.
+    if let Ok(mut kept) = KEPT.lock() {
+        *kept = None;
+    }
+}
 
 /// The settings put in front of everything git is asked, so that looking at a folder never
-/// starts a program that the folder itself names.
+/// starts a program that the folder itself names without the person having said yes.
 ///
 /// A repository's own settings (`.git/config`, which comes along when a folder is unpacked from
 /// an archive or copied from someone) can name programs that git starts by itself:
 ///
-/// - one to ask which files changed (`core.fsmonitor`),
-/// - "filters" that every file of some kind is run through when git compares it
-///   (`filter.<name>.clean` and the like), which a plain `git status` does,
-/// - "hooks", run when git has written its list of staged files.
+/// - one to ask which files changed (`core.fsmonitor`), and "hooks", run when git has written
+///   its list of staged files. Nothing here needs either: both are always switched off.
+/// - "filters" that every file of some kind is run through when git compares or stages it
+///   (`filter.<name>.clean` and the like), which a plain `git status` does. These cannot simply
+///   be switched off. People set them up on purpose: one such filter encrypts secret files on
+///   their way into the repository, and staging without it would store them in the clear.
 ///
-/// Each of these is switched off for the git that is started here. Filters the person has set
-/// up for themselves, for all their repositories, are theirs and stay.
+/// So a repository that names filters of its own is not asked anything until the person has
+/// allowed them (`trust`): the answer is `Problem::Asks`, which says what would run. Once
+/// allowed, git runs with them as the repository says. Filters the person has set up for
+/// themselves, for all their repositories, are theirs and were never in question.
 fn guards(folder: &Path) -> Result<Vec<OsString>, Problem> {
     // What the folder's settings file looks like now: when it changes, what was worked out
     // from it a moment ago counts for nothing.
-    type Stamp = Option<(u64, Option<std::time::SystemTime>)>;
     let stamp: Stamp = std::fs::metadata(folder.join(".git").join("config")).ok().map(|file| (file.len(), file.modified().ok()));
-    static KEPT: Mutex<Option<(PathBuf, Stamp, Instant, Vec<OsString>)>> = Mutex::new(None);
     if let Ok(kept) = KEPT.lock()
-        && let Some((of, as_it_was, when, guards)) = kept.as_ref()
+        && let Some((of, as_it_was, when, answer)) = kept.as_ref()
         && of == folder
         && *as_it_was == stamp
         && when.elapsed() < GUARDS_KEPT
     {
-        return Ok(guards.clone());
+        return answer.clone();
     }
-    let mut settings = vec!["core.fsmonitor=false".to_string(), format!("core.hooksPath={NOWHERE}")];
-    for name in own_filters(folder) {
-        // A setting is handed over as "name=value". A filter whose own name has a "=" in it
-        // cannot be named that way, so it cannot be switched off: then git is not asked at all.
-        if name.contains('=') || name.contains('\n') {
-            return Err(Problem::Failed(format!("This folder's git settings name a program to run files through, under a name that cannot be switched off ({name}). git is not asked about this folder.")));
+    let always: Vec<OsString> = ["core.fsmonitor=false".to_string(), format!("core.hooksPath={NOWHERE}")].into_iter().flat_map(|setting| [OsString::from("-c"), OsString::from(setting)]).collect();
+    let own = own_filters(folder);
+    let answer = if own.is_empty() {
+        Ok(always)
+    } else {
+        // Which repository this is: its top folder. Asking for it starts no filter.
+        let mut printed = Vec::new();
+        let mut words: Vec<&OsStr> = always.iter().map(OsString::as_os_str).collect();
+        words.extend(["rev-parse", "--show-toplevel"].map(OsStr::new));
+        let top = match run("git", folder, &words, TIME_LIMIT, &mut |bytes| printed.extend_from_slice(bytes)) {
+            Ok(()) => PathBuf::from(String::from_utf8_lossy(&printed).trim_end_matches(['\n', '\r']).to_string()),
+            Err(_) => folder.to_path_buf(),
+        };
+        let mark = mark_of(&own);
+        if TRUSTED.lock().is_ok_and(|trusted| trusted.iter().any(|(folder, allowed)| *folder == top && *allowed == mark)) {
+            Ok(always)
+        } else {
+            Err(Problem::Asks { top, programs: own.iter().map(|(setting, program)| said_plainly(setting, program)).collect(), mark })
         }
-        settings.extend(["clean", "smudge", "process"].map(|part| format!("filter.{name}.{part}=")));
-        // Without its program a filter does nothing. One marked as required would make git
-        // give up instead.
-        settings.push(format!("filter.{name}.required=false"));
-    }
-    let guards: Vec<OsString> = settings.into_iter().flat_map(|setting| [OsString::from("-c"), OsString::from(setting)]).collect();
+    };
     if let Ok(mut kept) = KEPT.lock() {
-        *kept = Some((folder.to_path_buf(), stamp, Instant::now(), guards.clone()));
+        *kept = Some((folder.to_path_buf(), stamp, Instant::now(), answer.clone()));
     }
-    Ok(guards)
+    answer
 }
 
-/// The names of the filters that the folder's own settings give a program to. Reading the
-/// settings starts nothing.
-fn own_filters(folder: &Path) -> Vec<String> {
+/// The filter settings that the folder's own settings give a program to: (setting, program).
+/// Reading the settings starts nothing.
+fn own_filters(folder: &Path) -> Vec<(String, String)> {
     let listing = |scoped: bool| -> Option<Vec<u8>> {
-        let mut args = vec!["-c", "core.fsmonitor=false", "config", "--name-only", "-z"];
+        let mut args = vec!["-c", "core.fsmonitor=false", "config", "-z"];
         if scoped {
             args.insert(3, "--show-scope");
         }
@@ -113,25 +141,47 @@ fn own_filters(folder: &Path) -> Vec<String> {
     }
 }
 
-/// Reads git's list of filter settings (pieces parted by a zero byte: with `scoped`, where a
-/// setting comes from and then its name; without, the name only) and returns the names of the
-/// filters that are not the person's own for all repositories.
-pub(crate) fn filters_of(listing: &[u8], scoped: bool) -> Vec<String> {
+/// Reads git's list of filter settings and returns those that are not the person's own for all
+/// repositories, with the program each names. An empty program is no program.
+///
+/// The list is in pieces parted by a zero byte. Each setting is its name, a line end, and its
+/// value; with `scoped`, a piece saying where the setting comes from stands in front of it.
+pub(crate) fn filters_of(listing: &[u8], scoped: bool) -> Vec<(String, String)> {
     let pieces: Vec<String> = listing.split(|byte| *byte == 0).filter(|piece| !piece.is_empty()).map(|piece| String::from_utf8_lossy(piece).into_owned()).collect();
-    let settings: Vec<(&str, &str)> = if scoped { pieces.chunks_exact(2).map(|pair| (pair[0].as_str(), pair[1].as_str())).collect() } else { pieces.iter().map(|name| ("", name.as_str())).collect() };
-    let mut names: Vec<String> = Vec::new();
+    let settings: Vec<(&str, &str)> = if scoped { pieces.chunks_exact(2).map(|pair| (pair[0].as_str(), pair[1].as_str())).collect() } else { pieces.iter().map(|setting| ("", setting.as_str())).collect() };
+    let mut found: Vec<(String, String)> = Vec::new();
     for (scope, setting) in settings {
         // "system" and "global" are the person's own settings, made outside of any folder.
         if scope == "system" || scope == "global" {
             continue;
         }
-        // "filter.<name>.clean": the name is what stands between the first and the last dot.
-        let Some(name) = setting.split_once('.').and_then(|(_, rest)| rest.rsplit_once('.')).map(|(name, _)| name) else { continue };
-        if !names.iter().any(|known| known == name) {
-            names.push(name.to_string());
+        let (name, program) = setting.split_once('\n').unwrap_or((setting, ""));
+        if !program.trim().is_empty() {
+            found.push((name.to_string(), program.to_string()));
         }
     }
-    names
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// What stands for a set of filter settings: the same settings give the same mark, and any
+/// change to a name or a program gives another.
+fn mark_of(settings: &[(String, String)]) -> String {
+    settings.iter().map(|(setting, program)| format!("{}:{setting}={}:{program}", setting.len(), program.len())).collect::<Vec<_>>().join("\n")
+}
+
+/// One filter setting in words: `filter.secrets.clean` naming `git-crypt clean` reads
+/// "git-crypt clean (for files marked "secrets", on their way in)".
+fn said_plainly(setting: &str, program: &str) -> String {
+    let (name, part) = setting.split_once('.').and_then(|(_, rest)| rest.rsplit_once('.')).unwrap_or((setting, ""));
+    let when = match part {
+        "clean" => "on their way into the repository",
+        "smudge" => "on their way out of it",
+        _ => "both ways",
+    };
+    let program: String = program.chars().take(200).collect();
+    format!("{program}   (for files marked \"{name}\", {when})")
 }
 
 /// `ask`, with the program's name and the time it gets left open (for the tests).

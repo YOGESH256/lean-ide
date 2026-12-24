@@ -21,6 +21,12 @@ pub struct Session {
 impl Session {
     /// Starts the plugin in `folder` and tells it that each of its blocks is on screen.
     pub fn start(folder: &Path, project: &Path, data: &Path) -> Session {
+        Session::start_with(folder, Some(project), Some(data))
+    }
+
+    /// The same, for a window that is about no folder, or a plugin that could be given no
+    /// folder of its own.
+    pub fn start_with(folder: &Path, project: Option<&Path>, data: Option<&Path>) -> Session {
         let manifest = Manifest::parse(&std::fs::read_to_string(folder.join("plugin.json")).unwrap()).unwrap();
         // A plugin that would make itself heard or seen outside the conversation (play a sound)
         // is told that this is a test.
@@ -36,7 +42,7 @@ impl Session {
         });
         let mut session = Session { input: child.stdin.take(), child, lines, said: Vec::new() };
         for block in &manifest.blocks {
-            session.tell(&ToPlugin::Start { block: block.id.clone(), project: Some(project.to_string_lossy().into_owned()), data: Some(data.to_string_lossy().into_owned()) });
+            session.tell(&ToPlugin::Start { block: block.id.clone(), project: project.map(|project| project.to_string_lossy().into_owned()), data: data.map(|data| data.to_string_lossy().into_owned()) });
         }
         session
     }
