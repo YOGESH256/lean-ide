@@ -53,7 +53,9 @@ pub fn status(folder: &Path) -> Result<Status, Problem> {
     let mut reader = status::Reader::default();
     // New files are listed one by one, also inside a new folder ("all"): each one can then
     // be looked at and staged on its own.
-    let args = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"].map(OsStr::new);
+    // A repository inside this one (a "submodule") is not looked into: git would start another
+    // git there, under that repository's own settings, which the guards in `git::ask` do not reach.
+    let args = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=all"].map(OsStr::new);
     git::ask(folder, &args, &mut |bytes| reader.push(bytes))?;
     let mut status = reader.finish();
     status.top = top;
@@ -88,7 +90,7 @@ pub fn diff(top: &Path, entry: &Entry, staged: bool) -> Result<Diff, Problem> {
     }
     // The answer must not depend on the user's settings for colours or for outside programs
     // that compare or convert files (and looking must not start such programs).
-    let mut args: Vec<&OsStr> = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames"].map(OsStr::new).to_vec();
+    let mut args: Vec<&OsStr> = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--ignore-submodules=all"].map(OsStr::new).to_vec();
     if staged {
         args.push(OsStr::new("--cached"));
     }
@@ -123,7 +125,9 @@ pub fn unstage(top: &Path, entry: &Entry) -> Result<(), Problem> {
         ["restore", "--staged", "--"].map(OsStr::new).to_vec()
     };
     // A rename is staged as two things, the old name gone and the new name there: both go.
-    if let Some(was) = &entry.was {
+    // Only a rename: a copy names the file it was copied from too, and that file must stay
+    // staged as it is (taking it out would stage its deletion).
+    if let Some(was) = entry.was.as_ref().filter(|_| entry.staged == Some(Change::Renamed)) {
         args.push(was.as_os_str());
     }
     args.push(entry.path.as_os_str());

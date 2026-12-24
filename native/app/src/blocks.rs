@@ -28,6 +28,11 @@ pub enum Command {
     Stop,
     /// A command of the language in front, by its name in the pack: "run", "format".
     Pack(String),
+    /// Another block asks for this file to be opened, at this line when one is named.
+    OpenPath(PathBuf, Option<usize>),
+    /// A program that was run has ended: it may have changed files, and what waited for it
+    /// can go on.
+    ProgramEnded,
 }
 
 /// How strongly a status bar entry should stand out.

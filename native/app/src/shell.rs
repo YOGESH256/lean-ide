@@ -160,6 +160,14 @@ impl Shell {
                 Note::ShowBlock(id) => shell.bring_in(id, cx),
                 // Something happened that the template may have commands for.
                 Note::FileSaved(path) => shell.happened("save", &path.clone(), cx),
+                // What one block asks of the others is handed on by the shell, which knows
+                // the window each block is in. Afterwards, not now: a note is posted from the
+                // middle of some window's work, and another window cannot be reached from there.
+                Note::OpenFile(path, line) => {
+                    let command = Command::OpenPath(path.clone(), *line);
+                    cx.defer(move |cx| crate::menus::with_shell(cx, move |shell, window, cx| shell.hand_on(command, window, cx)));
+                }
+                Note::CommandDone => cx.defer(|cx| crate::menus::with_shell(cx, |shell, window, cx| shell.hand_on(Command::ProgramEnded, window, cx))),
                 _ => {}
             }),
         ];
@@ -932,6 +940,20 @@ impl Shell {
             self.quiet.update(cx, |quiet, cx| quiet.stop(cx));
         }
         cx.notify();
+    }
+
+    /// Hands on to the blocks what one of them asked of the others, each in the window it is
+    /// in. A file to open goes to the first block that opens files, which is then put where
+    /// it can be seen; that a program has ended is told to all of them, on screen or not.
+    pub(crate) fn hand_on(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        for block in self.blocks.clone() {
+            if self.floats.offer(&block, command.clone(), window, cx) {
+                self.bring_in(block.id(), cx);
+                self.template.layout.show(block.id());
+                cx.notify();
+                break;
+            }
+        }
     }
 
     /// Cmd+Q: refuses once while any block has unsaved work.
