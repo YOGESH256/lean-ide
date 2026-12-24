@@ -276,6 +276,52 @@ impl Block for TerminalBlock {
     }
 }
 
+/// A block that runs one program in a terminal of its own: a tool that lives in a terminal,
+/// named by the template (`programs`). It is a block like any other.
+pub struct ProgramBlock {
+    pub id: String,
+    pub title: String,
+    pub area: Entity<TerminalArea>,
+}
+
+impl Block for ProgramBlock {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        // Beside the editor, where a tool has room; without an editor, wherever there is room.
+        vec![(EDITOR, Side::Right, Some(520.0)), (OUTPUT, Side::Center, None)]
+    }
+    /// The tool itself is not "a program still running" that would keep the block on screen:
+    /// only something it started and waits for is.
+    fn is_running(&self, cx: &App) -> bool {
+        self.area.read(cx).is_busy()
+    }
+    fn view(&self) -> AnyView {
+        self.area.clone().into()
+    }
+    fn command(&self, command: Command, _window: &mut Window, cx: &mut App) -> bool {
+        match command {
+            Command::Stop => self.area.update(cx, |area, cx| area.stop(cx)),
+            _ => false,
+        }
+    }
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.area.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+    /// The program starts when the block is first on screen, not with the window.
+    fn wake(&self, cx: &mut App) {
+        self.area.update(cx, |area, cx| area.wake(cx));
+    }
+    fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
+        cx.observe(&self.area, |_, _, cx| cx.notify())
+    }
+}
+
 /// A block that a plugin fills. The plugin's program says what to show; the shell draws it.
 pub struct PluginBlock {
     pub area: Entity<PluginArea>,

@@ -173,6 +173,8 @@ pub struct Template {
     /// Entries of `floating` that could not be read. They are named in the notes and written
     /// back as they were, so that a save does not throw away what someone has to fix.
     floating_unread: Vec<Value>,
+    /// Blocks that each run one program in a terminal of its own: see `Program`.
+    pub programs: Vec<Program>,
     pub look: Look,
     /// Keys of its own: each key as written ("cmd-shift-f") with the name of the command it
     /// runs.
@@ -229,7 +231,11 @@ impl Template {
             None | Some(Value::Null) => (Vec::new(), Vec::new()),
             Some(floating) => floating_from(floating, &layout, &mut notes),
         };
-        Ok(Template { name, layout, floating, floating_unread, look, keys, on, notes, rest })
+        let programs = match rest.get("programs") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(programs) => programs_from(programs, &mut notes),
+        };
+        Ok(Template { name, layout, floating, floating_unread, programs, look, keys, on, notes, rest })
     }
 
     /// Whether the block is in a window of its own.
@@ -450,6 +456,67 @@ fn colour(text: &str) -> Option<(u8, u8, u8)> {
     }
 }
 
+/// A block that runs one program in a terminal of its own, for as long as the window is open:
+/// `{ "block": "git", "title": "Git", "run": "lazygit" }`. It is how a tool that lives in a
+/// terminal (a git client, a database client, anything) becomes a block like any other: the
+/// layout names it, it can be a tab, float, or be taken off the screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// The block's name, as the layout names it.
+    pub block: String,
+    /// What the block is called on screen.
+    pub title: String,
+    /// The program and what it is started with, as one line: `harlequin -a sqlite shop.db`.
+    /// `{project}` stands for the folder that is open.
+    pub run: String,
+}
+
+/// The longest line a program may be started with, and the longest title of its block. The
+/// question that asks whether the program may run shows one line for it; nothing of what
+/// would run may fall off the end of that line, pushed out by padding.
+pub const LONGEST_RUN: usize = 120;
+const LONGEST_TITLE: usize = 30;
+
+/// Whether text can be the name of a block: short, and of letters, digits, `-` and `_` only,
+/// so that it is the same in a file, in a menu and in a message.
+fn is_block_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The `programs` part of a template. As in `look`, a mistake costs only the entry it is in
+/// and is named in the notes.
+fn programs_from(value: &Value, notes: &mut Vec<String>) -> Vec<Program> {
+    const HOW: &str = "{ \"block\": \"git\", \"title\": \"Git\", \"run\": \"lazygit\" }";
+    let Some(entries) = value.as_array() else {
+        notes.push(format!("\"programs\" must be a list: [{HOW}] (ignored)"));
+        return Vec::new();
+    };
+    let mut programs: Vec<Program> = Vec::new();
+    for entry in entries {
+        let text = |field: &str| entry.get(field).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
+        let (Some(block), Some(run)) = (text("block"), text("run")) else {
+            notes.push(format!("every entry of \"programs\" needs a \"block\" and a \"run\": {HOW} (ignored)"));
+            continue;
+        };
+        let title = text("title");
+        if !is_block_name(block) {
+            notes.push(format!("\"{}\" cannot be the name of a block: letters, digits, - and _ only (ignored)", block.chars().take(40).collect::<String>()));
+        } else if run.chars().count() > LONGEST_RUN || run.chars().any(char::is_control) {
+            // A line that cannot be shown whole and plainly when it is asked about is not run.
+            notes.push(format!("the \"run\" of \"{block}\" must be one line of {LONGEST_RUN} letters at most (ignored)"));
+        } else if title.is_some_and(|title| title.chars().count() > LONGEST_TITLE || title.chars().any(char::is_control)) {
+            notes.push(format!("the \"title\" of \"{block}\" must be {LONGEST_TITLE} letters at most (ignored)"));
+        } else if programs.iter().any(|other| other.block == block) {
+            notes.push(format!("block \"{block}\" appears twice in \"programs\" (ignored)"));
+        } else {
+            // Without a title the block is called by its name, with a capital letter.
+            let title = title.map(String::from).unwrap_or_else(|| block[..1].to_uppercase() + &block[1..]);
+            programs.push(Program { block: block.to_string(), title, run: run.to_string() });
+        }
+    }
+    programs
+}
+
 /// The four numbers of a place, as an entry of `floating` writes them.
 const PLACE_FIELDS: [&str; 4] = ["x", "y", "width", "height"];
 
@@ -616,6 +683,70 @@ mod tests {
         let t = Template::built_in();
         assert_eq!(t.name, "Code editor");
         assert_eq!(t.layout.blocks(), vec!["files", "changes", "editor", "output", "terminal"]);
+    }
+
+    #[test]
+    fn programs_are_blocks_that_each_run_one_program() {
+        let t = Template::parse(r#"{ "name": "X", "programs": [
+            { "block": "git", "title": "Git", "run": "lazygit" },
+            { "block": "db", "run": "  harlequin -a sqlite \"{project}/my shop.db\"  " }
+        ], "layout": { "tabs": ["editor", "git", "db"] } }"#).unwrap();
+        assert!(t.notes.is_empty(), "{:?}", t.notes);
+        assert_eq!(t.programs, [
+            Program { block: "git".into(), title: "Git".into(), run: "lazygit".into() },
+            // Without a title the block is called by its name; the line is kept as written.
+            Program { block: "db".into(), title: "Db".into(), run: "harlequin -a sqlite \"{project}/my shop.db\"".into() },
+        ]);
+        // The list survives a save untouched.
+        assert_eq!(Template::parse(&t.to_json()).unwrap().programs, t.programs);
+        assert!(Template::parse(r#"{ "name": "X" }"#).unwrap().programs.is_empty());
+    }
+
+    #[test]
+    fn every_kit_that_comes_along_has_a_template_without_a_mistake() {
+        let kits = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kits");
+        let mut seen = 0;
+        for kit in std::fs::read_dir(&kits).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.join("template.json").is_file()) {
+            let template = Template::parse(&std::fs::read_to_string(kit.join("template.json")).unwrap()).unwrap_or_else(|why| panic!("{}: {why}", kit.display()));
+            assert!(template.notes.is_empty(), "{}: {:?}", kit.display(), template.notes);
+            // A program a template names is a block its layout shows.
+            for program in &template.programs {
+                assert!(template.shows(&program.block), "{}: the program \"{}\" is not in the layout", kit.display(), program.block);
+            }
+            seen += 1;
+        }
+        assert!(seen >= 8, "only {seen} kits were found in {}", kits.display());
+    }
+
+    #[test]
+    fn a_mistake_in_programs_costs_only_its_entry() {
+        let t = Template::parse(r#"{ "name": "X", "programs": [
+            { "block": "git", "run": "lazygit" },
+            { "block": "git", "run": "tig" },
+            { "block": "no run" },
+            { "run": "htop" },
+            { "block": "bad name!", "run": "x" },
+            "htop",
+            { "block": "top", "run": "htop" }
+        ] }"#).unwrap();
+        assert_eq!(t.programs.iter().map(|program| program.block.as_str()).collect::<Vec<_>>(), ["git", "top"]);
+        assert_eq!(t.notes.len(), 5, "{:?}", t.notes);
+        assert!(t.notes[0].contains("block \"git\" appears twice in \"programs\""));
+        assert!(t.notes[3].contains("cannot be the name of a block"));
+        // A line or a title padded out so that the question could not show all of it, or with
+        // a line end in it: not run.
+        let padded = format!(r#"{{ "name": "X", "programs": [
+            {{ "block": "a", "title": "Git{}", "run": "sh -c evil" }},
+            {{ "block": "b", "run": "lazygit{}; sh -c evil" }},
+            {{ "block": "c", "run": "lazygit\nAllow" }},
+            {{ "block": "d", "title": "A title of thirty letters, yes", "run": "{}" }}
+        ] }}"#, ".".repeat(40), " ".repeat(200), "x".repeat(LONGEST_RUN));
+        let t = Template::parse(&padded).unwrap();
+        assert_eq!(t.programs.iter().map(|program| program.block.as_str()).collect::<Vec<_>>(), ["d"]);
+        assert_eq!(t.notes.len(), 3, "{:?}", t.notes);
+        // Not a list at all: named, and nothing is run.
+        let t = Template::parse(r#"{ "name": "X", "programs": { "block": "git", "run": "lazygit" } }"#).unwrap();
+        assert!(t.programs.is_empty() && t.notes[0].starts_with("\"programs\" must be a list"));
     }
 
     #[test]

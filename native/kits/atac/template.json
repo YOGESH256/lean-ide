@@ -1,0 +1,14 @@
+{
+  "name": "API with atac",
+  "look": { "accent": "#f59e0b" },
+  "programs": [
+    { "block": "api", "title": "API", "run": "atac -d {project}" }
+  ],
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["files"], "size": 200 },
+      { "tabs": ["api"] }
+    ]
+  }
+}

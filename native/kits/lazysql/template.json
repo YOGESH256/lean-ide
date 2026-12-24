@@ -1,0 +1,14 @@
+{
+  "name": "SQL with lazysql",
+  "look": { "accent": "#38bdf8" },
+  "programs": [
+    { "block": "sql", "title": "SQL", "run": "lazysql" }
+  ],
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["files"], "size": 200 },
+      { "tabs": ["sql"] }
+    ]
+  }
+}
