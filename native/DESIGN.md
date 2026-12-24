@@ -611,6 +611,52 @@ It ran into the same four walls as the API tester (the plugin does not know the 
 or the cursor, a key cannot press Run, unsaved text is not seen, plugin text has one font),
 and one more: a table's columns all get the same width, whatever is in them.
 
+## The music by code kit
+
+The third piece of software that is not a code editor, and the one that needs the drawing
+surface. It lives in `kits/music/`:
+
+```
+music/
+  kit.json
+  template.json          the editor on the left, the player on the right
+  packs/song.json        colours for .song files
+  plugins/music/
+    plugin.json          one block, "player"; started with: python3 -u music.py
+    music.py             the program (Python, nothing to install)
+```
+
+- **A song is a few lines of text** in a `.song` file:
+
+  ```
+  // Twinkle, twinkle
+  tempo 110
+  wave triangle
+
+  lead: c4 c4 g4 g4 | a4 a4 g4:2
+  bass: c3:2 e3:2   | f3:2 e3:2
+  ```
+
+  A line that begins with a name and a colon is a voice; lines with the same name follow one
+  another, and different voices sound together. A note is a letter from a to g with its octave
+  (`c4` is the middle c), `#` raises it and `b` lowers it, `:2` makes it two beats long, `-` is
+  a rest, `[c4 e4 g4]` is a chord. `tempo`, `volume` and `wave` (sine, square, saw, triangle)
+  are the settings.
+- **The player block** draws the song: every note a bar, later notes further right, higher
+  notes higher up, each voice in a colour of the look. Under them, the sound itself.
+- **Play makes the sound.** The plugin works out every moment of it (22,050 numbers for each
+  second), writes them to a sound file, and hands the file to the program the system has for
+  playing sound (`afplay` on a Mac, `paplay` or `aplay` on Linux). While it plays, a line
+  moves through the notes and the wave under them is the sound of that very moment. A click
+  into the picture plays from there.
+- A mistake names its line and what would be right ("h4" is not a note...). A song may be up
+  to three minutes long.
+- The plugin never plays anything by itself: only Play and a click into the picture do.
+
+It is the first kit to use a drawing and a click with its place in it. It met the same walls
+as the other two, and one of its own: the picture moves because the plugin sends it anew eight
+times a second, all of it. A way to move one mark of a drawing would be lighter.
+
 ## Not in this design
 
 - Tickets and agents. They come later and need only what is already here: a terminal block,
@@ -736,6 +782,7 @@ that matter, and is tried by hand before the next begins.
 13. Database explorer kit.
     **Done** for SQLite, with no change inside the core: see "The database explorer kit" above.
 14. Music by code kit.
+    **Done**, with no change inside the core: see "The music by code kit" above.
 
 Missing basics are fitted in beside steps 1 to 5: scrollbar, find in file, new/rename/delete in
 the file tree, noticing files changed outside the editor.

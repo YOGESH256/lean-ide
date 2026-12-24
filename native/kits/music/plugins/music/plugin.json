@@ -1,0 +1,5 @@
+{
+  "name": "music",
+  "blocks": [{ "id": "player", "title": "Player" }],
+  "start": ["python3", "-u", "music.py"]
+}
