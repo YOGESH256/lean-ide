@@ -26,7 +26,7 @@ use crate::Quit;
 use config::{Choice, DEFAULT_FILE, Template};
 use dock::{Axis, Kind, Node, Side};
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, ImgResourceLoader, ObjectFit, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, PromptLevel, Focusable, FontWeight, ImgResourceLoader, ObjectFit, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px,
     relative,
 };
 use std::path::PathBuf;
@@ -185,6 +185,17 @@ impl Shell {
             complete(&mut template);
             (templates_dir, template_file, stamp, template, problem)
         };
+        // A kit starts its programs only when the user has allowed exactly what it would start
+        // now. One that was never asked about, or that has changed since, does not open by
+        // itself: the window opens as the code editor and says how to get to the question.
+        let mut not_allowed = None;
+        if let (Some(dir), Some(kit)) = (&user_dir, user_dir.as_ref().and_then(|dir| config::kit_folder(dir, &choice))) {
+            let runs = config::what_runs(&kit);
+            if !runs.is_empty() && !config::is_allowed(Some(dir), &choice, &config::mark(&runs)) {
+                not_allowed = Some("The kit chosen last time wants to run programs that were not allowed: choose it in the Kit menu to see them".to_string());
+                choice = DEFAULT_FILE.to_string();
+            }
+        }
         let mut was_read = read(&choice);
         // A file was named when the app was started: that is a wish for the code editor. A kit
         // that does not show the editor steps aside for this run. It stays the noted choice,
@@ -273,6 +284,7 @@ impl Shell {
         let message = problem
             .map(|text| format!("{text} (using the built-in template; changes are not saved)"))
             .or_else(|| skipped_settings(&template))
+            .or(not_allowed)
             // A pack or a plugin that could not be used is left out, and named.
             .or_else(|| pack_problems.first().cloned())
             .or_else(|| plugin_problems.first().cloned())
@@ -618,6 +630,16 @@ impl Shell {
                 self.show("A program is still running: stop it (Cmd+.) or let it finish before changing the kit", true, cx);
                 return;
             }
+            // A kit that brings programs is asked about before they run for the first time, and
+            // again if it ever wants to run something else than what was allowed.
+            if let Some(kit) = config::kit_folder(&user_dir, choice) {
+                let runs = config::what_runs(&kit);
+                let mark = config::mark(&runs);
+                if !runs.is_empty() && !config::is_allowed(Some(&user_dir), choice, &mark) {
+                    self.ask_before_running(choice.to_string(), runs, mark, window, cx);
+                    return;
+                }
+            }
             if let Err(err) = config::remember(&user_dir, choice) {
                 self.show(format!("Could not note down the choice: {err}"), true, cx);
                 return;
@@ -650,6 +672,30 @@ impl Shell {
             self.show(format!("Template: {name}"), false, cx);
         }
         self.note_choice(cx);
+    }
+
+    /// Says which programs a kit would start, and asks whether it may. "Allow" is noted down
+    /// together with a mark of what was shown, and the kit is then opened. Anything else
+    /// changes nothing, and the question comes again the next time the kit is chosen.
+    fn ask_before_running(&mut self, choice: String, runs: Vec<String>, mark: String, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.template_choices.iter().find(|known| known.file == choice).map(|known| known.name.clone()).unwrap_or_else(|| choice.clone());
+        let list = runs.iter().map(|line| format!("•  {line}")).collect::<Vec<_>>().join("\n");
+        let detail = format!("This kit is not part of the editor. Opening it starts:\n\n{list}\n\nThese programs run as you and can read your files. Allow only a kit you trust.");
+        // "Not now" comes first, so that it is what Return answers.
+        let answer = window.prompt(PromptLevel::Warning, &format!("Let the \"{name}\" kit run its programs?"), Some(&detail), &["Not now", "Allow"], cx);
+        cx.spawn_in(window, async move |shell, cx| {
+            if answer.await != Ok(1) {
+                return;
+            }
+            let _ = shell.update_in(cx, |shell, window, cx| {
+                let Some(user_dir) = shell.user_dir.clone() else { return };
+                match config::allow(&user_dir, &choice, &mark) {
+                    Ok(()) => shell.use_template(&choice, window, cx),
+                    Err(err) => shell.show(format!("Could not note down the answer: {err}"), true, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     /// Something else was chosen: note it down, so the next start opens with it, and move the

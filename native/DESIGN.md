@@ -68,8 +68,8 @@ todo/
   program is run) puts itself on screen.
 - A kit without a `template.json` is not offered yet (one that only adds a language is to
   come).
-- Still to do: the first time a kit's programs would run, the shell shows what they are and
-  asks (see Safety).
+- The first time a kit that brings programs is chosen, the shell lists what it would start
+  and asks (see Safety).
 
 ## The core (the shell)
 
@@ -308,6 +308,15 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
   asks. Saying no leaves the block empty with a note; nothing else breaks.
 - What you put into `~/.lean/` yourself is trusted.
 
+How it works today, for kits: choosing a kit that brings programs (plugins, or packs with a
+language server or commands) shows the list of what it would start, with "Not now" as the
+answer of the Return key. "Allow" is noted in `~/.lean/state.json` together with a mark of
+that list. The kit then opens without a question, until it wants to start anything else:
+then the list is shown again. A kit that was the last choice but is not allowed (any more)
+does not open by itself at the next start; the window opens as the code editor and says so.
+The user's own plugins in `~/.lean/plugins/` are not asked about. A project's `.lean/`
+folder is not read yet.
+
 ## How we know it works
 
 The design is proven when the same program, with no change to its code, does both of these:
@@ -420,11 +429,11 @@ that matter, and is tried by hand before the next begins.
    than 30 seconds is stopped and reported. A file changed by a program that is still
    writing is believed only when two looks, a moment apart, find the same file.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
-   **Done, except asking first.** Plugins are started and talked to, and their shapes are
-   drawn natively in the template's look. Kits are read from `~/.lean/kits/`, chosen from the
-   Kit menu, and show only the blocks their template names. The sample is the To do kit
-   (`native/kits/todo`): a template naming one block, and a plugin of about 100 lines of
-   Python. Still to do: asking before something new runs for the first time.
+   **Done.** Plugins are started and talked to, and their shapes are drawn natively in the
+   template's look. Kits are read from `~/.lean/kits/`, chosen from the Kit menu, and show
+   only the blocks their template names. Before a kit's programs run for the first time, the
+   shell lists them and asks. The sample is the To do kit (`native/kits/todo`): a template
+   naming one block, and a plugin of about 100 lines of Python.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.
 8. Changes block.
