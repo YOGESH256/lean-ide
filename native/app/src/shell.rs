@@ -154,6 +154,21 @@ pub struct Shell {
 const ASK_AGAIN_WITHIN: Duration = Duration::from_secs(6);
 const QUIT_HINT: &str = "Unsaved changes: save (Cmd+S), or quit or close again to discard them";
 
+/// The programs a window may start in blocks: those of its template, when the user has allowed
+/// them exactly as they are now. None when they were not allowed (never asked about, or
+/// changed since): then none of them is started. A kit's programs are part of what the kit
+/// was allowed for; a template of the user's own has an answer of its own.
+fn allowed_programs(user_dir: Option<&std::path::Path>, choice: &str, kit: Option<&std::path::Path>, programs: &[config::Program]) -> Option<Vec<config::Program>> {
+    if programs.is_empty() {
+        return Some(Vec::new());
+    }
+    let mark = match kit {
+        Some(kit) => config::mark(kit),
+        None => config::programs_mark(programs),
+    };
+    config::is_allowed(user_dir, choice, &mark).then(|| programs.to_vec())
+}
+
 impl Shell {
     /// `first_tab` is the text and path of a file to show at once, if any.
     pub fn new(root: Option<PathBuf>, first_tab: Option<(String, Option<PathBuf>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -281,7 +296,16 @@ impl Shell {
         let mut plugin_problems = Vec::new();
         // Blocks that each run one program in a terminal of its own, as the template says.
         // The program starts when its block is first on screen.
-        let programs = template.programs.clone();
+        // The last look before anything is started: only programs that were allowed as they
+        // are now. (The choice may have fallen back to the default template above, and the
+        // default template is a file like any other: it can name programs too.)
+        let programs = match allowed_programs(user_dir.as_deref(), &choice, kit_dir.as_deref(), &template.programs) {
+            Some(programs) => programs,
+            None => {
+                not_allowed.get_or_insert_with(|| "This template starts programs that are not allowed (yet, or any more): choose it in the Kit menu to see them".to_string());
+                Vec::new()
+            }
+        };
         for program in &programs {
             if taken.contains(&program.block) {
                 plugin_problems.push(format!("The template's program \"{}\" has the name of a block that is there already, so it is left out", program.block));
@@ -1193,4 +1217,40 @@ fn file_stamp(dir: Option<&std::path::Path>, file: &str) -> Option<(SystemTime, 
 fn stamp_of(path: &std::path::Path) -> Option<(SystemTime, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_starts_only_programs_that_were_allowed_as_they_are_now() {
+        let home = std::env::temp_dir().join(format!("lean-shell-programs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let program = |run: &str| config::Program { block: "x".into(), title: "X".into(), run: run.into() };
+        let wanted = vec![program("lazygit")];
+
+        // A template without programs starts none, and needs no answer.
+        assert_eq!(allowed_programs(Some(&home), "default.json", None, &[]), Some(Vec::new()));
+        // The default template is a file like any other: programs it names were never asked
+        // about, so none is started. (Falling back to it must not start them either.)
+        assert_eq!(allowed_programs(Some(&home), "default.json", None, &wanted), None);
+        assert_eq!(allowed_programs(None, "default.json", None, &wanted), None);
+        // Allowed as they are now: started.
+        config::allow(&home, "default.json", &config::programs_mark(&wanted)).unwrap();
+        assert_eq!(allowed_programs(Some(&home), "default.json", None, &wanted), Some(wanted.clone()));
+        // Another line under the same name, or the same line in another template: not allowed.
+        assert_eq!(allowed_programs(Some(&home), "default.json", None, &[program("sh -c evil")]), None);
+        assert_eq!(allowed_programs(Some(&home), "other.json", None, &wanted), None);
+
+        // A kit's programs are allowed with the kit, by the kit's own mark.
+        let kit = home.join("kits").join("git");
+        std::fs::create_dir_all(&kit).unwrap();
+        std::fs::write(kit.join("template.json"), r#"{ "name": "Git", "programs": [{ "block": "x", "title": "X", "run": "lazygit" }], "layout": { "tabs": ["x"] } }"#).unwrap();
+        assert_eq!(allowed_programs(Some(&home), "kits/git", Some(&kit), &wanted), None);
+        config::allow(&home, "kits/git", &config::mark(&kit)).unwrap();
+        assert_eq!(allowed_programs(Some(&home), "kits/git", Some(&kit), &wanted), Some(wanted));
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

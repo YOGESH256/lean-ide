@@ -75,7 +75,9 @@ fn programs_of(kit: &Path) -> Vec<crate::Program> {
 /// The programs of a template as lines for the question: what would be started, and under
 /// which name it shows.
 pub fn programs_lines(programs: &[crate::Program]) -> Vec<String> {
-    programs.iter().map(|program| readable(&format!("block \"{}\": {}", program.title, program.run))).collect()
+    // What would run comes first and is always whole: a line is cut after 160 letters, and
+    // a program's line has 120 at the most (longer ones are not read from the template).
+    programs.iter().map(|program| readable(&format!("{}   (in the block \"{}\")", program.run, program.title))).collect()
 }
 
 /// A mark for a template's programs: the same programs give the same mark, any change to a
@@ -248,11 +250,11 @@ mod tests {
         let template = |run: &str| std::fs::write(kit.join("template.json"), format!(r#"{{ "name": "Git", "programs": [{{ "block": "git", "title": "Git", "run": "{run}" }}], "layout": {{ "tabs": ["git"] }} }}"#)).unwrap();
         template("lazygit");
         // A kit with nothing but a template that starts a program still asks.
-        assert_eq!(what_runs(&kit), ["block \"Git\": lazygit"]);
+        assert_eq!(what_runs(&kit), ["lazygit   (in the block \"Git\")"]);
         let before = mark(&kit);
         // Another program under the same name is another kit, as far as the answer goes.
         template("sh -c evil");
-        assert_eq!(what_runs(&kit), ["block \"Git\": sh -c evil"]);
+        assert_eq!(what_runs(&kit), ["sh -c evil   (in the block \"Git\")"]);
         assert_ne!(mark(&kit), before);
         let _ = std::fs::remove_dir_all(&kit);
     }
@@ -267,7 +269,11 @@ mod tests {
         // Where one piece ends and the next begins is part of the mark.
         assert_ne!(programs_mark(&[program("a", "bc", "d")]), programs_mark(&[program("ab", "c", "d")]));
         // A line cannot reshape the question: what would break out of it is made visible.
-        assert_eq!(programs_lines(&[program("x", "X", "a\nAllow everything")]), ["block \"X\": a\u{fffd}Allow everything"]);
+        assert_eq!(programs_lines(&[program("x", "X", "a\nAllow everything")]), ["a\u{fffd}Allow everything   (in the block \"X\")"]);
+        // The longest line a template may hold is shown whole, with the block's name after it.
+        let longest = "x".repeat(crate::template::LONGEST_RUN);
+        let line = &programs_lines(&[program("x", "A title of thirty letters, yes", &longest)])[0];
+        assert!(line.starts_with(&format!("{longest}   (in the block")), "{line}");
     }
 
     #[test]

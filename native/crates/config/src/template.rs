@@ -471,6 +471,12 @@ pub struct Program {
     pub run: String,
 }
 
+/// The longest line a program may be started with, and the longest title of its block. The
+/// question that asks whether the program may run shows one line for it; nothing of what
+/// would run may fall off the end of that line, pushed out by padding.
+pub const LONGEST_RUN: usize = 120;
+const LONGEST_TITLE: usize = 30;
+
 /// Whether text can be the name of a block: short, and of letters, digits, `-` and `_` only,
 /// so that it is the same in a file, in a menu and in a message.
 fn is_block_name(name: &str) -> bool {
@@ -492,13 +498,19 @@ fn programs_from(value: &Value, notes: &mut Vec<String>) -> Vec<Program> {
             notes.push(format!("every entry of \"programs\" needs a \"block\" and a \"run\": {HOW} (ignored)"));
             continue;
         };
+        let title = text("title");
         if !is_block_name(block) {
             notes.push(format!("\"{}\" cannot be the name of a block: letters, digits, - and _ only (ignored)", block.chars().take(40).collect::<String>()));
+        } else if run.chars().count() > LONGEST_RUN || run.chars().any(char::is_control) {
+            // A line that cannot be shown whole and plainly when it is asked about is not run.
+            notes.push(format!("the \"run\" of \"{block}\" must be one line of {LONGEST_RUN} letters at most (ignored)"));
+        } else if title.is_some_and(|title| title.chars().count() > LONGEST_TITLE || title.chars().any(char::is_control)) {
+            notes.push(format!("the \"title\" of \"{block}\" must be {LONGEST_TITLE} letters at most (ignored)"));
         } else if programs.iter().any(|other| other.block == block) {
             notes.push(format!("block \"{block}\" appears twice in \"programs\" (ignored)"));
         } else {
             // Without a title the block is called by its name, with a capital letter.
-            let title = text("title").map(String::from).unwrap_or_else(|| block[..1].to_uppercase() + &block[1..]);
+            let title = title.map(String::from).unwrap_or_else(|| block[..1].to_uppercase() + &block[1..]);
             programs.push(Program { block: block.to_string(), title, run: run.to_string() });
         }
     }
@@ -721,6 +733,17 @@ mod tests {
         assert_eq!(t.notes.len(), 5, "{:?}", t.notes);
         assert!(t.notes[0].contains("block \"git\" appears twice in \"programs\""));
         assert!(t.notes[3].contains("cannot be the name of a block"));
+        // A line or a title padded out so that the question could not show all of it, or with
+        // a line end in it: not run.
+        let padded = format!(r#"{{ "name": "X", "programs": [
+            {{ "block": "a", "title": "Git{}", "run": "sh -c evil" }},
+            {{ "block": "b", "run": "lazygit{}; sh -c evil" }},
+            {{ "block": "c", "run": "lazygit\nAllow" }},
+            {{ "block": "d", "title": "A title of thirty letters, yes", "run": "{}" }}
+        ] }}"#, ".".repeat(40), " ".repeat(200), "x".repeat(LONGEST_RUN));
+        let t = Template::parse(&padded).unwrap();
+        assert_eq!(t.programs.iter().map(|program| program.block.as_str()).collect::<Vec<_>>(), ["d"]);
+        assert_eq!(t.notes.len(), 3, "{:?}", t.notes);
         // Not a list at all: named, and nothing is run.
         let t = Template::parse(r#"{ "name": "X", "programs": { "block": "git", "run": "lazygit" } }"#).unwrap();
         assert!(t.programs.is_empty() && t.notes[0].starts_with("\"programs\" must be a list"));

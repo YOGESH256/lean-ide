@@ -138,6 +138,14 @@ pub fn find_program(name: &str, root: &Path) -> Option<PathBuf> {
     local.into_iter().chain(on_path).map(|dir| dir.join(name)).find(|p| p.is_file())
 }
 
+/// Finds a program by its name where the user's shell would find it, and nowhere else: not in
+/// the tools a project brings along. For a program that was allowed by name ("lazygit") to run
+/// in whatever folder is open, the folder must not be able to put another program in its place.
+pub fn find_on_path(name: &str) -> Option<PathBuf> {
+    let on_path = search_path().map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default();
+    on_path.into_iter().filter(|dir| dir.is_absolute()).map(|dir| dir.join(name)).find(|path| path.is_file())
+}
+
 /// The folders the user's own shell searches for programs, once they have been read.
 static SHELL_PATH: OnceLock<OsString> = OnceLock::new();
 /// Whether it has been settled where programs are looked for (see `adopt_shell_path`).
