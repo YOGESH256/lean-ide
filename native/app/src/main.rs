@@ -18,6 +18,7 @@ mod run;
 mod shell;
 mod sidebar;
 mod tabs;
+mod terminal;
 mod theme;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, actions, point, prelude::*, px, size};
