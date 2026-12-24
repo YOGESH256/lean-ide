@@ -308,14 +308,29 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
   asks. Saying no leaves the block empty with a note; nothing else breaks.
 - What you put into `~/.lean/` yourself is trusted.
 
-How it works today, for kits: choosing a kit that brings programs (plugins, or packs with a
-language server or commands) shows the list of what it would start, with "Not now" as the
-answer of the Return key. "Allow" is noted in `~/.lean/state.json` together with a mark of
-that list. The kit then opens without a question, until it wants to start anything else:
-then the list is shown again. A kit that was the last choice but is not allowed (any more)
-does not open by itself at the next start; the window opens as the code editor and says so.
-The user's own plugins in `~/.lean/plugins/` are not asked about. A project's `.lean/`
-folder is not read yet.
+How it works today, for kits:
+
+- Choosing a kit that would run anything shows the list: its plugins' programs, the language
+  servers and commands of its packs, and the commands its template runs by itself (`on`).
+- The question has three answers. "Not now" changes nothing, and is what Escape answers.
+  "Show the Kit's Folder" opens the folder to look inside. "Allow" takes a click: no key says
+  yes by accident.
+- "Allow" is for the kit as it is at that moment. It is noted in `~/.lean/state.json` with a
+  mark: a hash of every file under the kit's `plugins/` and `packs/`, and of what its
+  template runs by itself. Replacing the program behind the same command line, adding a tool
+  next to it, or naming another command under `on` gives another mark, and the question
+  comes again. Where the blocks sit and how the window looks are not part of the mark.
+- So a plugin must not write into its own folder: that would change the mark. What it wants
+  to keep goes into the folder the shell gives it (`data` in the start message).
+- A kit that was the last choice but is not allowed (yet, or any more) does not open by
+  itself at the next start; the window opens as the code editor and says so, before anything
+  else.
+- While a kit is open, a command added under `on` in its template does not run: the kit runs
+  by itself only what it ran when it was allowed.
+- Names and commands a kit writes cannot reshape the question: line ends in them are shown
+  as marks, long lines are cut, and no more than twelve lines are listed.
+- The user's own plugins in `~/.lean/plugins/` are not asked about. A project's `.lean/`
+  folder is not read yet.
 
 ## How we know it works
 
