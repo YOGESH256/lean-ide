@@ -22,7 +22,7 @@ impl Sidebar {
         let notes = cx.subscribe(&hub::hub(cx), |tree, _, note: &Note, cx| match note {
             Note::ActiveFile(path) => tree.set_active(path.clone(), cx),
             Note::FileSaved(_) => tree.refresh(cx),
-            Note::OpenFile(_) => {}
+            Note::OpenFile(_) | Note::ShowBlock(_) => {}
         });
         Self { tree: Tree::new(root), active: None, _notes: notes }
     }

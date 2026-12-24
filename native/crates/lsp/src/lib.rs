@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -60,18 +61,21 @@ const EXIT_GRACE: Duration = Duration::from_millis(1500);
 /// The one way bytes reach the server. Until the reply to `initialize` arrives, notifications
 /// from the app wait in `queue`, in order.
 struct Writer {
-    stdin: Option<ChildStdin>,
+    /// Where framed messages go. A thread of its own writes them to the server, so a server
+    /// that is slow to read (or hung) can never hold up the caller: not the window, and not
+    /// the thread that reads the server's output. None once the client is shutting down.
+    out: Option<Sender<Vec<u8>>>,
     ready: bool,
     queue: Vec<Value>,
 }
 
 impl Writer {
     fn write(&mut self, msg: &Value) {
-        if let Some(stdin) = &mut self.stdin {
+        if let Some(out) = &self.out {
             let body = msg.to_string();
             let framed = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
-            // A dead server shows up as a failed write; there is nothing useful to do about it here.
-            let _ = stdin.write_all(framed.as_bytes()).and_then(|_| stdin.flush());
+            // A server that is gone shows up as a closed channel; nothing useful to do about it.
+            let _ = out.send(framed.into_bytes());
         }
     }
 
@@ -123,10 +127,21 @@ impl Client {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn()?;
-        let stdin = child.stdin.take();
+        // The only place that touches the server's input: it writes what arrives on the
+        // channel and ends (closing the input) when the channel is closed or the server is gone.
+        let (out, messages) = std::sync::mpsc::channel::<Vec<u8>>();
+        if let Some(mut stdin) = child.stdin.take() {
+            std::thread::spawn(move || {
+                for bytes in messages {
+                    if stdin.write_all(&bytes).and_then(|_| stdin.flush()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         let stdout = child.stdout.take().expect("stdout is piped");
 
-        let writer = Arc::new(Mutex::new(Writer { stdin, ready: false, queue: Vec::new() }));
+        let writer = Arc::new(Mutex::new(Writer { out: Some(out), ready: false, queue: Vec::new() }));
         let root_uri = path_to_uri(root);
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         writer.lock().unwrap().write(&json!({
@@ -195,7 +210,7 @@ impl Drop for Client {
         if let Ok(mut w) = self.writer.lock() {
             w.write(&json!({ "jsonrpc": "2.0", "id": SHUTDOWN_ID, "method": "shutdown" }));
             w.write(&json!({ "jsonrpc": "2.0", "method": "exit" }));
-            w.stdin = None; // closing stdin is a second hint to leave
+            w.out = None; // the writing thread ends and closes the input: a second hint to leave
         }
         let deadline = Instant::now() + EXIT_GRACE;
         while Instant::now() < deadline {

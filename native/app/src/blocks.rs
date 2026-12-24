@@ -79,12 +79,16 @@ pub trait Block {
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription;
 }
 
+/// The names templates use for the built-in blocks.
+pub const FILES: &str = "files";
+pub const EDITOR: &str = "editor";
+
 /// The file tree.
 pub struct FilesBlock(pub Entity<Sidebar>);
 
 impl Block for FilesBlock {
     fn id(&self) -> &'static str {
-        "files"
+        FILES
     }
     fn title(&self) -> &'static str {
         "Files"
@@ -102,7 +106,7 @@ pub struct EditorBlock(pub Entity<EditorArea>);
 
 impl Block for EditorBlock {
     fn id(&self) -> &'static str {
-        "editor"
+        EDITOR
     }
     fn title(&self) -> &'static str {
         "Editor"
