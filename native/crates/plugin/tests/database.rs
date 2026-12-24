@@ -98,13 +98,15 @@ fn a_mistake_names_its_line_and_says_how_far_the_run_got() {
     session.until_shown("result", "rows | largest");
     assert_eq!(&shown(&session.said, "result")[4..], ["rows | largest", "1 | 1"]);
 
-    // An empty file, and two statements on one line, are said plainly.
+    // An empty file is said plainly. Two statements on one line are two statements, and a
+    // semicolon inside a text or a note ends nothing.
     std::fs::write(&count, "-- nothing yet\n\n").unwrap();
     session.click("run");
     session.until_shown("result", "There is no statement in this file yet.");
-    std::fs::write(&count, "SELECT 1; SELECT 2;\n").unwrap();
+    std::fs::write(&count, "SELECT 1 AS one; SELECT 'a; b' AS two; -- the end; really\n").unwrap();
     session.click("run");
-    session.until_shown("result", "Line 1: Two statements stand on one line. Write each on a line of its own.");
+    session.until_shown("result", "2 statements");
+    assert_eq!(&shown(&session.said, "result")[4..], ["two", "a; b"]);
     session.finish();
 }
 
@@ -215,5 +217,31 @@ fn stop_ends_the_whole_file_and_a_file_too_large_is_not_run_in_part() {
     session.click("q-0");
     session.click("run");
     session.until_shown("result", "still_there");
+    session.finish();
+}
+
+#[test]
+fn one_statement_over_very_many_lines_runs_at_once() {
+    if !has("python3") {
+        return;
+    }
+    let (project, data) = (folder("db", "long"), folder("db", "long-data"));
+    std::fs::write(project.join("big.sqlite"), "").unwrap();
+    // Fifty thousand rows in one statement, a row a line, the semicolon at the very end; and
+    // semicolons inside the text, which end nothing.
+    let seed = project.join("seed.sql");
+    let rows: Vec<String> = (0..50_000).map(|n| format!("  ({n}, 'row {n}; with a semicolon')")).collect();
+    std::fs::write(&seed, format!("CREATE TABLE t (n INTEGER, note TEXT); -- made first\nINSERT INTO t VALUES\n{};\nSELECT count(*) AS rows, max(note) AS last FROM t;\n", rows.join(",\n"))).unwrap();
+    let mut session = Session::start(&plugin_folder(), &project, &data);
+    session.save(&seed);
+    session.until_shown("result", "seed.sql  on  big.sqlite");
+    let began = std::time::Instant::now();
+    session.click("run");
+    session.until_shown("result", "rows | last");
+    // Read once per line it would take minutes; it takes a moment.
+    assert!(began.elapsed() < std::time::Duration::from_secs(15), "took {:?}", began.elapsed());
+    let result = shown(&session.said, "result");
+    assert!(result[3].starts_with("1 row  ·  50,000 rows changed  ·  3 statements  ·  "), "{}", result[3]);
+    assert_eq!(result.last().unwrap(), "50000 | row 9; with a semicolon");
     session.finish();
 }

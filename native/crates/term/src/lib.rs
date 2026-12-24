@@ -302,7 +302,10 @@ impl Terminal {
         env.entry("COLORTERM".to_string()).or_insert_with(|| "truecolor".to_string());
         let options = tty::Options {
             shell: Some(tty::Shell::new(launch.program.clone(), launch.args.clone())),
-            working_directory: launch.dir.clone(),
+            // A folder that is not there any more (the project was moved or deleted, its disk
+            // taken out) must not keep the shell from starting: without one, the shell starts
+            // in the person's home folder, or where the app itself is.
+            working_directory: launch.dir.clone().filter(|dir| dir.is_dir()).or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_dir())),
             // What the shell printed last is still read after it has ended: its goodbye, or
             // the reason it could not start.
             drain_on_exit: true,

@@ -139,6 +139,19 @@ fn the_shell_starts_in_the_folder_it_was_given() {
 }
 
 #[test]
+fn a_folder_that_is_gone_does_not_keep_the_shell_from_starting() {
+    // The project's folder was deleted or moved while the app was open.
+    let gone = std::env::temp_dir().join(format!("lean-term-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&gone);
+    let mut launch = sh("printf 'in %s\\n' \"$PWD\"; pwd");
+    launch.dir = Some(gone.clone());
+    let (terminal, _events) = Terminal::start(&launch, size(100, 10)).expect("the shell did not start");
+    // It runs, somewhere that exists: not in the folder that is gone.
+    let screen = until(&terminal, "where the shell is", |screen| screen.text().iter().any(|row| row.starts_with('/')));
+    assert!(!screen.text().iter().any(|row| row.contains("lean-term-gone")), "{:?}", screen.text());
+}
+
+#[test]
 fn a_new_size_is_seen_by_the_program() {
     let (mut terminal, _events) = Terminal::start(&sh("while true; do stty size; sleep 0.1; done"), size(80, 24)).unwrap();
     until(&terminal, "the first size", |screen| screen.shows("24 80"));

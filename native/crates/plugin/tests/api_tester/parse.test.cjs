@@ -118,13 +118,19 @@ test("sizes and failures are said in plain words", () => {
   assert.equal(why(new TypeError("Request with GET/HEAD method cannot have body."), ""), "Could not send: Request with GET/HEAD method cannot have body.");
 });
 
-test("what stands after a body is not sent with it", () => {
-  const { requests } = parse('GET https://a.example/users\n\n# next: make a user\n### Make a user\nPOST https://a.example/users\n\n{ "a": 1 }\n\n// done\n\n');
-  // A note under a request that has no body does not become its body.
+test("a body is sent as it is written, and a request that only asks sends none", () => {
+  const { requests } = parse('GET https://a.example/users\n\n# next: make a user\n### Make a user\nPOST https://a.example/users\n\n{ "a": 1 }\n\n\n');
+  // A note under a request that only asks does not become its body.
   assert.equal(requests[0].body, "");
+  // The empty lines after a body are not part of it.
   assert.equal(requests[1].body, '{ "a": 1 }');
-  // Inside a body a line that looks like a note stays: it may be part of what is sent.
-  assert.equal(parse("POST x.example\n\nline one\n# not a note\nline two\n").requests[0].body, "line one\n# not a note\nline two");
+  // A text that is sent may begin or end with a line that looks like a note: all of it goes.
+  assert.equal(parse("POST x.example/notes\nContent-Type: text/markdown\n\n# Shopping list\n").requests[0].body, "# Shopping list");
+  assert.equal(parse("POST x.example\n\nline one\n# in the middle\nline two\n// done\n#EOF\n\n").requests[0].body, "line one\n# in the middle\nline two\n// done\n#EOF");
+  // A request that only asks, written with a real body all the same, keeps it: that is said
+  // when it is sent, not swallowed.
+  assert.equal(parse("GET x.example\n\n{ \"a\": 1 }\n").requests[0].body, '{ "a": 1 }');
+  assert.equal(parse("HEAD x.example\n\n// only a note\n\n# and another\n").requests[0].body, "");
 });
 
 test("an address is taken whole, also with a space in it", () => {
