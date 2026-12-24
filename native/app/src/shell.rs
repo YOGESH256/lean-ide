@@ -10,6 +10,7 @@
 
 use crate::blocks::{Block, Command, EditorBlock, FilesBlock, StatusItem, Tone};
 use crate::editor_area::EditorArea;
+use crate::hub::{self, Note};
 use crate::paths::display_name;
 use crate::sidebar::Sidebar;
 use crate::theme::Theme;
@@ -64,8 +65,13 @@ pub struct Shell {
     root: Option<PathBuf>,
     /// The parts that exist. Where each one sits is in the template's layout.
     blocks: Vec<Rc<dyn Block>>,
-    /// The template in use; its layout changes when blocks are dragged.
+    /// The template in use; its layout changes when blocks are dragged. The layout is kept
+    /// whole, including blocks that are not installed here: they are skipped when drawing but
+    /// stay in the file.
     template: Template,
+    /// The user's template file has a mistake, so the built-in one is in use. Nothing is saved
+    /// while this is set: saving would replace the user's file, mistake and settings alike.
+    template_file_is_broken: bool,
     /// Where templates are kept (`~/.lean/templates`); None when there is no home folder.
     templates_dir: Option<PathBuf>,
     message: Option<Message>,
@@ -90,6 +96,13 @@ impl Shell {
                 cx.set_global(Theme::for_appearance(window.appearance()));
                 cx.refresh_windows();
             }),
+            // A block asks to be in front (it has something new to show).
+            cx.subscribe(&hub::hub(cx), |shell, _, note: &Note, cx| {
+                if let Note::ShowBlock(id) = note {
+                    shell.template.layout.show(id);
+                    cx.notify();
+                }
+            }),
         ];
 
         // The built-in blocks. (Which blocks, and where, will come from the template.)
@@ -108,22 +121,25 @@ impl Shell {
             subscriptions.push(block.watch(cx));
         }
         let focus = cx.focus_handle();
-        match blocks.iter().find(|b| b.id() == "editor").or(blocks.first()) {
+        match blocks.iter().find(|b| b.id() == crate::blocks::EDITOR).or(blocks.first()) {
             Some(block) => block.focus(window, cx),
             None => window.focus(&focus, cx),
         }
 
         // The arrangement comes from the template: the user's own file, else the built-in one.
-        // Blocks it names that do not exist here are left out.
         let templates_dir = config::user_dir().map(|dir| dir.join("templates"));
         let (mut template, problem) = Template::load(templates_dir.as_deref(), TEMPLATE_FILE);
-        let exists = |id: &str| blocks.iter().any(|b| b.id() == id);
-        template.layout.retain(exists);
+        let template_file_is_broken = problem.is_some();
+        // A template that arranges nothing gets the built-in arrangement (its other settings stay).
         if template.layout.root.is_none() {
-            template = Template::built_in();
-            template.layout.retain(exists);
+            template.layout = Template::built_in().layout;
         }
-        let message = problem.map(|text| Message { text, is_error: true });
+        // A block that exists but that the arrangement does not mention would be unreachable:
+        // it joins the first group as a tab, from where it can be dragged anywhere.
+        for block in &blocks {
+            template.layout.add(block.id());
+        }
+        let message = problem.map(|text| Message { text: format!("{text} (using the built-in layout; changes are not saved)"), is_error: true });
 
         // The red close button asks first, like Cmd+Q. One window is the whole app, so a close
         // that goes through also quits (which stops the language servers).
@@ -135,7 +151,7 @@ impl Shell {
             }
             leave
         });
-        Self { root, blocks, template, templates_dir, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions }
+        Self { root, blocks, template, template_file_is_broken, templates_dir, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions }
     }
 
     /// Shows a line in the status bar until the next command.
@@ -167,6 +183,12 @@ impl Shell {
 
     /// Writes the arrangement to the user's template file, so it is back the next time.
     fn save_template(&mut self, cx: &mut Context<Self>) {
+        // The user's file could not be read: leave it alone, so that fixing the mistake brings
+        // their settings back. Saving would replace it with the built-in template.
+        if self.template_file_is_broken {
+            self.show("Layout not saved: the template file has a mistake; fix it and restart", true, cx);
+            return;
+        }
         let Some(dir) = &self.templates_dir else { return };
         if let Err(err) = self.template.save(dir, TEMPLATE_FILE) {
             self.show(format!("Could not save the layout: {err}"), true, cx);
@@ -278,6 +300,8 @@ impl Shell {
         self.quit_armed = None;
         for block in self.blocks.clone() {
             if block.command(command, window, cx) {
+                // Whoever took the command should be seen doing it, not sit behind another tab.
+                self.template.layout.show(block.id());
                 break;
             }
         }
@@ -393,8 +417,11 @@ impl Render for Shell {
         }
 
         let theme = cx.global::<Theme>();
-        // The blocks, arranged as the template's layout says.
-        let arrangement = self.template.layout.root.as_ref().map(|root| self.draw_node(root, theme, cx));
+        // The blocks, arranged as the template's layout says. Blocks the layout names but that
+        // do not exist here are skipped for drawing only; they stay in the template.
+        let mut visible = self.template.layout.clone();
+        visible.retain(|id| self.block(id).is_some());
+        let arrangement = visible.root.as_ref().map(|root| self.draw_node(root, theme, cx));
         div()
             .size_full()
             .flex()

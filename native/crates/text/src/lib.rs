@@ -100,11 +100,26 @@ pub struct Buffer {
 
 impl Buffer {
     pub fn new(text: &str) -> Self {
-        let mut lines: Vec<String> = text.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
-        if lines.is_empty() {
-            lines.push(String::new());
-        }
-        Self { lines, crlf: text.contains("\r\n"), version: 0, saved_len: Some(0), undo_list: Vec::new(), redo_list: Vec::new(), next_group: 0, group_open: false }
+        // A line end is LF or CR LF. Only the one CR that belongs to a line end is taken off;
+        // any other CR stays in the line as it is. The last piece has no line end after it.
+        let pieces: Vec<&str> = text.split('\n').collect();
+        let line_ends = pieces.len() - 1;
+        let mut crlf_ends = 0;
+        let lines: Vec<String> = pieces
+            .iter()
+            .enumerate()
+            .map(|(i, piece)| match piece.strip_suffix('\r') {
+                Some(rest) if i < line_ends => {
+                    crlf_ends += 1;
+                    rest.to_string()
+                }
+                _ => piece.to_string(),
+            })
+            .collect();
+        // The file is saved with the line end most of its lines have, so one stray Windows line
+        // in a Unix file (or the other way round) does not rewrite every line.
+        let crlf = crlf_ends * 2 > line_ends;
+        Self { lines, crlf, version: 0, saved_len: Some(0), undo_list: Vec::new(), redo_list: Vec::new(), next_group: 0, group_open: false }
     }
 
     /// The whole text with `\n` between lines. This is what the editor works with.
@@ -356,6 +371,18 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_keeps_the_line_end_most_lines_have() {
+        // One Windows line in a Unix file: saved as Unix, the other lines untouched.
+        assert_eq!(Buffer::new("a\nb\r\nc\nd\n").text_for_file(), "a\nb\nc\nd\n");
+        // Mostly Windows: saved as Windows.
+        assert_eq!(Buffer::new("a\r\nb\r\nc\nd").text_for_file(), "a\r\nb\r\nc\r\nd");
+        // A CR that is not part of a line end is text and stays where it is.
+        let b = Buffer::new("a\rb\nc");
+        assert_eq!((b.line(0), b.text_for_file().as_str()), ("a\rb", "a\rb\nc"));
+        assert_eq!(Buffer::new("a\nb\r").text_for_file(), "a\nb\r");
+    }
 
     #[test]
     fn windows_line_ends_survive_a_save() {
