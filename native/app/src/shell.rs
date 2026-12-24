@@ -9,6 +9,8 @@
 //! the middle, which means "become a tab here"). The new arrangement is saved to the template.
 
 use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, StatusItem, Tone};
+use crate::blocks::{CHANGES, ChangesBlock};
+use crate::changes::ChangesArea;
 use crate::editor_area::EditorArea;
 use crate::hub::{self, Note};
 use crate::keys;
@@ -225,6 +227,8 @@ impl Shell {
         if let Some(root) = &root {
             let tree = cx.new(|cx| Sidebar::new(root.clone(), window, cx));
             blocks.push(Rc::new(FilesBlock(tree)));
+            let changes = cx.new(|cx| ChangesArea::new(Some(root.clone()), window, cx));
+            blocks.push(Rc::new(ChangesBlock(changes)));
         }
         let area = cx.new(|cx| EditorArea::new(root.clone(), window, cx));
         let editor = Rc::new(EditorBlock(area.clone()));
@@ -244,6 +248,7 @@ impl Shell {
         // Blocks from plugins: the user's own (~/.lean/plugins), then those the kit brings.
         // Each plugin has one program; it is started when one of its blocks is on screen.
         let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string()];
+        taken.push(CHANGES.to_string());
         let mut plugin_problems = Vec::new();
         // The folder open in the window is a plugin's "project" only when the window is about
         // that folder: it shows files or an editor. A kit of its own kind (a to-do list) has no
