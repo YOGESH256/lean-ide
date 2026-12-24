@@ -1,8 +1,12 @@
 // Our own editor: a native window, no browser. Usage: editor [folder | file]
 
+mod blocks;
 mod editor;
+mod editor_area;
+mod hub;
 mod language;
 mod packs;
+mod paths;
 mod shell;
 mod sidebar;
 mod tabs;
@@ -15,7 +19,8 @@ use gpui::{
 use gpui_platform::application;
 use std::path::PathBuf;
 
-// App-level commands, handled by the Shell (Quit also by the app when no window is open).
+// App-level commands. The shell offers them to the blocks (Quit it answers itself, and so does
+// the app when no window is open).
 actions!(lean, [Save, Quit, CloseTab, NextTab, PrevTab, NewFile, OpenFile]);
 
 /// What the window starts with: a project folder and maybe one file in a tab.
@@ -29,12 +34,12 @@ struct Start {
 /// folder as the root; no argument opens the current folder with one untitled tab.
 fn start() -> Start {
     let cwd = std::env::current_dir().ok();
-    let cwd = cwd.map(|d| shell::canonical(&d));
+    let cwd = cwd.map(|d| paths::canonical(&d));
     let Some(arg) = std::env::args().nth(1).map(PathBuf::from) else {
         return Start { root: cwd, tab: Some((String::new(), None)) };
     };
     // Canonical once here, so the tree, the tabs and the language server agree on every path.
-    let path = shell::canonical(&std::path::absolute(&arg).unwrap_or(arg));
+    let path = paths::canonical(&std::path::absolute(&arg).unwrap_or(arg));
     if path.is_dir() {
         return Start { root: Some(path), tab: None };
     }
@@ -67,6 +72,8 @@ fn main() {
             eprintln!("editor: {problem}");
         }
         cx.set_global(packs::PackStore(packs));
+        // The board on which blocks leave notes for each other.
+        hub::init(cx);
 
         // Keys and menus.
         cx.bind_keys([
@@ -129,13 +136,10 @@ fn main() {
         let Start { root, tab } = start;
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
-                let mut shell = shell::Shell::new(root, window, cx);
+                let mut shell = shell::Shell::new(root, tab, window, cx);
                 // A pack file that could not be used is said in the window, not only in the log.
                 if let Some(problem) = pack_problems.first() {
                     shell.show(problem.clone(), true, cx);
-                }
-                if let Some((text, path)) = tab {
-                    shell.add_tab(&text, path, window, cx);
                 }
                 shell
             })
