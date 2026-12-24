@@ -18,7 +18,10 @@ use crate::theme::Theme;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Save};
 use config::{Choice, DEFAULT_FILE, Template};
 use dock::{Axis, Kind, Node, Side};
-use gpui::{AnyElement, Context, FocusHandle, Focusable, FontWeight, ObjectFit, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px, relative};
+use gpui::{
+    AnyElement, Context, FocusHandle, Focusable, FontWeight, ImgResourceLoader, ObjectFit, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px,
+    relative,
+};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -80,6 +83,13 @@ pub struct Shell {
     template_file: String,
     /// The templates the Template menu lists right now.
     template_choices: Vec<Choice>,
+    /// Where the template's picture should be on disk (also when it is not there yet), and its
+    /// file as last seen. A difference on disk means the picture came, changed or went.
+    picture_file: Option<PathBuf>,
+    picture_stamp: Option<(SystemTime, u64)>,
+    /// What the status bar says about the picture right now, if anything. It is taken back as
+    /// soon as it is no longer true.
+    picture_problem: Option<String>,
     /// The template file as the shell last read it: when it was changed and how long it is.
     /// Something else on disk means someone edited the file: it is read again and applied.
     template_stamp: Option<(SystemTime, u64)>,
@@ -175,7 +185,7 @@ impl Shell {
             }
             leave
         });
-        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, templates_dir, template_file, template_choices: Vec::new(), template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, templates_dir, template_file, template_choices: Vec::new(), picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
         shell.apply_look(window, cx);
         shell.refresh_choices(cx);
         shell
@@ -191,25 +201,81 @@ impl Shell {
 
     /// Makes the template's `look` the look of the window: colours, fonts, sizes, glass, picture.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let look = &self.template.look;
-        // Where the template's picture is on disk; a picture that is not there is left out.
-        let picture = look.image.as_deref().and_then(|written| config::picture_path(written, self.templates_dir.as_deref(), config::home_dir().as_deref()));
-        let missing = picture.clone().filter(|path| !path.is_file());
-        let theme = Theme::from_look(look, window.appearance(), picture.filter(|path| path.is_file()));
-        if let Some(path) = missing
-            && self.message.is_none()
-        {
-            self.show(format!("Template: picture {} not found", path.display()), true, cx);
+        let (picture, problem) = match self.picture() {
+            Some(Ok(path)) => (Some(path), None),
+            Some(Err(why)) => (None, Some(format!("Template: {why}"))),
+            None => (None, None),
+        };
+        // What the status bar said about the picture last time may no longer be true: it is
+        // taken out, and said again below if it still holds.
+        if let Some(old) = self.picture_problem.take() {
+            match self.message.as_ref().map(|message| message.text.clone()) {
+                Some(text) if text == old => self.message = None,
+                Some(text) => {
+                    if let (Some(rest), Some(message)) = (text.strip_suffix(&format!("; {old}")), self.message.as_mut()) {
+                        message.text = rest.to_string();
+                    }
+                }
+                None => {}
+            }
         }
+        if let Some(problem) = problem {
+            // Added to what the status bar says already (skipped settings), never dropped.
+            match self.message.as_mut() {
+                Some(message) if message.text.contains(&problem) => {}
+                Some(message) => {
+                    message.text = format!("{}; {problem}", message.text);
+                    message.is_error = true;
+                }
+                None => self.message = Some(Message { text: problem.clone(), is_error: true }),
+            }
+            self.picture_problem = Some(problem);
+        }
+        // Remembered, so that a picture that appears, changes or goes away later is noticed.
+        self.picture_file = self.template.look.image.as_deref().and_then(|written| config::picture_path(written, self.templates_dir.as_deref(), config::home_dir().as_deref()).ok());
+        self.picture_stamp = self.picture_file.as_deref().and_then(stamp_of);
+
+        let theme = Theme::from_look(&self.template.look, window.appearance(), picture);
         window.set_background_appearance(if theme.glass { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque });
         cx.set_global(theme);
         cx.refresh_windows();
+        cx.notify();
+    }
+
+    /// The template's picture as a file that can be shown, or the reason it cannot be. None
+    /// when the template names no picture.
+    fn picture(&self) -> Option<Result<PathBuf, String>> {
+        let written = self.template.look.image.as_deref()?;
+        let path = match config::picture_path(written, self.templates_dir.as_deref(), config::home_dir().as_deref()) {
+            Ok(path) => path,
+            Err(why) => return Some(Err(why)),
+        };
+        Some(match std::fs::metadata(&path) {
+            Err(_) => Err(format!("picture {} not found", path.display())),
+            Ok(meta) if !meta.is_file() => Err(format!("picture {} is not a file", path.display())),
+            Ok(meta) if meta.len() > config::PICTURE_LIMIT => Err(format!("picture {} is too large (more than {} MB)", path.display(), config::PICTURE_LIMIT / (1024 * 1024))),
+            Ok(_) => Ok(path),
+        })
+    }
+
+    /// Follows the picture's file while the app runs: one that is put there later, replaced by
+    /// another, or taken away.
+    fn follow_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.picture_file.clone() else { return };
+        if stamp_of(&path) == self.picture_stamp {
+            return;
+        }
+        // The toolkit keeps every picture it has read, by its path. That copy has to go, or
+        // the old picture would stay on screen.
+        cx.remove_asset::<ImgResourceLoader>(&Resource::from(path));
+        self.apply_look(window, cx);
     }
 
     /// What the shell does twice a second: follow edits to the template in use, and keep the
     /// Template menu in step with the files in the templates folder.
     fn look_at_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_template_if_changed(window, cx);
+        self.follow_picture(window, cx);
         self.refresh_choices(cx);
     }
 
@@ -653,6 +719,11 @@ fn skipped_settings(template: &Template) -> Option<String> {
 /// such file. The same answer twice means the file did not change in between. (The length is
 /// there for disks that keep times only to the second.)
 fn file_stamp(dir: Option<&std::path::Path>, file: &str) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(dir?.join(file)).ok()?;
+    stamp_of(&dir?.join(file))
+}
+
+/// When a file was last changed and how long it is; None when it is not there.
+fn stamp_of(path: &std::path::Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }

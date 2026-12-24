@@ -8,7 +8,7 @@
 
 mod template;
 
-pub use template::{Appearance, COLOR_NAMES, Choice, DEFAULT_FILE, Look, Template, choices, picture_path, remember, remembered};
+pub use template::{Appearance, COLOR_NAMES, Choice, DEFAULT_FILE, Look, PICTURE_LIMIT, Template, choices, picture_path, remember, remembered};
 
 use serde_json::Value;
 use std::collections::BTreeMap;

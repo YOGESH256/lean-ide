@@ -116,19 +116,28 @@ pub struct Look {
 /// words the editor tells apart in code.
 pub const COLOR_NAMES: &[&str] = &["background", "panel", "text", "keyword", "string", "comment", "number", "definition", "call", "builtin"];
 
-/// Where a picture named in a template is on disk. `~/x` is in the home folder and a path from
-/// the root is taken as it is. Anything else is looked up next to the template file, so that a
-/// template and its picture can be handed on together.
-pub fn picture_path(written: &str, templates_dir: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+/// The largest picture the shell loads. A picture is read into memory whole, so a template must
+/// not be able to point it at a file of any size.
+pub const PICTURE_LIMIT: u64 = 40 * 1024 * 1024;
+
+/// Where a picture named in a template is on disk, or why that cannot be said. `~/x` is in the
+/// home folder and a path from the root is taken as it is. Anything else is looked up next to
+/// the template file, so that a template and its picture can be handed on together. Such a
+/// name must stay there: with `..` in it, a template from someone else could reach any file.
+pub fn picture_path(written: &str, templates_dir: Option<&Path>, home: Option<&Path>) -> Result<PathBuf, String> {
     let written = written.trim();
-    if written == "~" || written.is_empty() {
-        return None;
-    }
-    if let Some(rest) = written.strip_prefix("~/") {
-        return Some(home?.join(rest));
+    if let Some(rest) = written.strip_prefix("~/").filter(|rest| !rest.is_empty()) {
+        return home.map(|home| home.join(rest)).ok_or_else(|| format!("picture {written}: there is no home folder"));
     }
     let path = Path::new(written);
-    if path.is_absolute() { Some(path.to_path_buf()) } else { Some(templates_dir?.join(path)) }
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    let stays_here = path.components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir));
+    if written.is_empty() || written.starts_with('~') || !stays_here {
+        return Err(format!("picture \"{written}\": write a file name next to the template, or a path that starts with ~/ or /"));
+    }
+    templates_dir.map(|dir| dir.join(path)).ok_or_else(|| format!("picture {written}: there is no templates folder to look in"))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -511,14 +520,23 @@ mod tests {
         let templates = Path::new("/home/me/.lean/templates");
         let home = Path::new("/home/me");
         let at = |written: &str| picture_path(written, Some(templates), Some(home));
-        assert_eq!(at("~/Pictures/forest.jpg"), Some("/home/me/Pictures/forest.jpg".into()));
-        assert_eq!(at("/srv/pictures/forest.jpg"), Some("/srv/pictures/forest.jpg".into()));
-        assert_eq!(at("forest.jpg"), Some("/home/me/.lean/templates/forest.jpg".into()));
-        assert_eq!(at("pictures/forest.jpg"), Some("/home/me/.lean/templates/pictures/forest.jpg".into()));
-        assert_eq!(at("  "), None);
+        assert_eq!(at("~/Pictures/forest.jpg"), Ok("/home/me/Pictures/forest.jpg".into()));
+        assert_eq!(at("/srv/pictures/forest.jpg"), Ok("/srv/pictures/forest.jpg".into()));
+        assert_eq!(at("forest.jpg"), Ok("/home/me/.lean/templates/forest.jpg".into()));
+        assert_eq!(at("./pictures/forest.jpg"), Ok("/home/me/.lean/templates/./pictures/forest.jpg".into()));
         // Without a home folder or a templates folder there is nowhere to look.
-        assert_eq!(picture_path("~/a.png", Some(templates), None), None);
-        assert_eq!(picture_path("a.png", None, Some(home)), None);
+        assert_eq!(picture_path("~/a.png", Some(templates), None).unwrap_err(), "picture ~/a.png: there is no home folder");
+        assert_eq!(picture_path("a.png", None, Some(home)).unwrap_err(), "picture a.png: there is no templates folder to look in");
+    }
+
+    #[test]
+    fn a_picture_named_next_to_the_template_cannot_reach_elsewhere() {
+        let templates = Path::new("/home/me/.lean/templates");
+        let home = Path::new("/home/me");
+        for written in ["../../Downloads/huge.iso", "pictures/../../secret.png", "..", "", "  ", "~", "~other/a.png", "~/"] {
+            let problem = picture_path(written, Some(templates), Some(home)).unwrap_err();
+            assert!(problem.ends_with("write a file name next to the template, or a path that starts with ~/ or /"), "{written:?} gave {problem}");
+        }
     }
 
     #[test]

@@ -110,9 +110,13 @@ Inside the template the arrangement is a tree of splits and tab groups:
     single things on top of it; whatever is left out stays as built in.
   - `image` is a picture behind everything, cropped to fill the window; `image_opacity` (0 to 1)
     says how strongly it shows. `~/x` is in the home folder; a plain name is looked up next to
-    the template file, so a template and its picture can be handed on together.
+    the template file, so a template and its picture can be handed on together (such a name
+    cannot contain `..`). The picture's file is followed like the template: put it there
+    later, or replace it, and the window shows it. Pictures over 40 MB are not loaded.
   - `colors` sets single colours by name: `background`, `panel`, `text`, and the kinds of
     words in code: `keyword`, `string`, `comment`, `number`, `definition`, `call`, `builtin`.
+    A named `background` also picks the starting point: dark for a dark colour, light for a
+    light one, whatever `theme` says, so that everything not named still suits it.
   - `line_height` is the height of a line as a multiple of the text size.
 - `keys`: a key runs a command by name.
 - `on`: when an event happens (`save`, `open file`, `open project`), run these commands.

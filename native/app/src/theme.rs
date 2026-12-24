@@ -82,10 +82,16 @@ impl Theme {
     /// asks for. Anything the template leaves out stays as built in. `image` is the template's
     /// picture as a file that exists; None when it names none.
     pub fn from_look(look: &Look, system: WindowAppearance, image: Option<PathBuf>) -> Self {
-        let mut theme = match look.theme {
-            Appearance::System => Self::for_appearance(system),
-            Appearance::Dark => Self::dark(),
-            Appearance::Light => Self::light(),
+        // A background colour named by the template decides between the dark and the light
+        // starting point, whatever `theme` says: everything that is not named (the tints for
+        // hover and the current line, the colours of code, raised surfaces) has to suit it.
+        let named_background = look.colors.get("background").map(|&(r, g, b)| colour_of(r, g, b));
+        let mut theme = match (named_background, look.theme) {
+            (Some(background), _) if background.l < 0.5 => Self::dark(),
+            (Some(_), _) => Self::light(),
+            (None, Appearance::System) => Self::for_appearance(system),
+            (None, Appearance::Dark) => Self::dark(),
+            (None, Appearance::Light) => Self::light(),
         };
         if let Some((r, g, b)) = look.accent {
             let accent = colour_of(r, g, b);
@@ -301,6 +307,22 @@ mod tests {
         // Named, so it is taken as given.
         let theme = themed(&colours(&[("background", (0x1e, 0x1e, 0x2e)), ("panel", (9, 9, 9))]));
         assert_eq!(theme.panel, colour_of(9, 9, 9));
+    }
+
+    #[test]
+    fn a_named_background_picks_the_dark_or_the_light_starting_point() {
+        // A dark background on a system (or a template) that says light: without this, pale
+        // text would sit on white raised surfaces and the tints would be invisible.
+        let dark = colours(&[("background", (0x1e, 0x1e, 0x2e)), ("text", (0xcd, 0xd6, 0xf4))]);
+        for system in [WindowAppearance::Light, WindowAppearance::Dark] {
+            let theme = Theme::from_look(&Look { theme: Appearance::Light, ..dark.clone() }, system, None);
+            assert!(theme.is_dark);
+            assert_eq!((theme.hover, theme.active, theme.raised, theme.syn_comment), (Theme::dark().hover, Theme::dark().active, Theme::dark().raised, Theme::dark().syn_comment));
+        }
+        let light = colours(&[("background", (0xfa, 0xf4, 0xed))]);
+        let theme = Theme::from_look(&Look { theme: Appearance::Dark, ..light }, WindowAppearance::Dark, None);
+        assert!(!theme.is_dark);
+        assert_eq!(theme.raised, Theme::light().raised);
     }
 
     #[test]
