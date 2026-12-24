@@ -137,6 +137,8 @@ impl Shell {
         subscriptions.push(cx.subscribe(&quiet, |shell, _, failure: &QuietFailure, cx| {
             shell.show(format!("\"{}\" failed: {}", failure.title, failure.why), true, cx);
         }));
+        // The status bar says when one is running.
+        subscriptions.push(cx.observe(&quiet, |_, _, cx| cx.notify()));
 
         // The built-in blocks. (Which blocks, and where, will come from the template.)
         let mut blocks: Vec<Rc<dyn Block>> = Vec::new();
@@ -606,12 +608,19 @@ impl Shell {
     pub fn send(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         self.message = None;
         self.quit_armed = None;
+        let mut taken = false;
         for block in self.blocks.clone() {
             if block.command(command.clone(), window, cx) {
                 // Whoever took the command should be seen doing it, not sit behind another tab.
                 self.template.layout.show(block.id());
+                taken = true;
                 break;
             }
+        }
+        // Stop also reaches the commands that run out of sight, when no block had a program
+        // of its own to stop.
+        if !taken && command == Command::Stop {
+            self.quiet.update(cx, |quiet, cx| quiet.stop(cx));
         }
         cx.notify();
     }
@@ -674,6 +683,10 @@ impl Shell {
     /// takes the place of the entry that fills the middle.
     fn status_bar(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
         let mut items: Vec<StatusItem> = self.blocks.iter().flat_map(|b| b.status(cx)).collect();
+        // A command that runs out of sight is at least named while it runs.
+        if let Some(title) = self.quiet.read(cx).title() {
+            items.push(StatusItem { text: format!("Running {title}"), tone: Tone::Quiet, grow: false });
+        }
         if !items.iter().any(|item| item.grow) {
             items.push(StatusItem { text: String::new(), tone: Tone::Quiet, grow: true });
         }

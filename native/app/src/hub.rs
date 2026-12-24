@@ -35,6 +35,8 @@ pub struct RunRequest {
     pub dir: PathBuf,
     /// The project folder, where project-local tools are looked for.
     pub project: Option<PathBuf>,
+    /// The file the command is about, when it is about one.
+    pub file: Option<PathBuf>,
 }
 
 /// The board the notes are pinned on. There is one for the whole program.

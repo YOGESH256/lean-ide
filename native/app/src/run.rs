@@ -38,5 +38,5 @@ pub fn lookup(name: &str, path: &Path, project: Option<&Path>, cx: &App) -> Look
     let title = words.iter().map(|word| if *word == whole { display_name(path) } else { word.clone() }).collect::<Vec<_>>().join(" ");
     // In the project folder when there is one, else next to the file.
     let dir = project.map(PathBuf::from).or_else(|| path.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
-    Lookup::Found(RunRequest { title, words, dir, project: project.map(PathBuf::from) })
+    Lookup::Found(RunRequest { title, words, dir, project: project.map(PathBuf::from), file: Some(path.to_path_buf()) })
 }

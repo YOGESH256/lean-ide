@@ -5,9 +5,10 @@
 
 use crate::blocks::{Command, EDITOR, Heading, StatusItem, Tone};
 use crate::editor::{DiskChange, EditorEvent, EditorView};
-use crate::hub::{self, Note};
+use crate::hub::{self, Note, RunRequest};
 use crate::language::{Language, LanguageEvent, to_editor_diagnostics};
 use crate::packs::PackStore;
+use crate::quiet;
 use crate::run::{self, Lookup};
 use crate::paths::{canonical, display_name};
 use crate::theme::Theme;
@@ -19,6 +20,9 @@ use std::time::{Duration, Instant};
 pub struct Tab {
     pub editor: Entity<EditorView>,
     sent_version: u64,
+    /// Save was asked for while commands that run on save were still at work on the file. The
+    /// save happens as soon as they are done.
+    save_waits: bool,
     _subscription: Subscription,
 }
 
@@ -37,10 +41,19 @@ pub struct EditorArea {
     message: Option<Message>,
     /// The dirty tab whose close was refused once; closing it again discards its changes.
     close_armed: Option<(EntityId, Instant)>,
+    /// A program that was asked for and waits until its file is saved and the commands that
+    /// run on save are done with it.
+    run_waits: Option<RunRequest>,
+    /// How often a file that was still changing on disk has been looked at again.
+    disk_looks: u8,
     /// Holds the keyboard when no tab is open.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
+
+/// How long to wait before looking again at a file that was still changing, and how often.
+const SETTLE: Duration = Duration::from_millis(250);
+const MOST_DISK_LOOKS: u8 = 20;
 
 const UNSAVED_HINT: &str = "Unsaved changes: save (Cmd+S) or press Cmd+W again to discard";
 /// "Press again to discard" only counts for this long; later the question is asked afresh.
@@ -52,14 +65,14 @@ impl EditorArea {
             // Another block asks for a file to be opened.
             cx.subscribe_in(&hub::hub(cx), window, |area, _, note: &Note, window, cx| match note {
                 Note::OpenFile(path) => area.open_path(path.clone(), window, cx),
-                // A program has ended: it may have changed files that are open here.
-                Note::CommandDone => area.follow_disk(cx),
+                Note::CommandDone => area.after_command(window, cx),
                 _ => {}
             }),
             // Coming back to the window: another program may have changed the files meanwhile.
+            // It may also still be writing, so this look does not count as settled.
             cx.observe_window_activation(window, |area, window, cx| {
                 if window.is_window_active() {
-                    area.follow_disk(cx);
+                    area.follow_disk(false, cx);
                 }
             }),
         ];
@@ -79,7 +92,7 @@ impl EditorArea {
             }));
             language = Some(lang);
         }
-        Self { root, language, tabs: Vec::new(), active: 0, message: None, close_armed: None, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        Self { root, language, tabs: Vec::new(), active: 0, message: None, close_armed: None, run_waits: None, disk_looks: 0, focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
     // ---- what the shell asks ----
@@ -169,25 +182,89 @@ impl EditorArea {
         };
         // The program reads the file from disk, so what is on screen is written there first.
         if editor.read(cx).is_dirty() {
-            self.save(window, cx);
-            if editor.read(cx).is_dirty() {
+            self.save_editor(editor.clone(), window, cx);
+            let save_waits = self.tabs.iter().any(|tab| tab.editor == editor && tab.save_waits);
+            if editor.read(cx).is_dirty() && !save_waits {
                 return; // the save failed and has said so
             }
         }
-        hub::post(Note::RunCommand(request), cx);
+        // The save may have set commands going on this file ("on save: format"). The program
+        // must not read the file while they are writing it, so it starts when they are done.
+        // Whether there are any is only known once the note about the save has gone round;
+        // that is why the look happens a moment later and not here.
+        self.run_waits = Some(request);
+        cx.spawn(async move |area, cx| {
+            let _ = area.update(cx, |area, cx| area.run_what_waits(cx));
+        })
+        .detach();
+    }
+
+    /// Starts the program that was asked for, unless its file is still being saved or worked
+    /// on by the commands that run on save.
+    fn run_what_waits(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = &self.run_waits else { return };
+        if let Some(file) = &request.file {
+            let save_waits = self.tabs.iter().any(|tab| tab.save_waits && tab.editor.read(cx).path.as_deref() == Some(file.as_path()));
+            if save_waits || quiet::is_busy(file, cx) {
+                return;
+            }
+        }
+        if let Some(request) = self.run_waits.take() {
+            hub::post(Note::RunCommand(request), cx);
+        }
+    }
+
+    /// A program has ended. It may have changed files that are open here; and a save or a run
+    /// that waited for it can go ahead.
+    fn after_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The program is gone, so what it wrote is whole.
+        self.follow_disk(true, cx);
+        let ready: Vec<Entity<EditorView>> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.save_waits && !tab.editor.read(cx).path.as_deref().is_some_and(|path| quiet::is_busy(path, cx)))
+            .map(|tab| tab.editor.clone())
+            .collect();
+        for editor in ready {
+            self.save_editor(editor, window, cx);
+        }
+        // A save just made may set commands going again; that is known only once its note has
+        // gone round. So the run that waits is looked at a moment later, not here.
+        cx.spawn(async move |area, cx| {
+            let _ = area.update(cx, |area, cx| area.run_what_waits(cx));
+        })
+        .detach();
     }
 
     /// Looks whether another program changed the open files on disk, and shows the new text
-    /// of those that have no unsaved text here.
-    fn follow_disk(&mut self, cx: &mut Context<Self>) {
-        let mut kept = Vec::new();
+    /// of those that have no unsaved text here. `settled` says the writing is known to be over.
+    fn follow_disk(&mut self, settled: bool, cx: &mut Context<Self>) {
+        let (mut kept, mut unsettled) = (Vec::new(), false);
         for tab in &self.tabs {
-            if tab.editor.update(cx, |editor, cx| editor.follow_disk(cx)) == DiskChange::Conflict {
-                kept.extend(tab.editor.read(cx).path.as_deref().map(display_name));
+            if tab.save_waits {
+                // Its text is about to be written over whatever is on disk now.
+                tab.editor.update(cx, |editor, _| editor.accept_disk());
+                continue;
+            }
+            match tab.editor.update(cx, |editor, cx| editor.follow_disk(settled, cx)) {
+                DiskChange::Conflict => kept.extend(tab.editor.read(cx).path.as_deref().map(display_name)),
+                DiskChange::Unsettled => unsettled = true,
+                DiskChange::None | DiskChange::Reloaded => {}
             }
         }
         if !kept.is_empty() {
             self.show(format!("{} changed on disk; the unsaved text here is kept", kept.join(", ")), true, cx);
+        }
+        // A file that is still changing is looked at again in a moment, a few times at most.
+        if unsettled && self.disk_looks < MOST_DISK_LOOKS {
+            self.disk_looks += 1;
+            cx.spawn(async move |area, cx| {
+                cx.background_executor().timer(SETTLE).await;
+                let _ = area.update(cx, |area, cx| area.follow_disk(false, cx));
+            })
+            .detach();
+        } else {
+            self.disk_looks = 0;
         }
         cx.notify();
     }
@@ -215,12 +292,12 @@ impl EditorArea {
         if let (Some(lang), Some(path)) = (&self.language, &path) {
             lang.update(cx, |l, _| l.opened(path, text));
         }
-        self.tabs.push(Tab { editor, sent_version: version, _subscription: subscription });
+        self.tabs.push(Tab { editor, sent_version: version, save_waits: false, _subscription: subscription });
         self.activate(self.tabs.len() - 1, window, cx);
     }
 
     /// Text or cursor changed in one editor: pass real text changes on to the language server.
-    fn on_editor_event(&mut self, editor: Entity<EditorView>, _: &EditorEvent, cx: &mut Context<Self>) {
+    fn on_editor_event(&mut self, editor: Entity<EditorView>, event: &EditorEvent, cx: &mut Context<Self>) {
         let id = editor.entity_id();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.editor.entity_id() == id) else { return };
         let e = editor.read(cx);
@@ -231,9 +308,12 @@ impl EditorArea {
                 let text = e.buffer.text();
                 lang.update(cx, |l, _| l.changed(&path, &text));
             }
-            // An edit ends any pending "press again to discard" and clears old messages.
-            self.message = None;
-            self.close_armed = None;
+            // An edit ends any pending "press again to discard" and clears old messages. Text
+            // that came from disk is not an edit: what was just said about it must stay.
+            if matches!(event, EditorEvent::Changed) {
+                self.message = None;
+                self.close_armed = None;
+            }
         }
         cx.notify();
     }
@@ -318,10 +398,26 @@ impl EditorArea {
     /// Writes the active tab; an untitled one asks where with the native save panel.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else { return };
+        self.save_editor(editor, window, cx);
+    }
+
+    /// Writes one tab's text to its file, asking for a name when it has none.
+    fn save_editor(&mut self, editor: Entity<EditorView>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = editor.read(cx).path.clone() else {
             self.save_as(editor, window, cx);
             return;
         };
+        // Commands that run after a save (a formatter, say) are still at work on this file.
+        // They read its older text: a save now would be overwritten with their result. So the
+        // save waits until they are done, and then writes the text as it is at that moment.
+        let busy = quiet::is_busy(&path, cx);
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.editor == editor) {
+            tab.save_waits = busy;
+        }
+        if busy {
+            self.show("Saving as soon as the commands that run on save have finished", false, cx);
+            return;
+        }
         match editor.update(cx, |e, cx| e.save(cx)) {
             Ok(()) => {
                 self.message = None;

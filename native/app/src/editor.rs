@@ -43,7 +43,10 @@ pub struct Diagnostic {
 }
 
 pub enum EditorEvent {
+    /// The text or the cursor changed because of something done here.
     Changed,
+    /// The text was replaced by what another program wrote to the file.
+    Reloaded,
 }
 
 /// What a look at the editor's file on disk found.
@@ -55,18 +58,8 @@ pub enum DiskChange {
     Reloaded,
     /// Another program changed the file, but there is unsaved text here: nothing was touched.
     Conflict,
-}
-
-/// What to do when the file on disk no longer is what this editor last read or wrote.
-fn disk_change(on_disk: &str, in_editor: &str, unsaved: bool) -> DiskChange {
-    if on_disk == in_editor {
-        // Written again with the same text: nothing to show.
-        DiskChange::None
-    } else if unsaved {
-        DiskChange::Conflict
-    } else {
-        DiskChange::Reloaded
-    }
+    /// The file is changing, or cannot be read right now: look again in a moment.
+    Unsettled,
 }
 
 /// Gap between the gutter edge and the first character of a line.
@@ -121,6 +114,8 @@ pub struct EditorView {
     /// The file on disk as this editor last read or wrote it: when it was changed and how
     /// long it is. Something else there later means another program changed the file.
     disk: Option<(SystemTime, u64)>,
+    /// A changed file that was seen once and is not believed yet (it may be half written).
+    disk_seen_once: Option<(SystemTime, u64)>,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -157,6 +152,7 @@ impl EditorView {
             caret_drawn: None,
             caret_time: None,
             disk,
+            disk_seen_once: None,
         }
     }
 
@@ -255,7 +251,7 @@ impl EditorView {
 
     fn saved(&mut self, cx: &mut Context<Self>) {
         self.buffer.mark_saved();
-        self.disk = self.path.as_deref().and_then(paths::stamp);
+        self.accept_disk();
         cx.emit(EditorEvent::Changed);
         cx.notify();
     }
@@ -264,30 +260,55 @@ impl EditorView {
     /// was last read or written here. If so, and nothing is unsaved, the new text is shown. It
     /// replaces the old text in one step, so one Undo brings the old text back. With unsaved
     /// text nothing is touched, and the caller is told.
-    pub fn follow_disk(&mut self, cx: &mut Context<Self>) -> DiskChange {
+    ///
+    /// `settled` says the writing is known to be over (the program that wrote has ended).
+    /// Otherwise the file may be caught half written, so a change is believed only when two
+    /// looks find the same file; until then the answer is `Unsettled`.
+    pub fn follow_disk(&mut self, settled: bool, cx: &mut Context<Self>) -> DiskChange {
         let Some(path) = self.path.clone() else { return DiskChange::None };
         let stamp = paths::stamp(&path);
         // Unchanged, or gone: the text here stays, and saving writes the file again.
         if stamp == self.disk || stamp.is_none() {
+            self.disk_seen_once = None;
             return DiskChange::None;
         }
-        // Seen from now on, so that one change is reported once.
-        self.disk = stamp;
-        let Ok(on_disk) = std::fs::read_to_string(&path) else { return DiskChange::None };
-        let change = disk_change(&on_disk, &self.buffer.text_for_file(), self.is_dirty());
-        if change == DiskChange::Reloaded {
-            let head = self.selection.head;
-            let end = Pos::new(self.buffer.line_count() - 1, usize::MAX);
-            self.buffer.break_undo_group();
-            self.buffer.replace(Pos::new(0, 0)..end, &on_disk.replace("\r\n", "\n"));
-            self.buffer.break_undo_group();
-            // What is shown is what is on disk.
-            self.buffer.mark_saved();
-            self.selection = Selection::at(self.buffer.clamp(head));
-            self.marked = None;
-            self.changed(cx);
+        if !settled && self.disk_seen_once != stamp {
+            self.disk_seen_once = stamp;
+            return DiskChange::Unsettled;
         }
-        change
+        // A file that cannot be read now is looked at again: the change is not forgotten.
+        let Ok(on_disk) = std::fs::read_to_string(&path) else { return DiskChange::Unsettled };
+        self.disk = stamp;
+        self.disk_seen_once = None;
+        if self.buffer.same_lines(&on_disk) && !self.is_dirty() {
+            // Written again with the same lines; at most the kind of line end is new.
+            self.buffer.take_line_ends_from(&on_disk);
+            return DiskChange::None;
+        }
+        if self.is_dirty() {
+            // The saved state is gone from disk. Undoing every edit must not make this text
+            // look saved: it is not what the file holds.
+            self.buffer.forget_saved();
+            cx.notify();
+            return DiskChange::Conflict;
+        }
+        let head = self.selection.head;
+        self.buffer.take_from_file(&on_disk);
+        self.selection = Selection::at(self.buffer.clamp(head));
+        self.marked = None;
+        self.autoscroll(cx);
+        self.autoscroll_x = true;
+        // Not `Changed`: nobody typed. Listeners that clear messages on an edit must not.
+        cx.emit(EditorEvent::Reloaded);
+        cx.notify();
+        DiskChange::Reloaded
+    }
+
+    /// Takes the file on disk as known, without reading it. For when the text here is about to
+    /// be written over it anyway.
+    pub fn accept_disk(&mut self) {
+        self.disk = self.path.as_deref().and_then(paths::stamp);
+        self.disk_seen_once = None;
     }
 
     // ---- state helpers ----
@@ -1044,17 +1065,7 @@ fn rescaled_scroll(scroll_y: f32, old_line_h: f32, new_line_h: f32, line_count: 
 
 #[cfg(test)]
 mod tests {
-    use super::{DiskChange, disk_change, newline_text, rescaled_scroll, write_whole};
-
-    #[test]
-    fn a_file_changed_by_another_program_is_shown_unless_text_here_is_unsaved() {
-        assert_eq!(disk_change("x = 1\n", "x=1\n", false), DiskChange::Reloaded);
-        // Unsaved text is never thrown away.
-        assert_eq!(disk_change("x = 1\n", "x=1  # mine\n", true), DiskChange::Conflict);
-        // Written again with the same text (a formatter with nothing to do): nothing happens.
-        assert_eq!(disk_change("x = 1\n", "x = 1\n", false), DiskChange::None);
-        assert_eq!(disk_change("x = 1\n", "x = 1\n", true), DiskChange::None);
-    }
+    use super::{newline_text, rescaled_scroll, write_whole};
 
     #[test]
     fn the_same_lines_stay_in_view_when_the_text_size_changes() {

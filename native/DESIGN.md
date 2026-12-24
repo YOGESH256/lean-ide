@@ -357,6 +357,13 @@ that matter, and is tried by hand before the next begins.
    changed is shown anew (one Undo brings the old text back), unless there is unsaved text
    here, which is never thrown away. All commands of the menus and keys are answered by the
    app and passed to the window, so they work wherever the keyboard focus is.
+   Saving, the commands that run on save, and a run never work on one file at the same time.
+   While those commands are at work on a file, another save of it waits and is made as soon
+   as they are done (they then run again, on the newer text); a run that was asked for starts
+   after them. Commands waiting for other files keep their place. A command that runs out of
+   sight is named in the status bar while it runs, Stop reaches it, and one that takes longer
+   than 30 seconds is stopped and reported. A file changed by a program that is still
+   writing is believed only when two looks, a moment apart, find the same file.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
    Kits come with this step: a kit folder is read, and its template, packs and plugins are used.
 7. Terminal block.
