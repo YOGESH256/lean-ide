@@ -4,6 +4,7 @@
 //! the same few questions: what do you draw, what should the bars say, do you have unsaved work,
 //! do you want this command? A new kind of block answers the same questions and fits in.
 
+use crate::changes::ChangesArea;
 use crate::editor_area::EditorArea;
 use crate::output::OutputArea;
 use crate::plugin_block::PluginArea;
@@ -113,6 +114,7 @@ pub trait Block {
 pub const FILES: &str = "files";
 pub const EDITOR: &str = "editor";
 pub const OUTPUT: &str = "output";
+pub const CHANGES: &str = "changes";
 
 /// The file tree.
 pub struct FilesBlock(pub Entity<Sidebar>);
@@ -254,5 +256,38 @@ impl Block for PluginBlock {
     }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.area, |_, _, cx| cx.notify())
+    }
+}
+
+/// What has changed in the project's git repository.
+pub struct ChangesBlock(pub Entity<ChangesArea>);
+
+impl Block for ChangesBlock {
+    fn id(&self) -> &str {
+        CHANGES
+    }
+    fn title(&self) -> &str {
+        "Changes"
+    }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        // A tab beside the file tree: both are lists of files, at home in the narrow column.
+        vec![(FILES, Side::Center, None)]
+    }
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn status(&self, cx: &App) -> Vec<StatusItem> {
+        self.0.read(cx).branch().map(StatusItem::quiet).into_iter().collect()
+    }
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.0.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+    fn wake(&self, cx: &mut App) {
+        // git is asked only while the block is on screen: this is where that begins.
+        self.0.update(cx, |area, cx| area.wake(cx));
+    }
+    fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
+        cx.observe(&self.0, |_, _, cx| cx.notify())
     }
 }
