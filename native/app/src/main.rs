@@ -66,6 +66,10 @@ fn start() -> Start {
 
 fn main() {
     let start = start();
+    // Started from the Dock, this app is not told where the user's shell finds programs. The
+    // shell is asked, on a thread of its own because it takes a moment; until it has answered,
+    // programs are looked for where this app was told to look.
+    std::thread::spawn(commands::adopt_shell_path);
 
     application().run(move |cx: &mut App| {
         cx.set_global(theme::Theme::for_appearance(cx.window_appearance()));

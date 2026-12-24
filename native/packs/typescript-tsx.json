@@ -1,0 +1,41 @@
+{
+  "name": "TypeScript TSX",
+  "id": "typescriptreact",
+  "files": [".tsx"],
+
+  "comment": "//",
+  "block_comment": ["/*", "*/"],
+  "strings": ["\"", "'"],
+  "multiline_strings": ["`"],
+  "decorator": "@",
+  "defines": ["function", "class", "interface", "type", "enum", "namespace"],
+
+  "keywords": [
+    "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete",
+    "do", "else", "export", "extends", "finally", "for", "function", "if", "import", "in",
+    "instanceof", "let", "new", "return", "super", "switch", "this", "throw", "try", "typeof",
+    "var", "void", "while", "with", "yield", "async", "await", "of", "static", "get", "set",
+    "from", "as", "true", "false", "null", "undefined", "interface", "type", "enum",
+    "implements", "namespace", "declare", "abstract", "readonly", "private", "protected",
+    "public", "keyof", "infer", "is", "satisfies", "override", "unique"
+  ],
+  "builtins": [
+    "console", "Math", "JSON", "Object", "Array", "String", "Number", "Boolean", "BigInt",
+    "Symbol", "Promise", "Map", "Set", "WeakMap", "WeakSet", "Date", "RegExp", "Error",
+    "TypeError", "RangeError", "parseInt", "parseFloat", "isNaN", "isFinite", "setTimeout",
+    "setInterval", "clearTimeout", "clearInterval", "fetch", "require", "module", "exports",
+    "process", "globalThis", "window", "document", "NaN", "Infinity", "string", "number",
+    "boolean", "bigint", "symbol", "object", "any", "unknown", "never", "Record", "Partial",
+    "Required", "Readonly", "Pick", "Omit", "Exclude", "Extract", "ReturnType", "Parameters",
+    "Awaited"
+  ],
+
+  "indent": 2,
+  "indent_after": ["{", "(", "[", "=>"],
+
+  "server": "typescript-language-server --stdio",
+  "commands": {
+    "run": "tsx {file}",
+    "format": "prettier --write {file}"
+  }
+}

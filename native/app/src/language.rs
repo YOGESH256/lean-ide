@@ -29,16 +29,22 @@ pub struct Language {
     root: PathBuf,
     /// Which pack covers which file, and which server each pack names.
     packs: Packs,
-    /// One server per language, by pack name, started when the first file of that language is
-    /// opened. `None` means it was tried and is not available, so it is not tried again.
+    /// One server per program, by its command line, started when the first file of a language
+    /// that names it is opened. Packs that name the same program share it (JavaScript and
+    /// TypeScript do). `None` means it was tried and is not available, so it is not tried again.
     servers: HashMap<String, Option<lsp::Client>>,
     /// One line for the status bar, e.g. "pyright-langserver running". Empty until a file of a
     /// language with a server has been opened.
     status: String,
     /// Changed files whose new text has not been sent yet, with the time of the last edit.
     pending: HashMap<PathBuf, (String, Instant)>,
-    /// Where every server's background thread puts what it reports.
-    events: mpsc::Sender<lsp::Event>,
+    /// Files opened before it was settled where programs are looked for (the user's shell is
+    /// asked at the start, which takes a moment), with their text as it is now. A server that
+    /// is "not found" in that moment may only be not found yet, and one that is found may not
+    /// find its own helpers. So these files wait, and are opened for real once it is settled.
+    waiting: HashMap<PathBuf, String>,
+    /// Where every server's background thread puts what it reports, with the server's key.
+    events: mpsc::Sender<(String, lsp::Event)>,
     /// The polling task; dropping it (with `Language`) stops it.
     _poll: Task<()>,
 }
@@ -49,12 +55,30 @@ impl Language {
     /// Nothing is started here: each language's server starts with its first opened file.
     pub fn new(root: PathBuf, packs: Packs, cx: &mut Context<Self>) -> Self {
         // The servers' events come in on background threads; hand them to the UI thread.
-        let (events, rx) = mpsc::channel::<lsp::Event>();
+        let (events, rx) = mpsc::channel::<(String, lsp::Event)>();
         let poll = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(POLL).await;
             let alive = this.update(cx, |this, cx| {
-                while let Ok(lsp::Event::Diagnostics { path, items }) = rx.try_recv() {
-                    cx.emit(LanguageEvent::Diagnostics { path, items });
+                while let Ok((server, event)) = rx.try_recv() {
+                    match event {
+                        lsp::Event::Diagnostics { path, items } => cx.emit(LanguageEvent::Diagnostics { path, items }),
+                        // A server that is gone is said to be gone, not "running", and is not
+                        // sent anything any more.
+                        lsp::Event::Stopped => {
+                            if this.servers.get(&server).is_some_and(Option::is_some) {
+                                this.servers.insert(server.clone(), None);
+                                this.status = format!("{} stopped", server.split(' ').next().unwrap_or(&server));
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
+                // Now that it is known where programs are, the files that waited are opened.
+                if !this.waiting.is_empty() && commands::path_is_settled() {
+                    for (path, text) in std::mem::take(&mut this.waiting) {
+                        this.opened(&path, &text);
+                    }
+                    cx.notify();
                 }
                 this.send_settled_changes();
             });
@@ -63,7 +87,7 @@ impl Language {
                 break;
             }
         });
-        Self { root, packs, servers: HashMap::new(), status: String::new(), pending: HashMap::new(), events, _poll: poll }
+        Self { root, packs, servers: HashMap::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: poll }
     }
 
     /// One short line for the status bar: "<server> running", "<server> not found", or
@@ -74,15 +98,25 @@ impl Language {
 
     /// A file was opened in a tab. Starts its language's server if that is not running yet.
     pub fn opened(&mut self, path: &Path, text: &str) {
+        if !commands::path_is_settled() {
+            self.waiting.insert(path.to_path_buf(), text.to_string());
+            return;
+        }
         self.start_server_for(path);
+        // The server is told the language of each file: one server can serve several.
+        let id = self.packs.for_path(path).map(|pack| pack.id.clone()).unwrap_or_default();
         if let Some(client) = self.server_for(path) {
-            client.open(path, text);
+            client.open(path, text, &id);
             self.pending.remove(path);
         }
     }
 
     /// An open file's text changed. Sent a little later, once typing pauses.
     pub fn changed(&mut self, path: &Path, text: &str) {
+        if let Some(waiting) = self.waiting.get_mut(path) {
+            *waiting = text.to_string();
+            return;
+        }
         if self.server_for(path).is_some() {
             self.pending.insert(path.to_path_buf(), (text.to_string(), Instant::now()));
         }
@@ -90,6 +124,7 @@ impl Language {
 
     /// A tab was closed.
     pub fn closed(&mut self, path: &Path) {
+        self.waiting.remove(path);
         if let Some(client) = self.server_for(path) {
             client.close(path);
             self.pending.remove(path);
@@ -100,7 +135,8 @@ impl Language {
     fn start_server_for(&mut self, path: &Path) {
         let Some(pack) = self.packs.for_path(path) else { return };
         let Some(command) = &pack.server else { return };
-        if self.servers.contains_key(&pack.name) {
+        let key = command.join(" ");
+        if self.servers.contains_key(&key) {
             return;
         }
         let name = &command[0];
@@ -110,9 +146,9 @@ impl Language {
                 None
             }
             Some(program) => {
-                let events = self.events.clone();
-                let started = lsp::Client::start(&program, &command[1..], &self.root, &pack.id, move |event| {
-                    let _ = events.send(event);
+                let (events, server) = (self.events.clone(), key.clone());
+                let started = lsp::Client::start(&program, &command[1..], &self.root, move |event| {
+                    let _ = events.send((server.clone(), event));
                 });
                 match started {
                     Ok(client) => {
@@ -126,13 +162,13 @@ impl Language {
                 }
             }
         };
-        self.servers.insert(pack.name.clone(), client);
+        self.servers.insert(key, client);
     }
 
     /// The running server for the language of `path`, if there is one.
     fn server_for(&mut self, path: &Path) -> Option<&mut lsp::Client> {
         let pack = self.packs.for_path(path)?;
-        self.servers.get_mut(&pack.name)?.as_mut()
+        self.servers.get_mut(&pack.server.as_ref()?.join(" "))?.as_mut()
     }
 
     /// Sends the text of each changed file that has not been edited for `DEBOUNCE`.
