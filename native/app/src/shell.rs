@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 use crate::editor::{EditorEvent, EditorView};
 use crate::language::{Language, LanguageEvent, to_editor_diagnostics};
+use crate::packs::PackStore;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::theme::Theme;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Save};
@@ -67,7 +68,8 @@ impl Shell {
             }));
             sidebar = Some(tree);
 
-            let lang = cx.new(|cx| Language::new(root.clone(), cx));
+            let packs = cx.try_global::<PackStore>().map(|store| store.0.clone()).unwrap_or_default();
+            let lang = cx.new(|cx| Language::new(root.clone(), packs, cx));
             subscriptions.push(cx.subscribe(&lang, |shell, _, event: &LanguageEvent, cx| {
                 let LanguageEvent::Diagnostics { path, items } = event;
                 if let Some(tab) = shell.tabs.iter().find(|t| t.editor.read(cx).path.as_deref() == Some(path)) {
@@ -211,7 +213,7 @@ impl Shell {
         }
     }
 
-    fn show(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
+    pub fn show(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
         self.message = Some(Message { text: text.into(), is_error });
         cx.notify();
     }
@@ -398,7 +400,7 @@ impl Shell {
             .when_some(middle, |slot, (text, color)| slot.text_color(color).child(text));
 
         // Language server state, small on the right.
-        let server = self.language.as_ref().map(|l| l.read(cx).status().to_string());
+        let server = self.language.as_ref().map(|l| l.read(cx).status().to_string()).filter(|s| !s.is_empty());
         let server = div().flex_none().when_some(server, |d, s| d.child(s));
 
         let Some(editor) = editor else { return bar.child(middle).child(server) };
@@ -410,7 +412,7 @@ impl Shell {
         bar.child(div().flex_none().child(format!("Ln {}, Col {}", pos.line + 1, col + 1)))
             .child(middle)
             .child(server)
-            .child(div().flex_none().child("Python"))
+            .child(div().flex_none().child(editor.language_name().to_string()))
             .child(div().flex_none().child(saved))
     }
 

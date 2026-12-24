@@ -1,0 +1,39 @@
+{
+  "name": "Python",
+  "id": "python",
+  "files": [".py", ".pyw", ".pyi"],
+
+  "comment": "#",
+  "strings": ["\"", "'"],
+  "multiline_strings": ["\"\"\"", "'''"],
+  "string_prefixes": "rbfuRBFU",
+  "decorator": "@",
+  "defines": ["def", "class"],
+
+  "keywords": [
+    "def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or",
+    "is", "None", "True", "False", "import", "from", "as", "with", "try", "except", "finally",
+    "raise", "pass", "break", "continue", "lambda", "yield", "global", "nonlocal", "assert",
+    "del", "async", "await", "match", "case"
+  ],
+  "builtins": [
+    "print", "len", "range", "int", "str", "float", "list", "dict", "set", "tuple", "bool",
+    "open", "input", "type", "isinstance", "issubclass", "enumerate", "zip", "map", "filter",
+    "sum", "min", "max", "abs", "sorted", "reversed", "any", "all", "super", "self", "cls",
+    "round", "repr", "hash", "id", "iter", "next", "getattr", "setattr", "hasattr", "delattr",
+    "callable", "chr", "ord", "hex", "oct", "bin", "divmod", "pow", "format", "frozenset",
+    "bytes", "bytearray", "object", "property", "staticmethod", "classmethod", "vars", "dir",
+    "globals", "locals", "exec", "eval", "compile", "slice", "complex", "memoryview",
+    "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError",
+    "NotImplementedError", "AttributeError", "StopIteration"
+  ],
+
+  "indent": 4,
+  "indent_after": [":"],
+
+  "server": "pyright-langserver --stdio",
+  "commands": {
+    "run": "python3 {file}",
+    "format": "ruff format {file}"
+  }
+}

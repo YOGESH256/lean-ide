@@ -1,10 +1,12 @@
-//! Connects the open files to the language server and brings its findings back to the screen.
+//! Connects the open files to their language servers and brings the findings back to the screen.
+//! Which server a file needs comes from its pack; a language without a server gets none.
 //!
 //! The server's messages arrive on a background thread. They are put on a channel, and a small
 //! task on the UI thread picks them up every 50 ms and emits them as `LanguageEvent`s. The same
 //! task sends typed changes to the server, at most once per 150 ms per file.
 
 use crate::editor::Diagnostic;
+use config::Packs;
 use gpui::{Context, EventEmitter, Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,34 +25,31 @@ pub enum LanguageEvent {
 }
 
 pub struct Language {
-    /// None when no server is installed or it failed to start.
-    client: Option<lsp::Client>,
-    /// One line for the status bar, e.g. "pyright running".
+    /// The project folder; servers are started in it.
+    root: PathBuf,
+    /// Which pack covers which file, and which server each pack names.
+    packs: Packs,
+    /// One server per language, by pack name, started when the first file of that language is
+    /// opened. `None` means it was tried and is not available, so it is not tried again.
+    servers: HashMap<String, Option<lsp::Client>>,
+    /// One line for the status bar, e.g. "pyright-langserver running". Empty until a file of a
+    /// language with a server has been opened.
     status: String,
     /// Changed files whose new text has not been sent yet, with the time of the last edit.
     pending: HashMap<PathBuf, (String, Instant)>,
+    /// Where every server's background thread puts what it reports.
+    events: mpsc::Sender<lsp::Event>,
     /// The polling task; dropping it (with `Language`) stops it.
-    _poll: Option<Task<()>>,
+    _poll: Task<()>,
 }
 
 impl EventEmitter<LanguageEvent> for Language {}
 
 impl Language {
-    /// Starts the language server for the project at `root`, if one is installed.
-    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        let Some(program) = lsp::find_server(&root) else {
-            return Self::without_server("pyright not found".into());
-        };
-
-        // The server's events come in on a background thread; hand them to the UI thread.
-        let (tx, rx) = mpsc::channel::<lsp::Event>();
-        let client = match lsp::Client::start(&program, &root, move |event| {
-            let _ = tx.send(event);
-        }) {
-            Ok(client) => client,
-            Err(err) => return Self::without_server(format!("pyright failed to start: {err}")),
-        };
-
+    /// Nothing is started here: each language's server starts with its first opened file.
+    pub fn new(root: PathBuf, packs: Packs, cx: &mut Context<Self>) -> Self {
+        // The servers' events come in on background threads; hand them to the UI thread.
+        let (events, rx) = mpsc::channel::<lsp::Event>();
         let poll = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(POLL).await;
             let alive = this.update(cx, |this, cx| {
@@ -64,23 +63,19 @@ impl Language {
                 break;
             }
         });
-
-        Self { client: Some(client), status: "pyright running".into(), pending: HashMap::new(), _poll: Some(poll) }
+        Self { root, packs, servers: HashMap::new(), status: String::new(), pending: HashMap::new(), events, _poll: poll }
     }
 
-    fn without_server(status: String) -> Self {
-        Self { client: None, status, pending: HashMap::new(), _poll: None }
-    }
-
-    /// One short line for the status bar: "pyright running", "pyright not found", or
-    /// "pyright failed to start: <reason>".
+    /// One short line for the status bar: "<server> running", "<server> not found", or
+    /// "<server> failed to start: <reason>". Empty when no server has been needed yet.
     pub fn status(&self) -> &str {
         &self.status
     }
 
-    /// A file was opened in a tab.
+    /// A file was opened in a tab. Starts its language's server if that is not running yet.
     pub fn opened(&mut self, path: &Path, text: &str) {
-        if let Some(client) = self.client_for(path) {
+        self.start_server_for(path);
+        if let Some(client) = self.server_for(path) {
             client.open(path, text);
             self.pending.remove(path);
         }
@@ -88,40 +83,71 @@ impl Language {
 
     /// An open file's text changed. Sent a little later, once typing pauses.
     pub fn changed(&mut self, path: &Path, text: &str) {
-        if self.client.is_some() && is_python(path) {
+        if self.server_for(path).is_some() {
             self.pending.insert(path.to_path_buf(), (text.to_string(), Instant::now()));
         }
     }
 
     /// A tab was closed.
     pub fn closed(&mut self, path: &Path) {
-        if let Some(client) = self.client_for(path) {
+        if let Some(client) = self.server_for(path) {
             client.close(path);
             self.pending.remove(path);
         }
     }
 
-    /// The client, if there is one and `path` is a file the server understands.
-    fn client_for(&mut self, path: &Path) -> Option<&mut lsp::Client> {
-        if is_python(path) { self.client.as_mut() } else { None }
+    /// Starts the server that the pack for `path` names, unless that was already tried.
+    fn start_server_for(&mut self, path: &Path) {
+        let Some(pack) = self.packs.for_path(path) else { return };
+        let Some(command) = &pack.server else { return };
+        if self.servers.contains_key(&pack.name) {
+            return;
+        }
+        let name = &command[0];
+        let client = match lsp::find_program(name, &self.root) {
+            None => {
+                self.status = format!("{name} not found");
+                None
+            }
+            Some(program) => {
+                let events = self.events.clone();
+                let started = lsp::Client::start(&program, &command[1..], &self.root, &pack.id, move |event| {
+                    let _ = events.send(event);
+                });
+                match started {
+                    Ok(client) => {
+                        self.status = format!("{name} running");
+                        Some(client)
+                    }
+                    Err(err) => {
+                        self.status = format!("{name} failed to start: {err}");
+                        None
+                    }
+                }
+            }
+        };
+        self.servers.insert(pack.name.clone(), client);
+    }
+
+    /// The running server for the language of `path`, if there is one.
+    fn server_for(&mut self, path: &Path) -> Option<&mut lsp::Client> {
+        let pack = self.packs.for_path(path)?;
+        self.servers.get_mut(&pack.name)?.as_mut()
     }
 
     /// Sends the text of each changed file that has not been edited for `DEBOUNCE`.
     fn send_settled_changes(&mut self) {
-        let Some(client) = self.client.as_mut() else { return };
         let now = Instant::now();
         let settled: Vec<PathBuf> =
             self.pending.iter().filter(|(_, (_, at))| now.duration_since(*at) >= DEBOUNCE).map(|(p, _)| p.clone()).collect();
         for path in settled {
             if let Some((text, _)) = self.pending.remove(&path) {
-                client.change(&path, &text);
+                if let Some(client) = self.server_for(&path) {
+                    client.change(&path, &text);
+                }
             }
         }
     }
-}
-
-fn is_python(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "py")
 }
 
 /// Turns the server's findings (lines and UTF-16 columns) into editor positions for `buffer`.

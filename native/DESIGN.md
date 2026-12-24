@@ -86,10 +86,13 @@ Inside the template the arrangement is a tree of splits and tab groups:
   "name": "Python",
   "files": [".py"],
   "comment": "#",
+  "strings": ["\"", "'"],
+  "multiline_strings": ["\"\"\"", "'''"],
   "keywords": ["def", "class", "return", "if", "for"],
   "builtins": ["print", "len", "range"],
-  "strings": ["\"", "'", "\"\"\""],
+  "defines": ["def", "class"],
   "indent": 4,
+  "indent_after": [":"],
   "server": "pyright-langserver --stdio",
   "commands": { "run": "python3 {file}", "format": "ruff format {file}" }
 }
@@ -100,6 +103,29 @@ Inside the template the arrangement is a tree of splits and tab groups:
 - Colouring comes from simple word lists and marks. One scanner in the editor reads any pack.
 - `server` is the program that reports errors for this language (optional).
 - `commands` are the language's own actions; `{file}`, `{dir}` and `{project}` are filled in.
+
+Every field except `name` and `files` may be left out:
+
+| Field | Meaning |
+|---|---|
+| `name` | Shown to people |
+| `id` | What the language server calls the language; the name in small letters if left out |
+| `files` | File name endings the pack covers |
+| `comment` | Mark that starts a comment to the end of the line |
+| `block_comment` | Two marks that open and close a comment over several lines: `["/*", "*/"]` |
+| `strings` | Quotes of strings that end with the line |
+| `multiline_strings` | Quotes of strings that may run over several lines |
+| `string_prefixes` | Letters allowed directly before a quote, as in `f"..."` |
+| `decorator` | Mark that starts a decorator at the beginning of a line |
+| `keywords`, `builtins` | Words coloured as such |
+| `defines` | Words after which the next name is a definition |
+| `indent` | Spaces for one level (4 if left out) |
+| `indent_after` | A line ending in one of these makes the next line one level deeper |
+| `server` | Program and arguments that report errors |
+| `commands` | The language's commands by name |
+
+A misspelled field name, or a wrong kind of value, is reported by name; the pack is then not
+used and everything else keeps working.
 
 ## Plugin (a block from someone else)
 
@@ -227,6 +253,7 @@ Small steps. Each one leaves a working program, is explained in plain words with
 that matter, and is tried by hand before the next begins.
 
 1. Packs: colouring and the language server come from pack files. Files without a pack are plain.
+   **Done** (the Python pack is `packs/python.json`; yours go in `~/.lean/packs/`).
 2. Block interface: editor and file tree become blocks. Nothing looks different.
 3. Layout: drag blocks between areas, tabs, splits; the arrangement is saved in the template.
 4. Look: colours, fonts and background from the template; changes apply at once; switch templates

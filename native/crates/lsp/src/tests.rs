@@ -128,9 +128,9 @@ fn publish_diagnostics_becomes_an_event() {
 }
 
 /// The real server for the test below: the PYRIGHT_LANGSERVER variable if set, else whatever
-/// `find_server` finds on the PATH. None means the test is skipped.
+/// `find_program` finds on the PATH. None means the test is skipped.
 fn real_server() -> Option<PathBuf> {
-    std::env::var_os("PYRIGHT_LANGSERVER").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| find_server(Path::new("/nonexistent")))
+    std::env::var_os("PYRIGHT_LANGSERVER").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| find_program("pyright-langserver", Path::new("/nonexistent")))
 }
 
 /// Waits for a diagnostics event for `path` that `pred` accepts; None after the deadline.
@@ -160,7 +160,7 @@ fn real_pyright_reports_and_clears_an_error() {
     std::fs::write(&file, "print(totl)\n").unwrap();
 
     let (tx, rx) = channel();
-    let mut client = Client::start(server, &root, move |e| {
+    let mut client = Client::start(server, &["--stdio".to_string()], &root, "python", move |e| {
         let _ = tx.send(e);
     })
     .expect("server starts");

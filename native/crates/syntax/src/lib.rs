@@ -1,9 +1,13 @@
-//! Colouring for Python, one line at a time. No screen code here.
+//! Colouring for any language, one line at a time. No screen code here.
+//!
+//! The scanner knows no language. A `Rules` value, filled from a pack file, tells it which
+//! words are keywords, what starts a comment, which quotes make a string, and so on.
 //!
 //! The scanner walks the line byte by byte. Every token it recognises starts and ends on an
-//! ASCII byte (or the end of the line), so every span is on a char boundary even when the line
-//! holds non-ASCII text.
+//! ASCII byte, on one of the marks from the rules, or at the end of the line, so every span is
+//! on a char boundary even when the line holds non-ASCII text.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,7 +16,7 @@ pub enum TokenKind {
     String,
     Comment,
     Number,
-    /// A name right after `def` or `class`.
+    /// A name right after a defining word such as `def`, `class` or `function`.
     Definition,
     /// A name followed by `(`.
     Call,
@@ -28,73 +32,86 @@ pub struct Span {
     pub kind: TokenKind,
 }
 
-/// What a line leaves open for the next one: a triple-quoted string.
+/// What one language looks like to the scanner. Everything is optional: empty rules colour
+/// only numbers, operators and calls.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rules {
+    pub keywords: HashSet<String>,
+    pub builtins: HashSet<String>,
+    /// Words after which the next name is a definition: `def`, `class`, `function`.
+    pub defines: HashSet<String>,
+    /// Mark that starts a comment running to the end of the line: `#`, `//`.
+    pub comment: Option<String>,
+    /// Marks that open and close a comment that can run over several lines: `/*` and `*/`.
+    pub block_comment: Option<(String, String)>,
+    /// Quotes of strings that end with the line: `"`, `'`.
+    pub strings: Vec<String>,
+    /// Quotes of strings that may run over several lines: `"""`, `` ` ``.
+    pub multiline_strings: Vec<String>,
+    /// Letters allowed directly before a quote, as in `f"..."` or `rb'...'`.
+    pub string_prefixes: String,
+    /// Mark that starts a decorator at the beginning of a line: `@`.
+    pub decorator: Option<String>,
+}
+
+/// What a line leaves open for the next one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineState {
     #[default]
     Normal,
-    /// Inside `"""` (true) or `'''` (false).
-    InTripleString { double: bool },
+    /// Inside a string that runs over lines; the number says which of `Rules::multiline_strings`.
+    InString(usize),
+    /// Inside a comment that runs over lines.
+    InBlockComment,
 }
-
-const KEYWORDS: &[&str] = &[
-    "def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or",
-    "is", "None", "True", "False", "import", "from", "as", "with", "try", "except", "finally",
-    "raise", "pass", "break", "continue", "lambda", "yield", "global", "nonlocal", "assert",
-    "del", "async", "await", "match", "case",
-];
-
-const BUILTINS: &[&str] = &[
-    "print", "len", "range", "int", "str", "float", "list", "dict", "set", "tuple", "bool",
-    "open", "input", "type", "isinstance", "issubclass", "enumerate", "zip", "map", "filter",
-    "sum", "min", "max", "abs", "sorted", "reversed", "any", "all", "super", "self", "cls",
-    "round", "repr", "hash", "id", "iter", "next", "getattr", "setattr", "hasattr", "delattr",
-    "callable", "chr", "ord", "hex", "oct", "bin", "divmod", "pow", "format", "frozenset",
-    "bytes", "bytearray", "object", "property", "staticmethod", "classmethod", "vars", "dir",
-    "globals", "locals", "exec", "eval", "compile", "slice", "complex", "memoryview",
-    "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError",
-    "NotImplementedError", "AttributeError", "StopIteration",
-];
 
 const OPERATORS: &[u8] = b"+-*/%=<>!&|^~:";
 
 /// Colours one line. `state` is what the line before left open; the returned state goes to the
 /// next line. Spans are in order and do not overlap; text between spans is plain.
-pub fn highlight_line(line: &str, state: LineState) -> (Vec<Span>, LineState) {
+pub fn highlight_line(line: &str, state: LineState, rules: &Rules) -> (Vec<Span>, LineState) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut spans = Vec::new();
     let mut i = 0;
 
-    // A line that starts inside a triple-quoted string is string up to the closing quotes.
-    if let LineState::InTripleString { double } = state {
-        let quote = if double { b'"' } else { b'\'' };
-        match find_triple_end(bytes, 0, quote) {
+    // A line that starts inside a string or comment from the line before: it is that, up to
+    // the closing mark.
+    let open = match state {
+        LineState::InString(which) => rules.multiline_strings.get(which).map(|quote| (quote.as_str(), TokenKind::String)),
+        LineState::InBlockComment => rules.block_comment.as_ref().map(|(_, close)| (close.as_str(), TokenKind::Comment)),
+        LineState::Normal => None,
+    };
+    if let Some((close, kind)) = open {
+        let escapes = kind == TokenKind::String;
+        match find_close(bytes, 0, close.as_bytes(), escapes) {
             Some(end) => {
-                push(&mut spans, 0..end, TokenKind::String);
+                push(&mut spans, 0..end, kind);
                 i = end;
             }
             None => {
-                push(&mut spans, 0..len, TokenKind::String);
+                push(&mut spans, 0..len, kind);
                 return (spans, state);
             }
         }
     }
 
-    // A decorator: `@name.path` as the first thing on the line.
+    // A decorator: its mark and a dotted name as the first thing on the line.
     if i == 0 {
-        let indent = bytes.iter().take_while(|b| **b == b' ' || **b == b'\t').count();
-        if bytes.get(indent) == Some(&b'@') {
-            let mut end = indent + 1;
-            while end < len && (is_ident_byte(bytes[end]) || bytes[end] == b'.') {
-                end += 1;
+        if let Some(mark) = &rules.decorator {
+            let indent = bytes.iter().take_while(|b| **b == b' ' || **b == b'\t').count();
+            if starts_with(bytes, indent, mark) {
+                let mut end = indent + mark.len();
+                while end < len && (is_ident_byte(bytes[end]) || bytes[end] == b'.') {
+                    end += 1;
+                }
+                push(&mut spans, indent..end, TokenKind::Decorator);
+                i = end;
             }
-            push(&mut spans, indent..end, TokenKind::Decorator);
-            i = end;
         }
     }
 
-    // True right after the words `def` or `class`: the next name is a definition.
+    // True right after a defining word: the next name is a definition.
     let mut after_def = false;
 
     while i < len {
@@ -105,13 +122,34 @@ pub fn highlight_line(line: &str, state: LineState) -> (Vec<Span>, LineState) {
             continue;
         }
 
-        if c == b'#' {
-            push(&mut spans, i..len, TokenKind::Comment);
-            break;
+        // A comment that can run over lines.
+        if let Some((open, close)) = &rules.block_comment {
+            if starts_with(bytes, i, open) {
+                match find_close(bytes, i + open.len(), close.as_bytes(), false) {
+                    Some(end) => {
+                        push(&mut spans, i..end, TokenKind::Comment);
+                        i = end;
+                        after_def = false;
+                        continue;
+                    }
+                    None => {
+                        push(&mut spans, i..len, TokenKind::Comment);
+                        return (spans, LineState::InBlockComment);
+                    }
+                }
+            }
         }
 
-        if let Some(prefix) = string_prefix_len(bytes, i) {
-            let (end, next_state) = scan_string(bytes, i + prefix);
+        // A comment to the end of the line.
+        if let Some(mark) = &rules.comment {
+            if starts_with(bytes, i, mark) {
+                push(&mut spans, i..len, TokenKind::Comment);
+                break;
+            }
+        }
+
+        if let Some((quote_at, quote)) = string_start(bytes, i, rules) {
+            let (end, next_state) = scan_string(bytes, quote_at, quote, rules);
             push(&mut spans, i..end, TokenKind::String);
             if next_state != LineState::Normal {
                 return (spans, next_state);
@@ -139,9 +177,9 @@ pub fn highlight_line(line: &str, state: LineState) -> (Vec<Span>, LineState) {
             let called = bytes.get(end) == Some(&b'(');
             let kind = if after_def {
                 Some(TokenKind::Definition)
-            } else if KEYWORDS.contains(&word) {
+            } else if rules.keywords.contains(word) {
                 Some(TokenKind::Keyword)
-            } else if BUILTINS.contains(&word) {
+            } else if rules.builtins.contains(word) {
                 Some(TokenKind::Builtin)
             } else if called {
                 Some(TokenKind::Call)
@@ -151,7 +189,7 @@ pub fn highlight_line(line: &str, state: LineState) -> (Vec<Span>, LineState) {
             if let Some(kind) = kind {
                 push(&mut spans, i..end, kind);
             }
-            after_def = word == "def" || word == "class";
+            after_def = rules.defines.contains(word);
             i = end;
             continue;
         }
@@ -182,6 +220,11 @@ fn push(spans: &mut Vec<Span>, range: Range<usize>, kind: TokenKind) {
     }
 }
 
+/// Whether `mark` stands at byte `at`. An empty mark never matches.
+fn starts_with(bytes: &[u8], at: usize, mark: &str) -> bool {
+    !mark.is_empty() && bytes.get(at..).is_some_and(|rest| rest.starts_with(mark.as_bytes()))
+}
+
 /// Letters, digits, `_`, and any non-ASCII byte (so `héllo` is one name).
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
@@ -191,54 +234,64 @@ fn is_ident_start(b: u8) -> bool {
     is_ident_byte(b) && !b.is_ascii_digit()
 }
 
-/// If a string starts at `i` (with an optional `f`, `r`, `b`, `u`, `rb`, `fr`... prefix), the
-/// length of that prefix. Only called at the start of a token, so a prefix letter is never the
-/// tail of a longer name (the main loop consumes names whole).
-fn string_prefix_len(bytes: &[u8], i: usize) -> Option<usize> {
-    let is_prefix = |b: u8| matches!(b.to_ascii_lowercase(), b'f' | b'r' | b'b' | b'u');
-    let is_quote = |b: Option<&u8>| matches!(b, Some(b'"') | Some(b'\''));
+/// Which quote of the rules a string uses.
+#[derive(Clone, Copy)]
+enum Quote {
+    /// Ends with the line; the number says which of `Rules::strings`.
+    OneLine(usize),
+    /// May run over lines; the number says which of `Rules::multiline_strings`.
+    ManyLines(usize),
+}
+
+/// If a string starts at `i` (after up to two prefix letters such as `f` or `rb`), where its
+/// opening quote is and which quote it is. Only called at the start of a token, so a prefix
+/// letter is never the tail of a longer name (the main loop consumes names whole).
+fn string_start(bytes: &[u8], i: usize, rules: &Rules) -> Option<(usize, Quote)> {
     for prefix in 0..=2 {
-        if is_quote(bytes.get(i + prefix)) {
-            return Some(prefix);
+        let at = i + prefix;
+        // Longer quotes first, so `"""` is not taken for `"`.
+        if let Some(which) = rules.multiline_strings.iter().position(|q| starts_with(bytes, at, q)) {
+            return Some((at, Quote::ManyLines(which)));
         }
-        if !bytes.get(i + prefix).is_some_and(|b| is_prefix(*b)) {
+        if let Some(which) = rules.strings.iter().position(|q| starts_with(bytes, at, q)) {
+            return Some((at, Quote::OneLine(which)));
+        }
+        let is_prefix = bytes.get(at).is_some_and(|b| rules.string_prefixes.as_bytes().contains(b));
+        if !is_prefix {
             return None;
         }
     }
     None
 }
 
-/// Scans a string whose opening quote is at `start`. Returns where it ends and the state it
-/// leaves: an unclosed triple-quoted string carries over, an unclosed plain one does not.
-fn scan_string(bytes: &[u8], start: usize) -> (usize, LineState) {
-    let quote = bytes[start];
-    let triple = bytes.get(start..start + 3) == Some(&[quote, quote, quote][..]);
-    if triple {
-        return match find_triple_end(bytes, start + 3, quote) {
-            Some(end) => (end, LineState::Normal),
-            None => (bytes.len(), LineState::InTripleString { double: quote == b'"' }),
-        };
-    }
-    let mut j = start + 1;
-    while j < bytes.len() {
-        match bytes[j] {
-            b'\\' => j += 2,
-            b if b == quote => return (j + 1, LineState::Normal),
-            _ => j += 1,
+/// Scans a string whose opening quote is at `quote_at`. Returns where it ends and the state it
+/// leaves: an unclosed many-line string carries over, an unclosed one-line string does not.
+fn scan_string(bytes: &[u8], quote_at: usize, quote: Quote, rules: &Rules) -> (usize, LineState) {
+    match quote {
+        Quote::ManyLines(which) => {
+            let mark = rules.multiline_strings[which].as_bytes();
+            match find_close(bytes, quote_at + mark.len(), mark, true) {
+                Some(end) => (end, LineState::Normal),
+                None => (bytes.len(), LineState::InString(which)),
+            }
+        }
+        Quote::OneLine(which) => {
+            let mark = rules.strings[which].as_bytes();
+            let end = find_close(bytes, quote_at + mark.len(), mark, true).unwrap_or(bytes.len());
+            (end, LineState::Normal)
         }
     }
-    (bytes.len(), LineState::Normal)
 }
 
-/// From `from`, finds three closing quotes (skipping backslash escapes). Returns the byte just
-/// after them.
-fn find_triple_end(bytes: &[u8], from: usize, quote: u8) -> Option<usize> {
+/// From `from`, finds the closing `mark`. Returns the byte just after it. With `escapes`, a
+/// backslash hides the byte after it (so `\"` does not close a string).
+fn find_close(bytes: &[u8], from: usize, mark: &[u8], escapes: bool) -> Option<usize> {
     let mut j = from;
     while j < bytes.len() {
-        if bytes[j] == b'\\' {
+        if escapes && bytes[j] == b'\\' {
             j += 2;
-        } else if bytes[j..].starts_with(&[quote, quote, quote]) {
-            return Some(j + 3);
+        } else if bytes[j..].starts_with(mark) {
+            return Some(j + mark.len());
         } else {
             j += 1;
         }
@@ -290,10 +343,58 @@ mod tests {
     use super::TokenKind::*;
     use super::*;
 
+    // `String` here is the token kind (imported above), so the text type is spelled out.
+    fn words(list: &[&str]) -> HashSet<std::string::String> {
+        list.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// Rules like the Python pack's.
+    fn python() -> Rules {
+        Rules {
+            keywords: words(&[
+                "def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "is", "None",
+                "True", "False", "import", "from", "as", "with", "try", "except", "pass", "lambda", "async", "await",
+            ]),
+            builtins: words(&["print", "len", "range", "int", "str", "self", "cls"]),
+            defines: words(&["def", "class"]),
+            comment: Some("#".into()),
+            block_comment: None,
+            strings: vec!["\"".into(), "'".into()],
+            multiline_strings: vec!["\"\"\"".into(), "'''".into()],
+            string_prefixes: "rbfuRBFU".into(),
+            decorator: Some("@".into()),
+        }
+    }
+
+    /// Rules like a JavaScript pack's: other comment marks, a comment that runs over lines,
+    /// a one-character many-line string, no string prefixes.
+    fn javascript() -> Rules {
+        Rules {
+            keywords: words(&["const", "let", "function", "return", "if", "else", "class", "new", "import", "from", "export"]),
+            builtins: words(&["console", "Math"]),
+            defines: words(&["function", "class"]),
+            comment: Some("//".into()),
+            block_comment: Some(("/*".into(), "*/".into())),
+            strings: vec!["\"".into(), "'".into()],
+            multiline_strings: vec!["`".into()],
+            string_prefixes: "".into(),
+            decorator: None,
+        }
+    }
+
+    fn js(line: &str) -> Vec<(&str, TokenKind)> {
+        run_with(line, LineState::Normal, &javascript()).0
+    }
+
     /// Colours `line` from `state`, checks the spans are well formed, and returns each span's
     /// text with its kind, plus the state for the next line.
     fn run<'a>(line: &'a str, state: LineState) -> (Vec<(&'a str, TokenKind)>, LineState) {
-        let (spans, next) = highlight_line(line, state);
+        run_with(line, state, &python())
+    }
+
+    /// The same for any rules.
+    fn run_with<'a>(line: &'a str, state: LineState, rules: &Rules) -> (Vec<(&'a str, TokenKind)>, LineState) {
+        let (spans, next) = highlight_line(line, state, rules);
         assert_well_formed(line, &spans);
         let pieces = spans.iter().map(|s| (&line[s.range.clone()], s.kind)).collect();
         (pieces, next)
@@ -362,7 +463,7 @@ mod tests {
     fn triple_string_over_three_lines() {
         let (a, s1) = run(r#"doc = """first"#, LineState::Normal);
         assert_eq!(a, vec![("=", Operator), (r#""""first"#, String)]);
-        assert_eq!(s1, LineState::InTripleString { double: true });
+        assert_eq!(s1, LineState::InString(0));
 
         let (b, s2) = run("middle # not a comment", s1);
         assert_eq!(b, vec![("middle # not a comment", String)]);
@@ -376,7 +477,7 @@ mod tests {
     #[test]
     fn single_quote_triple_string_ignores_double_quotes() {
         let (_, s1) = run("'''start", LineState::Normal);
-        assert_eq!(s1, LineState::InTripleString { double: false });
+        assert_eq!(s1, LineState::InString(1));
         let (b, s2) = run(r#"still """ here'''"#, s1);
         assert_eq!(b, vec![(r#"still """ here'''"#, String)]);
         assert_eq!(s2, LineState::Normal);
@@ -477,5 +578,60 @@ mod tests {
         let (b, s2) = run("नमस्ते \"\"\" + 1", s);
         assert_eq!(b, vec![("नमस्ते \"\"\"", String), ("+", Operator), ("1", Number)]);
         assert_eq!(s2, LineState::Normal);
+    }
+
+    #[test]
+    fn other_language_line_comment_and_division() {
+        assert_eq!(js("let x = 1 // note"), vec![("let", Keyword), ("=", Operator), ("1", Number), ("// note", Comment)]);
+        // One slash is division, not a comment.
+        assert_eq!(js("a / b"), vec![("/", Operator)]);
+        // `#` means nothing in this language.
+        assert_eq!(js("# x"), vec![]);
+    }
+
+    #[test]
+    fn block_comment_on_one_line_and_over_lines() {
+        assert_eq!(js("x = 1 /* why */ + 2"), vec![("=", Operator), ("1", Number), ("/* why */", Comment), ("+", Operator), ("2", Number)]);
+
+        let rules = javascript();
+        let (a, s1) = run_with("let a = 1 /* start", LineState::Normal, &rules);
+        assert_eq!(a, vec![("let", Keyword), ("=", Operator), ("1", Number), ("/* start", Comment)]);
+        assert_eq!(s1, LineState::InBlockComment);
+        let (b, s2) = run_with("still \"not a string\" // nor this", s1, &rules);
+        assert_eq!(b, vec![("still \"not a string\" // nor this", Comment)]);
+        assert_eq!(s2, LineState::InBlockComment);
+        let (c, s3) = run_with("end */ return 2", s2, &rules);
+        assert_eq!(c, vec![("end */", Comment), ("return", Keyword), ("2", Number)]);
+        assert_eq!(s3, LineState::Normal);
+    }
+
+    #[test]
+    fn one_character_many_line_string() {
+        let rules = javascript();
+        let (a, s1) = run_with("const t = `hello", LineState::Normal, &rules);
+        assert_eq!(a, vec![("const", Keyword), ("=", Operator), ("`hello", String)]);
+        assert_eq!(s1, LineState::InString(0));
+        let (b, s2) = run_with("नमस्ते ` + 1", s1, &rules);
+        assert_eq!(b, vec![("नमस्ते `", String), ("+", Operator), ("1", Number)]);
+        assert_eq!(s2, LineState::Normal);
+    }
+
+    #[test]
+    fn rules_decide_definitions_prefixes_and_decorators() {
+        assert_eq!(js("function go(a) {"), vec![("function", Keyword), ("go", Definition)]);
+        // `def` is just a name here, and `f` before a quote is not part of the string.
+        assert_eq!(js("def f\"x\""), vec![("\"x\"", String)]);
+        // No decorator mark in these rules.
+        assert_eq!(js("@thing"), vec![]);
+        assert_eq!(js("console.log(Math.max(1, 2))"), vec![("console", Builtin), ("log", Call), ("Math", Builtin), ("max", Call), ("1", Number), ("2", Number)]);
+    }
+
+    #[test]
+    fn empty_rules_and_a_state_the_rules_do_not_know_never_panic() {
+        let none = Rules::default();
+        assert_eq!(run_with("def x(1): # \"a", LineState::Normal, &none).0, vec![("x", Call), ("1", Number), (":", Operator)]);
+        // A state left over from other rules is treated as a normal line.
+        assert_eq!(run_with("x = 1", LineState::InString(7), &none), (vec![("=", Operator), ("1", Number)], LineState::Normal));
+        assert_eq!(run_with("x = 1", LineState::InBlockComment, &none).1, LineState::Normal);
     }
 }

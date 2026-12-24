@@ -2,6 +2,7 @@
 
 mod editor;
 mod language;
+mod packs;
 mod shell;
 mod sidebar;
 mod tabs;
@@ -58,6 +59,14 @@ fn main() {
 
     application().run(move |cx: &mut App| {
         cx.set_global(theme::Theme::for_appearance(cx.window_appearance()));
+
+        // Languages come from pack files: the built-in ones, then the user's in ~/.lean/packs.
+        let user_packs = config::user_dir().map(|dir| dir.join("packs"));
+        let (packs, pack_problems) = config::Packs::load(user_packs.as_deref());
+        for problem in &pack_problems {
+            eprintln!("editor: {problem}");
+        }
+        cx.set_global(packs::PackStore(packs));
 
         // Keys and menus.
         cx.bind_keys([
@@ -121,6 +130,10 @@ fn main() {
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 let mut shell = shell::Shell::new(root, window, cx);
+                // A pack file that could not be used is said in the window, not only in the log.
+                if let Some(problem) = pack_problems.first() {
+                    shell.show(problem.clone(), true, cx);
+                }
                 if let Some((text, path)) = tab {
                     shell.add_tab(&text, path, window, cx);
                 }

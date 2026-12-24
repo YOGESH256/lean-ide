@@ -4,7 +4,9 @@
 //! `EditorElement` paints only the visible lines (gutter, current line, selection, text, caret)
 //! and remembers the shaped lines so mouse clicks can be mapped back to positions.
 
+use crate::packs::pack_for;
 use crate::theme::Theme;
+use config::Pack;
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
@@ -14,6 +16,7 @@ use gpui::{
 };
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 use syntax::{LineState, TokenKind};
 use text::{Buffer, Pos, Selection};
@@ -61,6 +64,8 @@ pub struct EditorView {
     pub buffer: Buffer,
     pub selection: Selection,
     pub path: Option<PathBuf>,
+    /// The language of this file, from its name. None means plain text.
+    pack: Option<Arc<Pack>>,
     diagnostics: Vec<Diagnostic>,
     focus: FocusHandle,
     /// Vertical scroll offset in pixels.
@@ -103,6 +108,7 @@ impl EditorView {
         Self {
             buffer,
             selection: Selection::default(),
+            pack: pack_for(path.as_deref(), cx),
             path,
             diagnostics: Vec::new(),
             focus: cx.focus_handle(),
@@ -183,9 +189,17 @@ impl EditorView {
     /// write fails, so a failed Save As can simply be tried again.
     pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
         write_whole(&path, &self.buffer.text_for_file())?;
+        // A new name can mean a new language: pick the pack again and colour from the top.
+        self.pack = pack_for(Some(&path), cx);
+        self.states_version = u64::MAX;
         self.path = Some(path);
         self.saved(cx);
         Ok(())
+    }
+
+    /// The language's name for people ("Python"), or "Plain text" when no pack covers the file.
+    pub fn language_name(&self) -> &str {
+        self.pack.as_ref().map_or("Plain text", |p| p.name.as_str())
     }
 
     pub fn cursor(&self) -> Pos {
@@ -219,7 +233,8 @@ impl EditorView {
         cx.global::<Theme>().line_height
     }
 
-    /// Recomputes syntax states up to `upto` lines when the buffer changed.
+    /// Recomputes syntax states up to `upto` lines when the buffer changed. Without a pack every
+    /// line simply starts in the normal state.
     fn ensure_states(&mut self, upto: usize) {
         if self.states_version != self.buffer.version() {
             self.states.clear();
@@ -231,9 +246,17 @@ impl EditorView {
         }
         while self.states.len() <= upto {
             let i = self.states.len() - 1;
-            let (_, next) = syntax::highlight_line(self.buffer.line(i), self.states[i]);
+            let next = match &self.pack {
+                Some(pack) => syntax::highlight_line(self.buffer.line(i), self.states[i], &pack.rules).1,
+                None => LineState::Normal,
+            };
             self.states.push(next);
         }
+    }
+
+    /// One level of indentation for this file, as spaces.
+    fn indent_unit(&self) -> String {
+        " ".repeat(self.pack.as_ref().map_or(4, |p| p.indent))
     }
 
     fn viewport_h(&self) -> f32 {
@@ -387,20 +410,23 @@ impl EditorView {
             self.replace(None, "", cx)
         }
     }
-    /// Enter keeps the current indentation, plus 4 spaces after a line ending in ':'.
+    /// Enter keeps the current indentation, plus one level when the text before the cursor ends
+    /// in one of the pack's `indent_after` marks (`:` in Python, `{` in JavaScript).
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
         let start = self.selection.range().start;
         let line = self.buffer.line(start.line);
-        let before = &line[..start.col.min(line.len())];
+        let before = line[..start.col.min(line.len())].trim_end();
         let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
         let mut text = format!("\n{indent}");
-        if before.trim_end().ends_with(':') {
-            text.push_str("    ");
+        let deeper = self.pack.as_ref().is_some_and(|p| p.indent_after.iter().any(|mark| before.ends_with(mark.as_str())));
+        if deeper {
+            text.push_str(&self.indent_unit());
         }
         self.replace(None, &text, cx)
     }
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
-        self.replace(None, "    ", cx)
+        let unit = self.indent_unit();
+        self.replace(None, &unit, cx)
     }
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.buffer.undo() {
@@ -756,14 +782,18 @@ impl Element for EditorElement {
         let sel_range = sel.range();
         let tail = px(f32::from(font_size) * EOL_TAIL_EM);
 
-        // Shape visible lines.
+        // Shape visible lines, coloured by the file's pack (plain when it has none).
+        let pack = self.view.read(cx).pack.clone();
         let mut layouts = Vec::with_capacity(last.saturating_sub(first));
         for i in first..last {
             let (line, state) = {
                 let v = self.view.read(cx);
                 (v.buffer.line(i).to_string(), v.states[i])
             };
-            let (spans, _) = syntax::highlight_line(&line, state);
+            let spans = match &pack {
+                Some(pack) => syntax::highlight_line(&line, state, &pack.rules).0,
+                None => Vec::new(),
+            };
             let runs = runs_for(&line, &spans, cx.global::<Theme>());
             let shaped = window.text_system().shape_line(SharedString::from(line), font_size, &runs, None);
             layouts.push((i, shaped));

@@ -1,4 +1,5 @@
-//! Talks to a language server (pyright) over its standard input and output. No screen code here.
+//! Talks to a language server (pyright, for example) over its standard input and output.
+//! No screen code here. Which server to start, and for which language, comes from a pack.
 //!
 //! One `Client` owns one server process. Calls from the app (`open`, `change`, `close`) become
 //! notifications; a reader thread assembles the server's messages, answers its requests and turns
@@ -86,6 +87,9 @@ impl Writer {
     /// The server answered `initialize`: say `initialized`, then send what waited.
     fn become_ready(&mut self) {
         self.write(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+        // Editors follow up with their settings. We have none to give, but some servers (pyright
+        // 1.1.401, for one) check nothing until this notice has come.
+        self.write(&json!({ "jsonrpc": "2.0", "method": "workspace/didChangeConfiguration", "params": { "settings": {} } }));
         for msg in std::mem::take(&mut self.queue) {
             self.write(&msg);
         }
@@ -98,15 +102,18 @@ pub struct Client {
     child: Child,
     /// Document version per open file; bumped on every change.
     versions: HashMap<PathBuf, i64>,
+    /// What the server calls the language of the files it is given: "python".
+    language_id: String,
 }
 
 impl Client {
-    /// Starts `program --stdio` for the project at `root`. `on_event` is called on a background
-    /// thread each time the server reports something.
-    pub fn start(program: &Path, root: &Path, on_event: impl Fn(Event) + Send + 'static) -> io::Result<Self> {
+    /// Starts the server `program` with `args` for the project at `root`. `language_id` is what
+    /// the server calls the language ("python"). `on_event` is called on a background thread
+    /// each time the server reports something.
+    pub fn start(program: &Path, args: &[String], root: &Path, language_id: &str, on_event: impl Fn(Event) + Send + 'static) -> io::Result<Self> {
         let mut command = Command::new(program);
         command
-            .arg("--stdio")
+            .args(args)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -142,7 +149,7 @@ impl Client {
 
         let reader_writer = writer.clone();
         std::thread::spawn(move || read_loop(stdout, reader_writer, on_event));
-        Ok(Self { writer, child, versions: HashMap::new() })
+        Ok(Self { writer, child, versions: HashMap::new(), language_id: language_id.to_string() })
     }
 
     /// Tells the server a file is open, with its text.
@@ -151,7 +158,7 @@ impl Client {
         self.notify(
             "textDocument/didOpen",
             json!({ "textDocument": {
-                "uri": path_to_uri(path), "languageId": "python", "version": 1, "text": text,
+                "uri": path_to_uri(path), "languageId": self.language_id, "version": 1, "text": text,
             }}),
         );
     }
@@ -359,15 +366,12 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
 }
 
-/// Where the server program is: `<root>/.venv/bin/pyright-langserver`, else on PATH, else None.
-pub fn find_server(root: &Path) -> Option<PathBuf> {
-    const NAME: &str = "pyright-langserver";
-    let local = root.join(".venv").join("bin").join(NAME);
-    if local.is_file() {
-        return Some(local);
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join(NAME)).find(|p| p.is_file())
+/// Finds a program by name: first in the project's own tool folders (`.venv/bin`,
+/// `node_modules/.bin`), then in every folder of the PATH. None when it is nowhere.
+pub fn find_program(name: &str, root: &Path) -> Option<PathBuf> {
+    let local = [root.join(".venv").join("bin"), root.join(".venv").join("Scripts"), root.join("node_modules").join(".bin")];
+    let on_path = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default();
+    local.into_iter().chain(on_path).map(|dir| dir.join(name)).find(|p| p.is_file())
 }
 
 /// Byte offset inside `line` of the position `utf16` units in. Past the end gives the line length.

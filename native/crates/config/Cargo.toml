@@ -1,0 +1,9 @@
+[package]
+name = "config"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+# Pack files are JSON.
+serde_json = "1"
+syntax = { path = "../syntax" }
