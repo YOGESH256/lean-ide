@@ -1,0 +1,974 @@
+//! The editor view: shows a buffer, takes keys and mouse.
+//!
+//! `EditorView` holds the buffer, selection and scroll state and handles actions.
+//! `EditorElement` paints only the visible lines (gutter, current line, selection, text, caret)
+//! and remembers the shaped lines so mouse clicks can be mapped back to positions.
+
+use crate::packs::pack_for;
+use crate::theme::Theme;
+use config::Pack;
+use gpui::{
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextRun, UnderlineStyle,
+    UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, relative, size,
+};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+use syntax::{LineState, TokenKind};
+use text::{Buffer, Pos, Selection};
+
+actions!(
+    editor,
+    [
+        Left, Right, Up, Down, LineStart, LineEnd, DocStart, DocEnd, WordLeft, WordRight, PageUp,
+        PageDown, SelectLeft, SelectRight, SelectUp, SelectDown, SelectLineStart, SelectLineEnd,
+        SelectDocStart, SelectDocEnd, SelectWordLeft, SelectWordRight, SelectPageUp,
+        SelectPageDown, SelectAll, Backspace, Delete, Newline, Tab, Undo, Redo, Copy, Cut, Paste,
+    ]
+);
+
+/// Sent when the text or the cursor changes, so the window around the editor can update.
+/// A problem reported for a stretch of text, for example by the language server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagnostic {
+    pub range: std::ops::Range<Pos>,
+    pub message: String,
+    /// Errors are drawn in the error colour, everything else in the warning colour.
+    pub is_error: bool,
+}
+
+pub enum EditorEvent {
+    Changed,
+}
+
+/// Gap between the gutter edge and the first character of a line.
+const TEXT_PAD: f32 = 16.0;
+/// Gap on either side of the line numbers inside the gutter.
+const GUTTER_NUM_PAD: f32 = 8.0;
+/// Width of the caret bar.
+const CARET_W: f32 = 2.0;
+/// Width of the tail painted past a line end inside a multi-line selection, as a fraction of the font size.
+const EOL_TAIL_EM: f32 = 0.5;
+/// How far the caret stays from the left/right edge of the text area when scrolling sideways.
+const H_SCROLL_MARGIN: f32 = 32.0;
+/// Time constant of the caret glide; it is visually settled after about three of these (~90 ms).
+const CARET_GLIDE_TAU_MS: f32 = 30.0;
+/// Thickness of the diagnostic squiggle (the wave is three times as tall).
+const DIAG_THICKNESS: f32 = 1.0;
+
+pub struct EditorView {
+    pub buffer: Buffer,
+    pub selection: Selection,
+    pub path: Option<PathBuf>,
+    /// The language of this file, from its name. None means plain text.
+    pack: Option<Arc<Pack>>,
+    diagnostics: Vec<Diagnostic>,
+    focus: FocusHandle,
+    /// Vertical scroll offset in pixels.
+    scroll_y: f32,
+    /// Horizontal scroll offset of the text area in pixels (the gutter does not scroll).
+    scroll_x: f32,
+    /// Set when the caret moved: the next paint scrolls sideways to keep it visible.
+    autoscroll_x: bool,
+    /// Character column that up/down try to keep; reset by any other movement.
+    goal_col: Option<usize>,
+    /// Syntax state at the START of each line, valid for `states_version`.
+    states: Vec<LineState>,
+    states_version: u64,
+    /// IME composition range (on one line), if any.
+    marked: Option<Range<Pos>>,
+    /// Filled during paint: where the editor is and the shaped visible lines (for hit testing).
+    last_bounds: Option<Bounds<Pixels>>,
+    text_x: Pixels,
+    layouts: Vec<(usize, ShapedLine)>,
+    /// Mouse drag in progress.
+    dragging: bool,
+    /// Caret position as last painted (content coordinates), for the glide animation.
+    caret_drawn: Option<(f32, f32)>,
+    /// When the caret was last painted, so the glide runs on time, not on frame count.
+    caret_time: Option<Instant>,
+}
+
+impl EventEmitter<EditorEvent> for EditorView {}
+
+impl Focusable for EditorView {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl EditorView {
+    pub fn new(text: &str, path: Option<PathBuf>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::bind_keys(cx);
+        let buffer = Buffer::new(text);
+        Self {
+            buffer,
+            selection: Selection::default(),
+            pack: pack_for(path.as_deref(), cx),
+            path,
+            diagnostics: Vec::new(),
+            focus: cx.focus_handle(),
+            scroll_y: 0.0,
+            scroll_x: 0.0,
+            autoscroll_x: false,
+            goal_col: None,
+            states: Vec::new(),
+            states_version: u64::MAX,
+            marked: None,
+            last_bounds: None,
+            text_x: px(0.),
+            layouts: Vec::new(),
+            dragging: false,
+            caret_drawn: None,
+            caret_time: None,
+        }
+    }
+
+    /// Key bindings for the "Editor" context.
+    pub fn bind_keys(cx: &mut App) {
+        let c = Some("Editor");
+        cx.bind_keys([
+            KeyBinding::new("left", Left, c),
+            KeyBinding::new("right", Right, c),
+            KeyBinding::new("up", Up, c),
+            KeyBinding::new("down", Down, c),
+            KeyBinding::new("home", LineStart, c),
+            KeyBinding::new("end", LineEnd, c),
+            KeyBinding::new("cmd-left", LineStart, c),
+            KeyBinding::new("cmd-right", LineEnd, c),
+            KeyBinding::new("cmd-up", DocStart, c),
+            KeyBinding::new("cmd-down", DocEnd, c),
+            KeyBinding::new("alt-left", WordLeft, c),
+            KeyBinding::new("alt-right", WordRight, c),
+            KeyBinding::new("pageup", PageUp, c),
+            KeyBinding::new("pagedown", PageDown, c),
+            KeyBinding::new("shift-left", SelectLeft, c),
+            KeyBinding::new("shift-right", SelectRight, c),
+            KeyBinding::new("shift-up", SelectUp, c),
+            KeyBinding::new("shift-down", SelectDown, c),
+            KeyBinding::new("shift-home", SelectLineStart, c),
+            KeyBinding::new("shift-end", SelectLineEnd, c),
+            KeyBinding::new("cmd-shift-left", SelectLineStart, c),
+            KeyBinding::new("cmd-shift-right", SelectLineEnd, c),
+            KeyBinding::new("cmd-shift-up", SelectDocStart, c),
+            KeyBinding::new("cmd-shift-down", SelectDocEnd, c),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, c),
+            KeyBinding::new("alt-shift-right", SelectWordRight, c),
+            KeyBinding::new("shift-pageup", SelectPageUp, c),
+            KeyBinding::new("shift-pagedown", SelectPageDown, c),
+            KeyBinding::new("cmd-a", SelectAll, c),
+            KeyBinding::new("backspace", Backspace, c),
+            KeyBinding::new("delete", Delete, c),
+            KeyBinding::new("enter", Newline, c),
+            KeyBinding::new("tab", Tab, c),
+            KeyBinding::new("cmd-z", Undo, c),
+            KeyBinding::new("cmd-shift-z", Redo, c),
+            KeyBinding::new("cmd-c", Copy, c),
+            KeyBinding::new("cmd-x", Cut, c),
+            KeyBinding::new("cmd-v", Paste, c),
+        ]);
+    }
+
+    /// Replaces the problems shown in this editor (drawn as squiggles under their ranges).
+    pub fn set_diagnostics(&mut self, items: Vec<Diagnostic>, cx: &mut Context<Self>) {
+        self.diagnostics = items;
+        cx.notify();
+    }
+
+    /// The problem under the cursor, if any, so the status bar can show its message.
+    pub fn diagnostic_at_cursor(&self) -> Option<&Diagnostic> {
+        let pos = self.cursor();
+        self.diagnostics.iter().find(|d| d.range.start <= pos && pos <= d.range.end)
+    }
+
+    /// Gives the buffer a (new) file and writes it there. The buffer keeps its old name when the
+    /// write fails, so a failed Save As can simply be tried again.
+    pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
+        write_whole(&path, &self.buffer.text_for_file())?;
+        // A new name can mean a new language: pick the pack again and colour from the top.
+        self.pack = pack_for(Some(&path), cx);
+        self.states_version = u64::MAX;
+        self.path = Some(path);
+        self.saved(cx);
+        Ok(())
+    }
+
+    /// The language's name for people ("Python"), or "Plain text" when no pack covers the file.
+    pub fn language_name(&self) -> &str {
+        self.pack.as_ref().map_or("Plain text", |p| p.name.as_str())
+    }
+
+    pub fn cursor(&self) -> Pos {
+        self.selection.head
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.buffer.is_modified()
+    }
+
+    /// Writes the buffer to its file. A buffer without a path fails with "no file name",
+    /// so the caller can ask for one (and then use `save_as`).
+    pub fn save(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let Some(path) = &self.path else {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no file name"));
+        };
+        write_whole(path, &self.buffer.text_for_file())?;
+        self.saved(cx);
+        Ok(())
+    }
+
+    fn saved(&mut self, cx: &mut Context<Self>) {
+        self.buffer.mark_saved();
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
+    // ---- state helpers ----
+
+    fn line_h(cx: &App) -> f32 {
+        cx.global::<Theme>().line_height
+    }
+
+    /// Recomputes syntax states up to `upto` lines when the buffer changed. Without a pack every
+    /// line simply starts in the normal state.
+    fn ensure_states(&mut self, upto: usize) {
+        if self.states_version != self.buffer.version() {
+            self.states.clear();
+            self.states_version = self.buffer.version();
+        }
+        let upto = upto.min(self.buffer.line_count());
+        if self.states.is_empty() {
+            self.states.push(LineState::default());
+        }
+        while self.states.len() <= upto {
+            let i = self.states.len() - 1;
+            let next = match &self.pack {
+                Some(pack) => syntax::highlight_line(self.buffer.line(i), self.states[i], &pack.rules).1,
+                None => LineState::Normal,
+            };
+            self.states.push(next);
+        }
+    }
+
+    /// One level of indentation for this file, as spaces.
+    fn indent_unit(&self) -> String {
+        " ".repeat(self.pack.as_ref().map_or(4, |p| p.indent))
+    }
+
+    fn viewport_h(&self) -> f32 {
+        self.last_bounds.map(|b| f32::from(b.size.height)).unwrap_or(600.0)
+    }
+
+    fn clamp_scroll(&mut self, cx: &App) {
+        let lh = Self::line_h(cx);
+        let max = ((self.buffer.line_count() as f32 - 1.0) * lh).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, max);
+    }
+
+    /// Scrolls so the cursor line is fully visible.
+    fn autoscroll(&mut self, cx: &App) {
+        let lh = Self::line_h(cx);
+        let y = self.selection.head.line as f32 * lh;
+        let h = self.viewport_h();
+        if y < self.scroll_y {
+            self.scroll_y = y;
+        } else if y + lh > self.scroll_y + h {
+            self.scroll_y = y + lh - h;
+        }
+        self.clamp_scroll(cx);
+    }
+
+    /// Something changed: scroll to the cursor, tell listeners, repaint.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.autoscroll(cx);
+        self.autoscroll_x = true;
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
+    /// Moves the head; with `select` the anchor stays, otherwise the selection collapses.
+    fn move_head(&mut self, pos: Pos, select: bool, cx: &mut Context<Self>) {
+        let pos = self.buffer.clamp(pos);
+        // A cursor move ends the current undo group, so later typing undoes separately.
+        self.buffer.break_undo_group();
+        self.selection.head = pos;
+        if !select {
+            self.selection.anchor = pos;
+        }
+        self.marked = None;
+        self.changed(cx);
+    }
+
+    fn motion(&mut self, f: fn(&Buffer, Pos) -> Pos, select: bool, cx: &mut Context<Self>) {
+        self.goal_col = None;
+        let h = self.selection.head;
+        // Left/right without shift on a selection collapse to its edge.
+        let pos = f(&self.buffer, h);
+        self.move_head(pos, select, cx);
+    }
+
+    fn vertical(&mut self, lines: isize, select: bool, cx: &mut Context<Self>) {
+        let head = self.buffer.clamp(self.selection.head);
+        let here = motion::col_to_chars(self.buffer.line(head.line), head.col);
+        let goal = *self.goal_col.get_or_insert(here);
+        let mut pos = head;
+        for _ in 0..lines.unsigned_abs() {
+            pos = if lines < 0 { motion::up_chars(&self.buffer, pos, goal) } else { motion::down_chars(&self.buffer, pos, goal) };
+        }
+        // move_head keeps goal_col (only `motion` and edits reset it).
+        self.move_head(pos, select, cx);
+    }
+
+    fn page_lines(&self, cx: &App) -> isize {
+        ((self.viewport_h() / Self::line_h(cx)).floor() as isize - 1).max(1)
+    }
+
+    /// Replaces the selection (or `range`) with `text` as one edit; cursor goes after it.
+    fn replace(&mut self, range: Option<Range<Pos>>, text: &str, cx: &mut Context<Self>) {
+        let range = range.unwrap_or_else(|| self.selection.range());
+        if range.start == range.end && text.is_empty() {
+            return;
+        }
+        // One buffer call, so replacing a selection is one undo step.
+        let end = self.buffer.replace(range, text);
+        self.selection = Selection::at(end);
+        self.goal_col = None;
+        self.marked = None;
+        self.changed(cx);
+    }
+
+    // ---- actions ----
+
+    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selection.is_empty() {
+            let p = self.selection.range().start;
+            return self.move_head(p, false, cx);
+        }
+        self.motion(motion::left, false, cx)
+    }
+    fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selection.is_empty() {
+            let p = self.selection.range().end;
+            return self.move_head(p, false, cx);
+        }
+        self.motion(motion::right, false, cx)
+    }
+    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) { self.vertical(-1, false, cx) }
+    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) { self.vertical(1, false, cx) }
+    fn line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_start_smart, false, cx) }
+    fn line_end(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_end, false, cx) }
+    fn doc_start(&mut self, _: &DocStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::doc_start, false, cx) }
+    fn doc_end(&mut self, _: &DocEnd, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::doc_end, false, cx) }
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::word_left, false, cx) }
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::word_right, false, cx) }
+    fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) { let n = self.page_lines(cx); self.vertical(-n, false, cx) }
+    fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) { let n = self.page_lines(cx); self.vertical(n, false, cx) }
+
+    fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::left, true, cx) }
+    fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::right, true, cx) }
+    fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) { self.vertical(-1, true, cx) }
+    fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) { self.vertical(1, true, cx) }
+    fn select_line_start(&mut self, _: &SelectLineStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_start_smart, true, cx) }
+    fn select_line_end(&mut self, _: &SelectLineEnd, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_end, true, cx) }
+    fn select_doc_start(&mut self, _: &SelectDocStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::doc_start, true, cx) }
+    fn select_doc_end(&mut self, _: &SelectDocEnd, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::doc_end, true, cx) }
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::word_left, true, cx) }
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::word_right, true, cx) }
+    fn select_page_up(&mut self, _: &SelectPageUp, _: &mut Window, cx: &mut Context<Self>) { let n = self.page_lines(cx); self.vertical(-n, true, cx) }
+    fn select_page_down(&mut self, _: &SelectPageDown, _: &mut Window, cx: &mut Context<Self>) { let n = self.page_lines(cx); self.vertical(n, true, cx) }
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.selection.anchor = motion::doc_start(&self.buffer, self.selection.head);
+        let end = motion::doc_end(&self.buffer, self.selection.head);
+        self.move_head(end, true, cx);
+    }
+
+    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            let h = self.selection.head;
+            let from = motion::left(&self.buffer, h);
+            if from == h {
+                return;
+            }
+            self.replace(Some(from..h), "", cx)
+        } else {
+            self.replace(None, "", cx)
+        }
+    }
+    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.is_empty() {
+            let h = self.selection.head;
+            let to = motion::right(&self.buffer, h);
+            if to == h {
+                return;
+            }
+            self.replace(Some(h..to), "", cx)
+        } else {
+            self.replace(None, "", cx)
+        }
+    }
+    /// Enter keeps the current indentation, plus one level when the text before the cursor ends
+    /// in one of the pack's `indent_after` marks (`:` in Python, `{` in JavaScript).
+    fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        let start = self.selection.range().start;
+        let line = self.buffer.line(start.line);
+        let before = line[..start.col.min(line.len())].trim_end();
+        let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let mut text = format!("\n{indent}");
+        let deeper = self.pack.as_ref().is_some_and(|p| p.indent_after.iter().any(|mark| before.ends_with(mark.as_str())));
+        if deeper {
+            text.push_str(&self.indent_unit());
+        }
+        self.replace(None, &text, cx)
+    }
+    fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        let unit = self.indent_unit();
+        self.replace(None, &unit, cx)
+    }
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.buffer.undo() {
+            self.selection = Selection::at(self.buffer.clamp(p));
+            self.goal_col = None;
+            self.marked = None;
+            self.changed(cx);
+        }
+    }
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.buffer.redo() {
+            self.selection = Selection::at(self.buffer.clamp(p));
+            self.goal_col = None;
+            self.marked = None;
+            self.changed(cx);
+        }
+    }
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selection.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.buffer.slice(self.selection.range())));
+        }
+    }
+    fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selection.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.buffer.slice(self.selection.range())));
+            self.replace(None, "", cx)
+        }
+    }
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            self.replace(None, &text.replace("\r\n", "\n"), cx)
+        }
+    }
+
+    // ---- mouse ----
+
+    /// Maps a window point to a buffer position using the lines shaped at the last paint.
+    fn pos_for_point(&self, p: Point<Pixels>, cx: &App) -> Pos {
+        let Some(b) = self.last_bounds else { return self.selection.head };
+        let lh = Self::line_h(cx);
+        let y = f32::from(p.y - b.top()) + self.scroll_y;
+        let line = if y < 0.0 { 0 } else { (y / lh) as usize };
+        let line = line.min(self.buffer.line_count().saturating_sub(1));
+        let x = p.x - b.left() - self.text_x + px(self.scroll_x);
+        let col = match self.layouts.iter().find(|(i, _)| *i == line) {
+            Some((_, l)) => l.closest_index_for_x(x),
+            None => 0,
+        };
+        self.buffer.clamp(Pos::new(line, col))
+    }
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let pos = self.pos_for_point(e.position, cx);
+        self.goal_col = None;
+        match e.click_count {
+            // Double-click: the word (or punctuation / space run) under the pointer.
+            2 => {
+                self.dragging = false;
+                let w = motion::word_at(&self.buffer, pos);
+                self.selection.anchor = w.start;
+                self.move_head(w.end, true, cx);
+            }
+            // Triple-click: the whole line, including its line end when there is a next line.
+            n if n >= 3 => {
+                self.dragging = false;
+                let line = pos.line;
+                let end = if line + 1 < self.buffer.line_count() { Pos::new(line + 1, 0) } else { Pos::new(line, self.buffer.line(line).len()) };
+                self.selection.anchor = Pos::new(line, 0);
+                self.move_head(end, true, cx);
+            }
+            _ => {
+                self.dragging = true;
+                self.move_head(pos, e.modifiers.shift, cx);
+            }
+        }
+    }
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.dragging = false;
+    }
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging && e.pressed_button == Some(MouseButton::Left) {
+            let pos = self.pos_for_point(e.position, cx);
+            if pos != self.selection.head {
+                self.move_head(pos, true, cx);
+            }
+        }
+    }
+    fn on_scroll_event(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let lh = Self::line_h(cx);
+        let d = e.delta.pixel_delta(px(lh));
+        let (mut dx, dy) = (f32::from(d.x), f32::from(d.y));
+        // A mouse wheel with shift held scrolls sideways.
+        if e.modifiers.shift && dx == 0.0 {
+            dx = dy;
+        } else {
+            self.scroll_y -= dy;
+        }
+        // Clamped against line widths at the next paint.
+        self.scroll_x = (self.scroll_x - dx).max(0.0);
+        self.clamp_scroll(cx);
+        cx.notify();
+    }
+
+    // ---- UTF-16 conversions for the platform input handler (whole-document offsets) ----
+
+    fn to_utf16(&self, p: Pos) -> usize {
+        let mut n = 0;
+        for i in 0..p.line.min(self.buffer.line_count()) {
+            n += self.buffer.line(i).encode_utf16().count() + 1;
+        }
+        let line = self.buffer.line(p.line.min(self.buffer.line_count().saturating_sub(1)));
+        n + line[..p.col.min(line.len())].encode_utf16().count()
+    }
+
+    fn from_utf16(&self, mut off: usize) -> Pos {
+        for i in 0..self.buffer.line_count() {
+            let line = self.buffer.line(i);
+            let len = line.encode_utf16().count();
+            if off <= len {
+                let mut u = 0;
+                for (b, ch) in line.char_indices() {
+                    if u >= off {
+                        return Pos::new(i, b);
+                    }
+                    u += ch.len_utf16();
+                }
+                return Pos::new(i, line.len());
+            }
+            off -= len + 1;
+        }
+        motion::doc_end(&self.buffer, Pos::default())
+    }
+
+    fn range_from_utf16(&self, r: &Range<usize>) -> Range<Pos> {
+        self.from_utf16(r.start)..self.from_utf16(r.end)
+    }
+}
+
+impl EntityInputHandler for EditorView {
+    fn text_for_range(&mut self, r: Range<usize>, actual: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        let range = self.range_from_utf16(&r);
+        actual.replace(self.to_utf16(range.start)..self.to_utf16(range.end));
+        Some(self.buffer.slice(range))
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let r = self.selection.range();
+        Some(UTF16Selection {
+            range: self.to_utf16(r.start)..self.to_utf16(r.end),
+            reversed: self.selection.head < self.selection.anchor,
+        })
+    }
+
+    fn set_selected_text_range(&mut self, r: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
+        let r = self.range_from_utf16(&r);
+        self.selection = Selection { anchor: r.start, head: r.end };
+        cx.notify();
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.to_utf16(motion::doc_end(&self.buffer, Pos::default())))
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|r| self.to_utf16(r.start)..self.to_utf16(r.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let range = r.map(|r| self.range_from_utf16(&r)).or(self.marked.clone());
+        self.replace(range, text, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        r: Option<Range<usize>>,
+        text: &str,
+        _sel: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = r.map(|r| self.range_from_utf16(&r)).or(self.marked.clone());
+        let start = range.clone().unwrap_or_else(|| self.selection.range()).start;
+        self.replace(range, text, cx);
+        self.marked = if text.is_empty() { None } else { Some(start..self.selection.head) };
+    }
+
+    fn bounds_for_range(&mut self, r: Range<usize>, _bounds: Bounds<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let b = self.last_bounds?;
+        let p = self.from_utf16(r.start);
+        let lh = Self::line_h(cx);
+        let (_, l) = self.layouts.iter().find(|(i, _)| *i == p.line)?;
+        let x = b.left() + self.text_x + l.x_for_index(p.col) - px(self.scroll_x);
+        let y = b.top() + px(p.line as f32 * lh - self.scroll_y);
+        Some(Bounds::new(point(x, y), size(px(CARET_W), px(lh))))
+    }
+
+    fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        let pos = self.pos_for_point(p, cx);
+        Some(self.to_utf16(pos))
+    }
+}
+
+impl Render for EditorView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        div()
+            .key_context("Editor")
+            .track_focus(&self.focus)
+            .cursor(CursorStyle::IBeam)
+            .size_full()
+            .bg(theme.bg)
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::line_start))
+            .on_action(cx.listener(Self::line_end))
+            .on_action(cx.listener(Self::doc_start))
+            .on_action(cx.listener(Self::doc_end))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::select_line_start))
+            .on_action(cx.listener(Self::select_line_end))
+            .on_action(cx.listener(Self::select_doc_start))
+            .on_action(cx.listener(Self::select_doc_end))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::select_page_up))
+            .on_action(cx.listener(Self::select_page_down))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(Self::delete))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll(cx.listener(Self::on_scroll_event))
+            .child(EditorElement { view: cx.entity() })
+    }
+}
+
+/// Paints the visible part of an `EditorView`.
+struct EditorElement {
+    view: Entity<EditorView>,
+}
+
+fn kind_color(kind: TokenKind, t: &Theme) -> Hsla {
+    match kind {
+        TokenKind::Keyword => t.syn_keyword,
+        TokenKind::String => t.syn_string,
+        TokenKind::Comment => t.syn_comment,
+        TokenKind::Number => t.syn_number,
+        TokenKind::Definition => t.syn_definition,
+        TokenKind::Call => t.syn_call,
+        TokenKind::Builtin => t.syn_builtin,
+        TokenKind::Decorator => t.syn_builtin,
+        TokenKind::Operator => t.ink_2,
+        #[allow(unreachable_patterns)]
+        _ => t.ink,
+    }
+}
+
+/// Text runs covering `line`, coloured from syntax spans; gaps are plain ink.
+fn runs_for(line: &str, spans: &[syntax::Span], t: &Theme) -> Vec<TextRun> {
+    let f = font(t.mono_font);
+    let run = |len: usize, color: Hsla| TextRun { len, font: f.clone(), color, background_color: None, underline: None, strikethrough: None };
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for s in spans {
+        let (start, end) = (s.range.start.max(at).min(line.len()), s.range.end.min(line.len()));
+        if end <= start || !line.is_char_boundary(start) || !line.is_char_boundary(end) {
+            continue;
+        }
+        if start > at {
+            runs.push(run(start - at, t.ink));
+        }
+        runs.push(run(end - start, kind_color(s.kind, t)));
+        at = end;
+    }
+    if at < line.len() {
+        runs.push(run(line.len() - at, t.ink));
+    }
+    runs
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut Window, _: &mut App) {}
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        let focus = self.view.read(cx).focus.clone();
+        window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
+        let focused = focus.is_focused(window);
+
+        let t = cx.global::<Theme>();
+        let lh = t.line_height;
+        let font_size = px(t.font_size);
+        let mono = font(t.mono_font);
+        let (ink, ink_3, current_line, selection_c, caret_c, err_c, warn_c) = (t.ink, t.ink_3, t.current_line, t.selection, t.caret, t.err, t.warn);
+
+        // Which lines are visible.
+        let (scroll_y, mut scroll_x, autoscroll_x, line_count, sel, head) = {
+            let v = self.view.read(cx);
+            (v.scroll_y, v.scroll_x, v.autoscroll_x, v.buffer.line_count(), v.selection, v.buffer.clamp(v.selection.head))
+        };
+        let first = (scroll_y / lh).floor().max(0.0) as usize;
+        let rows = (f32::from(bounds.size.height) / lh).ceil() as usize + 1;
+        let last = (first + rows).min(line_count);
+        self.view.update(cx, |v, _| v.ensure_states(last));
+
+        // Gutter width from the widest line number.
+        let digits = line_count.max(1).to_string().len().max(3);
+        let num_run = |len: usize, color: Hsla| [TextRun { len, font: mono.clone(), color, background_color: None, underline: None, strikethrough: None }];
+        let probe = window.text_system().shape_line(SharedString::from("0".repeat(digits)), font_size, &num_run(digits, ink_3), None);
+        let gutter_w = probe.width() + px(2.0 * GUTTER_NUM_PAD);
+        let text_x = gutter_w + px(TEXT_PAD);
+        let sel_range = sel.range();
+        let tail = px(f32::from(font_size) * EOL_TAIL_EM);
+
+        // Shape visible lines, coloured by the file's pack (plain when it has none).
+        let pack = self.view.read(cx).pack.clone();
+        let mut layouts = Vec::with_capacity(last.saturating_sub(first));
+        for i in first..last {
+            let (line, state) = {
+                let v = self.view.read(cx);
+                (v.buffer.line(i).to_string(), v.states[i])
+            };
+            let spans = match &pack {
+                Some(pack) => syntax::highlight_line(&line, state, &pack.rules).0,
+                None => Vec::new(),
+            };
+            let runs = runs_for(&line, &spans, cx.global::<Theme>());
+            let shaped = window.text_system().shape_line(SharedString::from(line), font_size, &runs, None);
+            layouts.push((i, shaped));
+        }
+
+        // Horizontal scroll: after a caret move keep it in view with a margin; never scroll
+        // further than the widest visible line (or the caret) needs.
+        let view_w = (f32::from(bounds.size.width) - f32::from(text_x)).max(1.0);
+        let widest = layouts.iter().map(|(_, l)| f32::from(l.width())).fold(0.0, f32::max);
+        let caret_x = layouts.iter().find(|(i, _)| *i == head.line).map(|(_, l)| f32::from(l.x_for_index(head.col)));
+        let mut max_x = widest + H_SCROLL_MARGIN - view_w;
+        if let Some(x) = caret_x {
+            if autoscroll_x {
+                let margin = H_SCROLL_MARGIN.min(view_w / 3.0);
+                if x - scroll_x < margin {
+                    scroll_x = x - margin;
+                } else if x + CARET_W - scroll_x > view_w - margin {
+                    scroll_x = x + CARET_W - view_w + margin;
+                }
+            }
+            max_x = max_x.max(x + CARET_W + H_SCROLL_MARGIN - view_w);
+        }
+        let scroll_x = scroll_x.clamp(0.0, max_x.max(0.0));
+        let text_left = bounds.left() + text_x - px(scroll_x);
+        // Text, selection, squiggles and caret are clipped at the gutter edge.
+        let text_mask = ContentMask { bounds: Bounds::from_corners(point(bounds.left() + gutter_w, bounds.top()), bounds.bottom_right()) };
+
+        // Diagnostics, clamped to the current buffer (they may be stale while the user types).
+        let diags: Vec<(Pos, Pos, Hsla)> = {
+            let v = self.view.read(cx);
+            v.diagnostics
+                .iter()
+                .filter(|d| d.range.start.line < last && d.range.end.line.max(d.range.start.line) >= first)
+                .map(|d| {
+                    let (a, b) = (v.buffer.clamp(d.range.start), v.buffer.clamp(d.range.end));
+                    let (a, b) = if b < a { (b, a) } else { (a, b) };
+                    (a, b, if d.is_error { err_c } else { warn_c })
+                })
+                .collect()
+        };
+
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for (i, _) in &layouts {
+                let i = *i;
+                let y = bounds.top() + px(i as f32 * lh - scroll_y);
+                let row = Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(lh)));
+                if i == head.line && sel.is_empty() {
+                    window.paint_quad(fill(row, current_line));
+                }
+                // Line number, right-aligned in the gutter.
+                let num = (i + 1).to_string();
+                let color = if i == head.line { ink } else { ink_3 };
+                let n = window.text_system().shape_line(SharedString::from(num.clone()), font_size, &num_run(num.len(), color), None);
+                let nx = bounds.left() + gutter_w - px(GUTTER_NUM_PAD) - n.width();
+                let _ = n.paint(point(nx, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+            }
+        });
+
+        window.with_content_mask(Some(text_mask.clone()), |window| {
+            for (i, shaped) in &layouts {
+                let i = *i;
+                let y = bounds.top() + px(i as f32 * lh - scroll_y);
+                // Selection behind the text.
+                if !sel.is_empty() && i >= sel_range.start.line && i <= sel_range.end.line {
+                    let x0 = if i == sel_range.start.line { shaped.x_for_index(sel_range.start.col) } else { px(0.) };
+                    let x1 = if i == sel_range.end.line { shaped.x_for_index(sel_range.end.col) } else { shaped.width() + tail };
+                    if x1 > x0 {
+                        window.paint_quad(fill(Bounds::from_corners(point(text_left + x0, y), point(text_left + x1, y + px(lh))), selection_c));
+                    }
+                }
+                let _ = shaped.paint(point(text_left, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+                // Squiggles under the part of each diagnostic on this line.
+                let text = shaped.text.as_ref();
+                let len = text.len();
+                for &(a, b, color) in &diags {
+                    if i < a.line || i > b.line {
+                        continue;
+                    }
+                    let c0 = if i == a.line { a.col.min(len) } else { 0 };
+                    let mut c1 = if i == b.line { b.col.min(len) } else { len };
+                    if a == b {
+                        // An empty range marks the character after it (or the line end).
+                        c1 = text[c0..].chars().next().map_or(c0, |ch| c0 + ch.len_utf8());
+                    } else if c1 <= c0 {
+                        continue;
+                    }
+                    let x0 = shaped.x_for_index(c0);
+                    let mut x1 = shaped.x_for_index(c1);
+                    if x1 - x0 < px(1.0) {
+                        x1 = x0 + tail;
+                    }
+                    let style = UnderlineStyle { thickness: px(DIAG_THICKNESS), color: Some(color), wavy: true };
+                    window.paint_underline(point(text_left + x0, y + px(lh - 3.0 * DIAG_THICKNESS - 1.0)), x1 - x0, &style);
+                }
+            }
+        });
+
+        // Caret: eases from where it was painted toward the head, on wall-clock time.
+        let now = Instant::now();
+        let (prev, prev_t) = {
+            let v = self.view.read(cx);
+            (v.caret_drawn, v.caret_time)
+        };
+        let view_h = f32::from(bounds.size.height);
+        let mut drawn = None;
+        let mut glide_t = None;
+        if let Some(tx) = caret_x {
+            let ty = head.line as f32 * lh;
+            // Start from the target when the caret was not on screen at the last paint.
+            let (mut x, mut y) = match prev {
+                Some((px_, py)) if py >= scroll_y - lh && py <= scroll_y + view_h => (px_, py),
+                _ => (tx, ty),
+            };
+            // First frame of a new glide counts as one ~120 Hz frame.
+            let dt_ms = prev_t.map_or(8.0, |p| now.duration_since(p).as_secs_f32() * 1000.0).min(100.0);
+            let k = 1.0 - (-dt_ms / CARET_GLIDE_TAU_MS).exp();
+            x += (tx - x) * k;
+            y += (ty - y) * k;
+            if (tx - x).abs() < 0.5 && (ty - y).abs() < 0.5 {
+                (x, y) = (tx, ty);
+            } else {
+                glide_t = Some(now);
+                window.request_animation_frame();
+            }
+            drawn = Some((x, y));
+            if focused {
+                window.with_content_mask(Some(text_mask), |window| {
+                    let p = point(text_left + px(x), bounds.top() + px(y - scroll_y));
+                    window.paint_quad(fill(Bounds::new(p, size(px(CARET_W), px(lh))), caret_c));
+                });
+            }
+        }
+
+        self.view.update(cx, |v, _| {
+            v.last_bounds = Some(bounds);
+            v.text_x = text_x;
+            v.layouts = layouts;
+            v.scroll_x = scroll_x;
+            v.autoscroll_x = false;
+            v.caret_drawn = drawn;
+            v.caret_time = glide_t;
+        });
+    }
+}
+
+/// Writes `text` to `path` so that the file is never left half written: the text goes to a
+/// temporary file beside it first, which then takes the real file's place in one step.
+fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file name"))?;
+    let temp = path.with_file_name(format!(".{}.saving", name.to_string_lossy()));
+    std::fs::write(&temp, text)?;
+    // Keep the permissions the file already had (an executable script stays executable).
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(&temp, meta.permissions());
+    }
+    std::fs::rename(&temp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_whole;
+
+    #[test]
+    fn saving_replaces_the_file_and_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("editor-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.py");
+        write_whole(&file, "one\n").unwrap();
+        write_whole(&file, "two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("a.py")]);
+        assert!(write_whole(&dir.join("missing").join("b.py"), "x").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
