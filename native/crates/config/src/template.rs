@@ -6,7 +6,8 @@
 
 use dock::{Axis, Kind, Layout, Node};
 use serde_json::{Map, Value, json};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// The template that comes inside the program.
 const DEFAULT: &str = include_str!("../../../templates/default.json");
@@ -100,6 +101,34 @@ pub struct Look {
     pub size: Option<f32>,
     /// The font for everything that is not code: bars, tabs, the file tree.
     pub ui_font: Option<String>,
+    /// The height of a line as a multiple of the text size: 1.6 leaves 60% air around the text.
+    pub line_height: Option<f32>,
+    /// A picture behind everything, as written in the file (see `picture_path`).
+    pub image: Option<String>,
+    /// How strongly the picture shows, from 0 (not at all) to 1 (fully).
+    pub image_opacity: Option<f32>,
+    /// Single colours that replace the theme's, by name: one of `COLOR_NAMES`.
+    pub colors: BTreeMap<String, (u8, u8, u8)>,
+}
+
+/// The names under which a template can set single colours, in `look.colors`. The first three
+/// are the window (`background`, the bars and panels, the text); the rest are the kinds of
+/// words the editor tells apart in code.
+pub const COLOR_NAMES: &[&str] = &["background", "panel", "text", "keyword", "string", "comment", "number", "definition", "call", "builtin"];
+
+/// Where a picture named in a template is on disk. `~/x` is in the home folder and a path from
+/// the root is taken as it is. Anything else is looked up next to the template file, so that a
+/// template and its picture can be handed on together.
+pub fn picture_path(written: &str, templates_dir: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    let written = written.trim();
+    if written == "~" || written.is_empty() {
+        return None;
+    }
+    if let Some(rest) = written.strip_prefix("~/") {
+        return Some(home?.join(rest));
+    }
+    let path = Path::new(written);
+    if path.is_absolute() { Some(path.to_path_buf()) } else { Some(templates_dir?.join(path)) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +220,12 @@ fn look_from(value: &Value) -> (Look, Vec<String>) {
         if value.is_null() {
             continue;
         }
+        if field == "colors" {
+            colours_from(value, &mut look, &mut notes);
+            continue;
+        }
+        // The value as a number, when it is one and lies between the two ends.
+        let number = |from: f64, to: f64| value.as_f64().filter(|n| (from..=to).contains(n)).map(|n| n as f32);
         // The value as text, when it is text and not empty.
         let text = value.as_str().map(str::trim).filter(|text| !text.is_empty());
         let problem: Option<String> = match (field.as_str(), text) {
@@ -231,13 +266,31 @@ fn look_from(value: &Value) -> (Look, Vec<String>) {
                 look.ui_font = Some(name.to_string());
                 None
             }
-            ("font" | "ui_font", None) => Some(format!("\"{field}\" in \"look\" must be text in quotes")),
-            ("size", _) => match value.as_f64() {
-                Some(n) if (8.0..=40.0).contains(&n) => {
-                    look.size = Some(n as f32);
+            ("image", Some(path)) => {
+                look.image = Some(path.to_string());
+                None
+            }
+            ("font" | "ui_font" | "image", None) => Some(format!("\"{field}\" in \"look\" must be text in quotes")),
+            ("size", _) => match number(8.0, 40.0) {
+                Some(n) => {
+                    look.size = Some(n);
                     None
                 }
-                _ => Some("\"size\" in \"look\" must be a number from 8 to 40".into()),
+                None => Some("\"size\" in \"look\" must be a number from 8 to 40".into()),
+            },
+            ("line_height", _) => match number(1.0, 3.0) {
+                Some(n) => {
+                    look.line_height = Some(n);
+                    None
+                }
+                None => Some("\"line_height\" in \"look\" must be a number from 1 to 3".into()),
+            },
+            ("image_opacity", _) => match number(0.0, 1.0) {
+                Some(n) => {
+                    look.image_opacity = Some(n);
+                    None
+                }
+                None => Some("\"image_opacity\" in \"look\" must be a number from 0 to 1".into()),
             },
             _ => Some(format!("unknown field \"{field}\" in \"look\"")),
         };
@@ -246,6 +299,30 @@ fn look_from(value: &Value) -> (Look, Vec<String>) {
         }
     }
     (look, notes)
+}
+
+/// The `colors` part of `look`: single colours by name. As everywhere in `look`, an entry that
+/// cannot be used is skipped and named, and the others apply.
+fn colours_from(value: &Value, look: &mut Look, notes: &mut Vec<String>) {
+    let Some(fields) = value.as_object() else {
+        notes.push("\"colors\" in \"look\" must be an object: { \"text\": \"#e6e6e6\" } (ignored)".to_string());
+        return;
+    };
+    for (name, value) in fields {
+        if value.is_null() {
+            continue;
+        }
+        if !COLOR_NAMES.contains(&name.as_str()) {
+            notes.push(format!("unknown colour \"{name}\" in \"colors\" (ignored)"));
+            continue;
+        }
+        match value.as_str().map(str::trim).and_then(colour) {
+            Some(rgb) => {
+                look.colors.insert(name.clone(), rgb);
+            }
+            None => notes.push(format!("\"{name}\" in \"colors\" must be a colour like \"#3b6bff\" (ignored)")),
+        }
+    }
 }
 
 /// Reads `#rrggbb` (or the short `#rgb`).
@@ -372,7 +449,7 @@ mod tests {
         let t = Template::parse(r##"{ "name": "X", "look": { "theme": "dark", "background": "glass", "accent": "#FF8800", "font": "JetBrains Mono", "size": 15, "ui_font": "Inter" } }"##).unwrap();
         assert_eq!(
             t.look,
-            Look { theme: Appearance::Dark, glass: true, accent: Some((255, 136, 0)), font: Some("JetBrains Mono".into()), size: Some(15.0), ui_font: Some("Inter".into()) }
+            Look { theme: Appearance::Dark, glass: true, accent: Some((255, 136, 0)), font: Some("JetBrains Mono".into()), size: Some(15.0), ui_font: Some("Inter".into()), ..Look::default() }
         );
         assert!(t.notes.is_empty());
         assert_eq!(Template::parse(r##"{ "name": "X", "look": { "accent": "#f80" } }"##).unwrap().look.accent, Some((255, 136, 0)));
@@ -400,6 +477,51 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_line_spacing_and_single_colours_are_read() {
+        let json = r##"{ "name": "X", "look": {
+            "image": "forest.jpg", "image_opacity": 0.4, "line_height": 1.8,
+            "colors": { "background": "#1e1e2e", "text": "#cdd6f4", "keyword": "#cba6f7", "string": "#a6e3a1" }
+        } }"##;
+        let t = Template::parse(json).unwrap();
+        assert!(t.notes.is_empty(), "{:?}", t.notes);
+        assert_eq!(t.look.image.as_deref(), Some("forest.jpg"));
+        assert_eq!(t.look.image_opacity, Some(0.4));
+        assert_eq!(t.look.line_height, Some(1.8));
+        assert_eq!(t.look.colors.get("background"), Some(&(0x1e, 0x1e, 0x2e)));
+        assert_eq!(t.look.colors.get("keyword"), Some(&(0xcb, 0xa6, 0xf7)));
+        assert_eq!(t.look.colors.len(), 4);
+    }
+
+    #[test]
+    fn a_colour_that_cannot_be_used_is_skipped_and_the_others_apply() {
+        let json = r##"{ "name": "X", "look": { "colors": { "text": "#ffffff", "sky": "#0000ff", "string": "green" } } }"##;
+        let t = Template::parse(json).unwrap();
+        assert_eq!(t.look.colors.len(), 1);
+        assert_eq!(t.look.colors.get("text"), Some(&(255, 255, 255)));
+        assert_eq!(
+            t.notes,
+            ["unknown colour \"sky\" in \"colors\" (ignored)", "\"string\" in \"colors\" must be a colour like \"#3b6bff\" (ignored)"]
+        );
+        let t = Template::parse(r#"{ "name": "X", "look": { "colors": "blue" } }"#).unwrap();
+        assert!(t.notes[0].starts_with("\"colors\" in \"look\" must be an object"));
+    }
+
+    #[test]
+    fn a_picture_is_found_at_home_at_the_root_or_next_to_the_template() {
+        let templates = Path::new("/home/me/.lean/templates");
+        let home = Path::new("/home/me");
+        let at = |written: &str| picture_path(written, Some(templates), Some(home));
+        assert_eq!(at("~/Pictures/forest.jpg"), Some("/home/me/Pictures/forest.jpg".into()));
+        assert_eq!(at("/srv/pictures/forest.jpg"), Some("/srv/pictures/forest.jpg".into()));
+        assert_eq!(at("forest.jpg"), Some("/home/me/.lean/templates/forest.jpg".into()));
+        assert_eq!(at("pictures/forest.jpg"), Some("/home/me/.lean/templates/pictures/forest.jpg".into()));
+        assert_eq!(at("  "), None);
+        // Without a home folder or a templates folder there is nowhere to look.
+        assert_eq!(picture_path("~/a.png", Some(templates), None), None);
+        assert_eq!(picture_path("a.png", None, Some(home)), None);
+    }
+
+    #[test]
     fn every_kind_of_mistake_in_the_look_has_its_own_note() {
         let note = |look: &str| {
             let t = Template::parse(&format!(r#"{{ "name": "X", "look": {look} }}"#)).unwrap();
@@ -410,6 +532,9 @@ mod tests {
         assert_eq!(note(r##"{ "accent": "#12345" }"##), "\"accent\" must be a colour like \"#3b6bff\" (ignored)");
         assert_eq!(note(r#"{ "background": "wood" }"#), "\"background\" must be \"solid\" or \"glass\" (ignored)");
         assert_eq!(note(r#"{ "font": 3 }"#), "\"font\" in \"look\" must be text in quotes (ignored)");
+        assert_eq!(note(r#"{ "image": 3 }"#), "\"image\" in \"look\" must be text in quotes (ignored)");
+        assert_eq!(note(r#"{ "image_opacity": 2 }"#), "\"image_opacity\" in \"look\" must be a number from 0 to 1 (ignored)");
+        assert_eq!(note(r#"{ "line_height": "big" }"#), "\"line_height\" in \"look\" must be a number from 1 to 3 (ignored)");
         assert!(note("[]").starts_with("\"look\" must be an object"));
     }
 

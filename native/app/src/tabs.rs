@@ -45,9 +45,10 @@ impl EditorArea {
                 .pr(px(theme.space(1.5)))
                 .border_r_1()
                 .border_color(theme.line)
-                // The tab in front looks like the editor below it. On glass the editor has no
-                // coat of its own, so the tab is marked with the thin "chosen" tint instead.
-                .when(is_active, |t| t.bg(if theme.glass { theme.active } else { theme.bg }).text_color(theme.ink))
+                // The tab in front looks like the editor below it. On glass or over a picture
+                // the editor has no coat of its own, so the tab is marked with the thin "chosen"
+                // tint instead.
+                .when(is_active, |t| t.bg(if theme.see_through() { theme.active } else { theme.bg }).text_color(theme.ink))
                 .when(!is_active, |t| t.text_color(theme.ink_3).hover(|s| s.bg(theme.hover)))
                 .on_click(cx.listener(move |area, _, window, cx| area.activate_by_id(id, window, cx)))
                 .child(name)

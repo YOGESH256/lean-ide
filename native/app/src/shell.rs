@@ -18,7 +18,7 @@ use crate::theme::Theme;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Save};
 use config::{Choice, DEFAULT_FILE, Template};
 use dock::{Axis, Kind, Node, Side};
-use gpui::{AnyElement, Context, FocusHandle, Focusable, FontWeight, SharedString, Subscription, Window, WindowBackgroundAppearance, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, FocusHandle, Focusable, FontWeight, ObjectFit, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px, relative};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -189,9 +189,18 @@ impl Shell {
 
     // ---- look ----
 
-    /// Makes the template's `look` the look of the window: colours, fonts, sizes, glass.
+    /// Makes the template's `look` the look of the window: colours, fonts, sizes, glass, picture.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = Theme::from_look(&self.template.look, window.appearance());
+        let look = &self.template.look;
+        // Where the template's picture is on disk; a picture that is not there is left out.
+        let picture = look.image.as_deref().and_then(|written| config::picture_path(written, self.templates_dir.as_deref(), config::home_dir().as_deref()));
+        let missing = picture.clone().filter(|path| !path.is_file());
+        let theme = Theme::from_look(look, window.appearance(), picture.filter(|path| path.is_file()));
+        if let Some(path) = missing
+            && self.message.is_none()
+        {
+            self.show(format!("Template: picture {} not found", path.display()), true, cx);
+        }
         window.set_background_appearance(if theme.glass { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque });
         cx.set_global(theme);
         cx.refresh_windows();
@@ -597,11 +606,16 @@ impl Render for Shell {
         let mut visible = self.template.layout.clone();
         visible.retain(|id| self.block(id).is_some());
         let arrangement = visible.root.as_ref().map(|root| self.draw_node(root, theme, cx));
+        // The template's picture fills the window, cropped to fit. It is the first thing drawn
+        // on the window's own colour, so every block and bar lies on top of it.
+        let picture = theme.image.clone().map(|path| img(path).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(theme.image_opacity));
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(theme.window)
+            .children(picture)
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &Save, window, cx| shell.send(Command::Save, window, cx)))
             .on_action(cx.listener(|shell, _: &CloseTab, window, cx| shell.send(Command::CloseTab, window, cx)))

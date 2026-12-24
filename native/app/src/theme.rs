@@ -3,7 +3,9 @@
 
 use config::{Appearance, Look};
 use gpui::{Global, Hsla, SharedString, WindowAppearance, rgb, rgba};
+use std::path::PathBuf;
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub bg: Hsla,
     pub panel: Hsla,
@@ -47,6 +49,9 @@ pub struct Theme {
     pub is_dark: bool,
     /// The window is frosted glass: surfaces are see-through and what is behind is blurred.
     pub glass: bool,
+    /// A picture drawn behind every block and bar, and how strongly it shows (0 to 1).
+    pub image: Option<PathBuf>,
+    pub image_opacity: f32,
 
     // ---- workspace: file tree and tabs ----
     /// Row under the pointer (--hover) and the chosen row or tab (--active).
@@ -74,15 +79,16 @@ impl Theme {
     }
 
     /// The built-in look for the system's appearance, changed by what the template's `look`
-    /// asks for. Anything the template leaves out stays as built in.
-    pub fn from_look(look: &Look, system: WindowAppearance) -> Self {
+    /// asks for. Anything the template leaves out stays as built in. `image` is the template's
+    /// picture as a file that exists; None when it names none.
+    pub fn from_look(look: &Look, system: WindowAppearance, image: Option<PathBuf>) -> Self {
         let mut theme = match look.theme {
             Appearance::System => Self::for_appearance(system),
             Appearance::Dark => Self::dark(),
             Appearance::Light => Self::light(),
         };
         if let Some((r, g, b)) = look.accent {
-            let accent: Hsla = rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into();
+            let accent = colour_of(r, g, b);
             theme.accent = accent;
             theme.caret = accent;
             // The selection is the accent, thinned out so text stays readable on it.
@@ -99,18 +105,64 @@ impl Theme {
             theme.line_height = (size * theme.line_height / theme.font_size).round();
             theme.font_size = size;
         }
+        if let Some(ratio) = look.line_height {
+            theme.line_height = (theme.font_size * ratio).round();
+        }
+        // Single colours from the template replace the theme's.
+        for (name, (r, g, b)) in &look.colors {
+            let colour = colour_of(*r, *g, *b);
+            match name.as_str() {
+                "background" => {
+                    theme.bg = colour;
+                    theme.window = colour;
+                    // Bars and panels are a shade of the background, unless the template names
+                    // their colour too: a little darker on a dark window, a touch on a light one.
+                    if !look.colors.contains_key("panel") {
+                        theme.panel = Hsla { l: colour.l * if colour.l < 0.5 { 0.8 } else { 0.975 }, ..colour };
+                    }
+                }
+                "panel" => theme.panel = colour,
+                "text" => {
+                    // The two quieter kinds of text and the hairlines follow the main colour.
+                    theme.ink = colour;
+                    theme.ink_2 = colour.opacity(0.72);
+                    theme.ink_3 = colour.opacity(0.46);
+                    theme.line = colour.opacity(0.08);
+                }
+                "keyword" => theme.syn_keyword = colour,
+                "string" => theme.syn_string = colour,
+                "comment" => theme.syn_comment = colour,
+                "number" => theme.syn_number = colour,
+                "definition" => theme.syn_definition = colour,
+                "call" => theme.syn_call = colour,
+                "builtin" => theme.syn_builtin = colour,
+                _ => {}
+            }
+        }
+        theme.image = image;
+        if let Some(strength) = look.image_opacity {
+            theme.image_opacity = strength;
+        }
         if look.glass {
             // Glass: the window gets one see-through coat of the background colour, and the
-            // blurred desktop shows through it. Everything else is drawn on top of that coat,
-            // so it must not add a second full one (two near-solid coats hide the glass, and
-            // unevenly). The editor adds nothing; bars and panels add a thin coat. Text stays
-            // solid.
+            // blurred desktop shows through it.
             theme.glass = true;
             theme.window = theme.bg.opacity(0.72);
+        }
+        if theme.see_through() {
+            // Something shows through the window: the desktop (glass) or a picture. Everything
+            // else is drawn on top of the window's own coat, so it must not add a second full
+            // one (two near-solid coats would hide what is behind, and unevenly). The editor
+            // adds nothing; bars and panels add a thin coat. Text stays solid.
             theme.bg = theme.bg.opacity(0.0);
             theme.panel = theme.panel.opacity(0.35);
         }
         theme
+    }
+
+    /// Whether something shows through the window: the desktop (glass) or a picture.
+    pub fn see_through(&self) -> bool {
+        self.glass || self.image.is_some()
     }
 
     /// n steps on the 4px grid, in pixels.
@@ -151,6 +203,8 @@ impl Theme {
             grid: 4.0,
             is_dark: true,
             glass: false,
+            image: None,
+            image_opacity: 0.25,
             hover: rgba(0xcedcff0d).into(), // --hover
             active: rgba(0xcedcff17).into(), // --active
             raised: rgb(0x1b212b).into(), // --raised
@@ -194,6 +248,8 @@ impl Theme {
             grid: 4.0,
             is_dark: false,
             glass: false,
+            image: None,
+            image_opacity: 0.25,
             hover: rgba(0x16203a0d).into(), // --hover
             active: rgba(0x16203a16).into(), // --active
             raised: rgb(0xffffff).into(), // --raised
@@ -205,13 +261,74 @@ impl Theme {
     }
 }
 
+/// A colour from its red, green and blue parts.
+fn colour_of(r: u8, g: u8, b: u8) -> Hsla {
+    rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The theme a `look` gives on a dark system, without a picture.
+    fn themed(look: &Look) -> Theme {
+        Theme::from_look(look, WindowAppearance::Dark, None)
+    }
+
+    fn colours(pairs: &[(&str, (u8, u8, u8))]) -> Look {
+        Look { colors: pairs.iter().map(|(name, rgb)| (name.to_string(), *rgb)).collect(), ..Look::default() }
+    }
+
+    #[test]
+    fn every_colour_a_template_may_name_changes_the_theme() {
+        let built_in = themed(&Look::default());
+        for name in config::COLOR_NAMES {
+            let theme = themed(&colours(&[(name, (1, 2, 3))]));
+            assert!(theme != built_in, "naming the colour \"{name}\" changed nothing");
+        }
+    }
+
+    #[test]
+    fn single_colours_replace_the_themes() {
+        let theme = themed(&colours(&[("background", (0x1e, 0x1e, 0x2e)), ("text", (0xcd, 0xd6, 0xf4)), ("keyword", (0xcb, 0xa6, 0xf7))]));
+        assert_eq!(theme.bg, colour_of(0x1e, 0x1e, 0x2e));
+        assert_eq!(theme.window, theme.bg);
+        assert_eq!(theme.ink, colour_of(0xcd, 0xd6, 0xf4));
+        assert_eq!(theme.syn_keyword, colour_of(0xcb, 0xa6, 0xf7));
+        // Not named, so the quieter text follows the main text and bars follow the background.
+        assert!(theme.ink_3.a < theme.ink_2.a && theme.ink_2.a < 1.0);
+        assert!(theme.panel.l < theme.bg.l && theme.panel.h == theme.bg.h);
+        // Named, so it is taken as given.
+        let theme = themed(&colours(&[("background", (0x1e, 0x1e, 0x2e)), ("panel", (9, 9, 9))]));
+        assert_eq!(theme.panel, colour_of(9, 9, 9));
+    }
+
+    #[test]
+    fn line_spacing_is_a_multiple_of_the_text_size() {
+        let theme = themed(&Look { size: Some(20.0), line_height: Some(2.0), ..Look::default() });
+        assert_eq!(theme.line_height, 40.0);
+        let theme = themed(&Look { line_height: Some(1.2), ..Look::default() });
+        assert_eq!(theme.line_height, (theme.font_size * 1.2).round());
+    }
+
+    #[test]
+    fn a_picture_shows_through_every_surface_of_a_solid_window() {
+        let look = Look { image_opacity: Some(0.4), ..Look::default() };
+        let theme = Theme::from_look(&look, WindowAppearance::Dark, Some("/pictures/forest.jpg".into()));
+        assert!(theme.see_through() && !theme.glass);
+        assert_eq!(theme.image_opacity, 0.4);
+        // The window itself stays solid (nothing of the desktop comes through), the editor adds
+        // no coat over the picture, and bars add a thin one.
+        assert_eq!(theme.window.a, 1.0);
+        assert_eq!(theme.bg.a, 0.0);
+        assert!(theme.panel.a > 0.0 && theme.panel.a < 0.5);
+        // Without a picture and without glass nothing is see-through.
+        assert!(!themed(&Look::default()).see_through());
+    }
+
     #[test]
     fn a_solid_window_is_filled_with_the_background_colour() {
-        let theme = Theme::from_look(&Look::default(), WindowAppearance::Dark);
+        let theme = Theme::from_look(&Look::default(), WindowAppearance::Dark, None);
         assert_eq!(theme.window, theme.bg);
         assert_eq!(theme.bg.a, 1.0);
         assert!(!theme.glass);
@@ -219,7 +336,7 @@ mod tests {
 
     #[test]
     fn glass_coats_the_window_once() {
-        let theme = Theme::from_look(&Look { glass: true, ..Look::default() }, WindowAppearance::Dark);
+        let theme = Theme::from_look(&Look { glass: true, ..Look::default() }, WindowAppearance::Dark, None);
         assert!(theme.glass);
         // The window's own coat is see-through, and the editor adds nothing on top of it.
         assert!(theme.window.a > 0.5 && theme.window.a < 0.8);
@@ -233,14 +350,14 @@ mod tests {
     #[test]
     fn a_larger_text_size_keeps_the_ratio_of_line_height_to_text() {
         let built_in = Theme::dark();
-        let theme = Theme::from_look(&Look { size: Some(26.0), ..Look::default() }, WindowAppearance::Dark);
+        let theme = Theme::from_look(&Look { size: Some(26.0), ..Look::default() }, WindowAppearance::Dark, None);
         assert_eq!(theme.font_size, 26.0);
         assert_eq!(theme.line_height, (26.0 * built_in.line_height / built_in.font_size).round());
     }
 
     #[test]
     fn the_accent_colours_the_cursor_and_the_selection() {
-        let theme = Theme::from_look(&Look { accent: Some((255, 136, 0)), ..Look::default() }, WindowAppearance::Light);
+        let theme = Theme::from_look(&Look { accent: Some((255, 136, 0)), ..Look::default() }, WindowAppearance::Light, None);
         assert_eq!(theme.caret, theme.accent);
         assert!(theme.selection.a < 0.5, "text must stay readable on the selection");
     }
