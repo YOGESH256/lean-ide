@@ -1,0 +1,53 @@
+{
+  "name": "SQL",
+  "id": "sql",
+  "files": [
+    ".sql"
+  ],
+  "comment": "--",
+  "block_comment": [
+    "/*",
+    "*/"
+  ],
+  "strings": [
+    "'",
+    "\""
+  ],
+  "keywords": [
+    "ADD", "ALL", "ALTER", "ANALYZE", "AND", "AS", "ASC", "ATTACH", "AUTOINCREMENT", "BEGIN",
+    "BETWEEN", "BY", "CASE", "CAST", "CHECK", "COLLATE", "COLUMN", "COMMIT", "CONSTRAINT",
+    "CREATE", "CROSS", "DATABASE", "DEFAULT", "DELETE", "DESC", "DETACH", "DISTINCT", "DROP",
+    "ELSE", "END", "EXCEPT", "EXISTS", "EXPLAIN", "FALSE", "FOREIGN", "FROM", "GROUP", "HAVING",
+    "IF", "IN", "INDEX", "INNER", "INSERT", "INTERSECT", "INTO", "IS", "JOIN", "KEY", "LEFT",
+    "LIKE", "LIMIT", "NATURAL", "NOT", "NULL", "OFFSET", "ON", "OR", "ORDER", "OUTER", "PLAN",
+    "PRAGMA", "PRIMARY", "QUERY", "RECURSIVE", "REFERENCES", "RELEASE", "RENAME", "REPLACE",
+    "RETURNING", "RIGHT", "ROLLBACK", "ROWID", "SAVEPOINT", "SELECT", "SET", "TABLE", "TEMP",
+    "TEMPORARY", "THEN", "TO", "TRANSACTION", "TRIGGER", "TRUE", "UNION", "UNIQUE", "UPDATE",
+    "USING", "VACUUM", "VALUES", "VIEW", "WHEN", "WHERE", "WITH", "WITHOUT", "add", "all",
+    "alter", "analyze", "and", "as", "asc", "attach", "autoincrement", "begin", "between", "by",
+    "case", "cast", "check", "collate", "column", "commit", "constraint", "create", "cross",
+    "database", "default", "delete", "desc", "detach", "distinct", "drop", "else", "end",
+    "except", "exists", "explain", "false", "foreign", "from", "group", "having", "if", "in",
+    "index", "inner", "insert", "intersect", "into", "is", "join", "key", "left", "like",
+    "limit", "natural", "not", "null", "offset", "on", "or", "order", "outer", "plan", "pragma",
+    "primary", "query", "recursive", "references", "release", "rename", "replace", "returning",
+    "right", "rollback", "rowid", "savepoint", "select", "set", "table", "temp", "temporary",
+    "then", "to", "transaction", "trigger", "true", "union", "unique", "update", "using",
+    "vacuum", "values", "view", "when", "where", "with", "without"
+  ],
+  "builtins": [
+    "ABS", "AVG", "BLOB", "BOOLEAN", "CHAR", "COALESCE", "COUNT", "DATE", "DATETIME", "DOUBLE",
+    "FLOAT", "GROUP_CONCAT", "IFNULL", "INSTR", "INT", "INTEGER", "JSON", "JSON_EXTRACT",
+    "JULIANDAY", "LENGTH", "LOWER", "MAX", "MIN", "NULLIF", "NUMERIC", "PRINTF", "RANDOM",
+    "REAL", "REPLACE", "ROUND", "STRFTIME", "SUBSTR", "SUM", "TEXT", "TIME", "TOTAL", "TRIM",
+    "TYPEOF", "UPPER", "VARCHAR", "abs", "avg", "blob", "boolean", "char", "coalesce", "count",
+    "date", "datetime", "double", "float", "group_concat", "ifnull", "instr", "int", "integer",
+    "json", "json_extract", "julianday", "length", "lower", "max", "min", "nullif", "numeric",
+    "printf", "random", "real", "replace", "round", "strftime", "substr", "sum", "text", "time",
+    "total", "trim", "typeof", "upper", "varchar"
+  ],
+  "indent": 2,
+  "indent_after": [
+    "("
+  ]
+}

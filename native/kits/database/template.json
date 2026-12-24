@@ -1,0 +1,17 @@
+{
+  "name": "Database explorer",
+  "look": { "accent": "#38bdf8" },
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["tables"], "size": 260 },
+      {
+        "split": "column",
+        "parts": [
+          { "tabs": ["editor"] },
+          { "tabs": ["result"], "size": 300 }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "name": "Database explorer",
+  "about": "List the tables of a SQLite database, write SQL, see the result in a table"
+}
