@@ -20,7 +20,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -158,16 +158,21 @@ const DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// terminal. Memory stays bounded.
 const WAITING_ROOM: usize = 256;
 
+/// How many lines may wait for a program that is not reading its input. More are not kept: a
+/// program that has stopped listening must not make the memory grow.
+const UNREAD_LINES: usize = 1024;
+
 /// The way to write to a running program: one line at a time.
 pub struct Input {
-    lines: Sender<String>,
+    lines: SyncSender<String>,
 }
 
 impl Input {
-    /// Writes one line (the line end is added). Returns false when the program no longer
-    /// takes any input.
+    /// Writes one line (the line end is added). It never waits. Returns false when the line
+    /// could not be taken: the program is gone, or it has not read its input for so long that
+    /// no more lines are kept for it.
     pub fn say(&self, line: &str) -> bool {
-        self.lines.send(line.to_string()).is_ok()
+        self.lines.try_send(line.to_string()).is_ok()
     }
 }
 
@@ -210,7 +215,7 @@ impl Running {
         // which does not read can never make the caller wait. It ends, and closes the
         // program's input, when the `Input` is dropped or the program is gone.
         let input = child.stdin.take().map(|mut stdin| {
-            let (lines, waiting) = channel::<String>();
+            let (lines, waiting) = sync_channel::<String>(UNREAD_LINES);
             std::thread::spawn(move || {
                 for line in waiting {
                     if stdin.write_all(line.as_bytes()).and_then(|()| stdin.write_all(b"\n")).and_then(|()| stdin.flush()).is_err() {

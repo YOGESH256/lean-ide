@@ -18,6 +18,16 @@ use serde_json::Value;
 
 /// How deep shapes may sit inside each other.
 const DEEPEST: usize = 16;
+/// The longest one text may be, in letters. What is beyond is cut off.
+const LONGEST_TEXT: usize = 10_000;
+
+/// A text as it will be drawn: cut to the longest allowed, with a mark that something is missing.
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(LONGEST_TEXT) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
+    }
+}
 
 /// The name a plugin gives a shape, so that it can tell which one was clicked. A number or a
 /// short text; it is handed back unchanged.
@@ -98,7 +108,7 @@ impl Shape {
         };
         let text = |field: &str| -> Result<String, String> {
             match fields.get(field) {
-                Some(Value::String(text)) => Ok(text.clone()),
+                Some(Value::String(text)) => Ok(cut(text)),
                 // A number is taken as the text it reads as: { "text": 42 }.
                 Some(Value::Number(n)) => Ok(n.to_string()),
                 _ => Err(format!("\"{field}\" must be text in quotes")),
@@ -156,27 +166,32 @@ impl Shape {
 }
 
 /// The inside of a table: `{ "columns": ["Name", "Size"], "rows": [["a.py", "2 kB"]] }`. Every
-/// row must have as many cells as there are columns. A row counts as one shape.
+/// row must have as many cells as there are columns. Every cell counts as one shape: each is
+/// drawn, so a table is as heavy as its cells, not as its rows.
 fn table_from(table: &Value, budget: &mut usize) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
     const HOW: &str = "\"table\" must be { \"columns\": [\"Name\"], \"rows\": [[\"a.py\"]] }";
     let cell = |value: &Value| match value {
-        Value::String(text) => Some(text.clone()),
+        Value::String(text) => Some(cut(text)),
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(on) => Some(on.to_string()),
         Value::Null => Some(String::new()),
         _ => None,
     };
-    let columns: Vec<String> = table.get("columns").and_then(Value::as_array).ok_or(HOW)?.iter().map(cell).collect::<Option<_>>().ok_or(HOW)?;
+    let mut spend = |cells: usize| -> Result<(), String> {
+        *budget = budget.checked_sub(cells).ok_or_else(|| format!("too many shapes in one message (more than {})", crate::MOST_SHAPES))?;
+        Ok(())
+    };
+    let named = table.get("columns").and_then(Value::as_array).ok_or(HOW)?;
+    spend(named.len())?;
+    let columns: Vec<String> = named.iter().map(cell).collect::<Option<_>>().ok_or(HOW)?;
     if columns.is_empty() {
         return Err("a table needs at least one column".into());
     }
     let mut rows = Vec::new();
     for (number, row) in table.get("rows").and_then(Value::as_array).ok_or(HOW)?.iter().enumerate() {
-        if *budget == 0 {
-            return Err(format!("too many shapes in one message (more than {})", crate::MOST_SHAPES));
-        }
-        *budget -= 1;
-        let cells: Vec<String> = row.as_array().ok_or(HOW)?.iter().map(cell).collect::<Option<_>>().ok_or(HOW)?;
+        let row = row.as_array().ok_or(HOW)?;
+        spend(row.len())?;
+        let cells: Vec<String> = row.iter().map(cell).collect::<Option<_>>().ok_or(HOW)?;
         if cells.len() != columns.len() {
             return Err(format!("row {} of the table has {} cells, but there are {} columns", number + 1, cells.len(), columns.len()));
         }
@@ -241,6 +256,21 @@ mod tests {
         assert_eq!(shape(json!({ "item": "x", "id": [1] })).unwrap_err(), "\"id\" must be a number or a short text");
         assert_eq!(shape(json!({ "list": "x" })).unwrap_err(), "\"list\" must be a list of shapes: [ ... ]");
         assert_eq!(shape(json!({ "text": ["x"] })).unwrap_err(), "\"text\" must be text in quotes");
+    }
+
+    #[test]
+    fn a_table_counts_by_its_cells_and_a_text_has_a_longest_size() {
+        // Twenty rows of three hundred columns are six thousand cells: more than a message may hold.
+        let wide = json!({ "table": { "columns": vec!["c"; 300], "rows": vec![vec!["x"; 300]; 20] } });
+        assert_eq!(Shape::parse(&wide, &mut crate::MOST_SHAPES.clone(), 0).unwrap_err(), format!("too many shapes in one message (more than {})", crate::MOST_SHAPES));
+        // A row with a hundred thousand cells is refused before a single one is read.
+        let endless = json!({ "table": { "columns": ["a"], "rows": [vec!["x"; 100_000]] } });
+        assert!(Shape::parse(&endless, &mut crate::MOST_SHAPES.clone(), 0).unwrap_err().starts_with("too many shapes"));
+        // A text beyond the longest size is cut, and says so with a mark.
+        let Shape::Text { text, .. } = shape(json!({ "text": "é".repeat(LONGEST_TEXT + 50) })).unwrap() else { panic!() };
+        assert_eq!(text.chars().count(), LONGEST_TEXT + 1);
+        assert!(text.ends_with('…'));
+        assert_eq!(cut("short"), "short");
     }
 
     #[test]

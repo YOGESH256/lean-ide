@@ -23,7 +23,7 @@ impl Sidebar {
             Note::ActiveFile(path) => tree.set_active(path.clone(), cx),
             // A save can have made a new file; so can a program that was run.
             Note::FileSaved(_) | Note::CommandDone => tree.refresh(cx),
-            Note::OpenFile(_) | Note::ShowBlock(_) | Note::RunCommand(_) => {}
+            Note::OpenFile(..) | Note::ShowBlock(_) | Note::RunCommand(_) => {}
         });
         Self { tree: Tree::new(root), active: None, _notes: notes }
     }
@@ -51,7 +51,7 @@ impl Sidebar {
             self.tree.toggle(&path);
             cx.notify();
         } else {
-            hub::post(Note::OpenFile(path), cx);
+            hub::post(Note::OpenFile(path, None), cx);
         }
     }
 }

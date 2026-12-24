@@ -39,9 +39,11 @@ def load():
 def save():
     if not file:
         return
-    with open(file, "w", encoding="utf-8") as out:
+    # Written next to the file and then moved over it, so the file is never half written.
+    with open(file + ".tmp", "w", encoding="utf-8") as out:
         for task in tasks:
             out.write(("[x] " if task["done"] else "[ ] ") + task["text"] + "\n")
+    os.replace(file + ".tmp", file)
 
 
 def show(empty_the_input=False):
@@ -90,7 +92,12 @@ for line in sys.stdin:
         number = event.get("id")
         if isinstance(number, int) and 0 <= number < len(tasks):
             tasks[number]["done"] = bool(event.get("done"))
+    elif kind == "save" and file and os.path.realpath(event.get("file", "")) == os.path.realpath(file):
+        # Someone edited todo.txt itself and saved it: that is the list now.
+        load()
+        show()
+        continue
     else:
-        continue  # an event this plugin has no use for, such as a file being saved
+        continue  # an event this plugin has no use for, such as another file being saved
     save()
     show(empty_the_input=added)

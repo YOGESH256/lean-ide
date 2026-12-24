@@ -74,6 +74,49 @@ fn tasks_are_added_ticked_cleared_and_kept_in_a_file() {
 }
 
 #[test]
+fn a_list_edited_in_its_file_is_read_again() {
+    use std::io::{BufRead, BufReader};
+    let dir = project("edited");
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/todo");
+    let mut child = Command::new("python3").args(["-u", "todo.py"]).current_dir(&folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("python3 is needed for this test");
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    // Reads until the plugin has said its status, which is the last line of every answer.
+    let mut answer = move || {
+        let mut said = Vec::new();
+        loop {
+            let message = FromPlugin::parse(&output.next().expect("the plugin stopped talking").unwrap()).unwrap();
+            let last = matches!(message, FromPlugin::Status(_));
+            said.push(message);
+            if last {
+                return said;
+            }
+        }
+    };
+    let mut tell = |message: ToPlugin| writeln!(input, "{}", message.to_line()).unwrap();
+
+    tell(ToPlugin::Start { block: "todo".into(), project: Some(dir.to_string_lossy().into_owned()) });
+    assert!(checkboxes(&answer()).is_empty());
+    tell(ToPlugin::Input { id: Id::text("new"), text: "Buy milk".into() });
+    assert_eq!(checkboxes(&answer()), [("Buy milk".to_string(), false)]);
+
+    // The person opens todo.txt in the editor, adds a line and saves.
+    let file = dir.join("todo.txt");
+    std::fs::write(&file, "[ ] Buy milk\n[ ] Book flights\n").unwrap();
+    tell(ToPlugin::Save { file: file.to_string_lossy().into_owned() });
+    assert_eq!(checkboxes(&answer()), [("Buy milk".to_string(), false), ("Book flights".to_string(), false)]);
+
+    // A tick afterwards must keep the line that was added outside.
+    tell(ToPlugin::Check { id: Id::number(0), done: true });
+    answer();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "[x] Buy milk\n[ ] Book flights\n");
+    drop(tell);
+    drop(input);
+    child.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn an_empty_list_says_so() {
     let dir = project("empty");
     let said = talk(&dir, &[]);

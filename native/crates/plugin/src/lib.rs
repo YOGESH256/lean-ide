@@ -52,6 +52,12 @@ impl FromPlugin {
             };
             let mut budget = MOST_SHAPES;
             let shapes = items.iter().map(|item| Shape::parse(item, &mut budget, 0)).collect::<Result<Vec<_>, _>>()?;
+            // Two inputs with one id could not be told apart: what was typed where?
+            let mut ids = Vec::new();
+            input_ids(&shapes, &mut ids);
+            if let Some(twice) = ids.iter().enumerate().find(|(i, id)| ids[..*i].contains(id)).map(|(_, id)| id) {
+                return Err(format!("two inputs have the id {}: every input needs an id of its own", twice.as_value()));
+            }
             return Ok(FromPlugin::Show { block, shapes });
         }
         if let Some(open) = fields.get("open") {
@@ -71,6 +77,17 @@ impl FromPlugin {
             };
         }
         Err("a message must have one of \"show\", \"open\" or \"status\"".into())
+    }
+}
+
+/// The ids of the inputs among these shapes, however deep.
+fn input_ids<'a>(shapes: &'a [Shape], found: &mut Vec<&'a Id>) {
+    for shape in shapes {
+        match shape {
+            Shape::Input { id, .. } => found.push(id),
+            Shape::List { items } | Shape::Group { items, .. } => input_ids(items, found),
+            _ => {}
+        }
     }
 }
 
@@ -150,6 +167,10 @@ mod tests {
         assert_eq!(why(r#"{ "show": "hi" }"#), "\"show\" must be a list of shapes: [ { \"text\": \"hello\" } ]");
         assert_eq!(why(r#"{ "open": "a.py", "line": 0 }"#), "\"line\" must be a line number, counted from 1");
         assert_eq!(why(r#"{ "status": 3 }"#), "\"status\" must be text in quotes");
+        assert_eq!(
+            why(r#"{ "show": [ { "input": "Name", "id": "f" }, { "row": [ { "input": "Email", "id": "f" } ] } ] }"#),
+            "two inputs have the id \"f\": every input needs an id of its own"
+        );
         assert_eq!(why(r#"{ "show": [ { "sparkle": "x" } ] }"#), "unknown shape { \"sparkle\": ... }: use text, button, checkbox, input, item, list, table, row or column");
     }
 

@@ -8,7 +8,7 @@
 //! same way the code editor takes its text.
 
 use crate::theme::Theme;
-use gpui::{Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, UTF16Selection, Window, canvas, div, prelude::*, px};
+use gpui::{Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, SharedString, TextRun, UTF16Selection, Window, canvas, div, font, prelude::*, px};
 use std::ops::Range;
 
 /// Enter was pressed; this is the text the line held.
@@ -21,6 +21,8 @@ pub struct LineInput {
     /// Where text that is still being composed starts (an accent waiting for its letter, a
     /// word being picked in an input method). It is the end of the line, from this byte on.
     composing_from: Option<usize>,
+    /// How wide the line was when it was last drawn.
+    width: Option<Pixels>,
     pub focus: FocusHandle,
 }
 
@@ -28,7 +30,7 @@ impl EventEmitter<Entered> for LineInput {}
 
 impl LineInput {
     pub fn new(hint: &str, cx: &mut Context<Self>) -> Self {
-        Self { text: String::new(), hint: hint.to_string(), composing_from: None, focus: cx.focus_handle() }
+        Self { text: String::new(), hint: hint.to_string(), composing_from: None, width: None, focus: cx.focus_handle() }
     }
 
     pub fn text(&self) -> &str {
@@ -156,10 +158,24 @@ impl Render for LineInput {
         let empty = self.text.is_empty();
         // The caret: a thin bar after the text, only while the line has the keyboard.
         let caret = div().w(px(1.5)).h(px(theme.ui_size + 3.)).flex_none().bg(theme.caret);
+        // The cursor is always at the end, so the end is what has to stay in view. When the
+        // text is wider than the line, it is pushed to the right edge and its start is cut off.
+        let pad = theme.space(2.);
+        let run = TextRun { len: self.text.len(), font: font(theme.ui_font.clone()), color: theme.ink, background_color: None, underline: None, strikethrough: None };
+        let text_width = window.text_system().shape_line(SharedString::from(self.text.clone()), px(theme.ui_size), &[run], None).width();
+        let too_wide = self.width.is_some_and(|width| text_width + px(2. * pad + 4.) > width);
         // Nothing is drawn here: it is the place where this line tells the window that it
-        // takes typed text while it has the keyboard.
+        // takes typed text while it has the keyboard, and where it learns how wide it is.
         let (line, focus) = (cx.entity(), self.focus.clone());
-        let takes_text = canvas(|_, _, _| (), move |bounds, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, line), cx)).absolute().inset_0();
+        let takes_text = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, line.clone()), cx);
+                line.update(cx, |line, _| line.width = Some(bounds.size.width));
+            },
+        )
+        .absolute()
+        .inset_0();
         div()
             .id("line-input")
             .track_focus(&self.focus)
@@ -171,15 +187,16 @@ impl Render for LineInput {
             .min_w_0()
             .flex()
             .items_center()
-            .px(px(theme.space(2.)))
+            .px(px(pad))
             .rounded(px(theme.space(1.)))
             .border_1()
             .border_color(if focused { theme.accent } else { theme.line })
             .bg(theme.hover)
             .overflow_hidden()
             .whitespace_nowrap()
+            .when(too_wide, |line| line.justify_end())
             .child(takes_text)
-            .when(!empty, |line| line.child(div().text_color(theme.ink).child(self.text.clone())))
+            .when(!empty, |line| line.child(div().flex_none().text_color(theme.ink).child(self.text.clone())))
             .when(focused, |line| line.child(caret))
             .when(empty, |line| line.child(div().text_color(theme.ink_3).child(self.hint.clone())))
     }

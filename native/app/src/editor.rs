@@ -94,6 +94,9 @@ pub struct EditorView {
     scroll_x: f32,
     /// Set when the caret moved: the next paint scrolls sideways to keep it visible.
     autoscroll_x: bool,
+    /// The cursor was to be scrolled into view before this editor was ever drawn, so its
+    /// height was only a guess. Once the real height is known, it is done again.
+    reveal_cursor: bool,
     /// Character column that up/down try to keep; reset by any other movement.
     goal_col: Option<usize>,
     /// Syntax state at the START of each line, valid for `states_version`.
@@ -141,6 +144,7 @@ impl EditorView {
             scroll_line_h: Self::line_h(cx),
             scroll_x: 0.0,
             autoscroll_x: false,
+            reveal_cursor: false,
             goal_col: None,
             states: Vec::new(),
             states_version: u64::MAX,
@@ -304,6 +308,12 @@ impl EditorView {
         DiskChange::Reloaded
     }
 
+    /// Puts the cursor at the start of a line, counted from 1, and scrolls it into view. A
+    /// number past the end means the last line.
+    pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.move_head(Pos::new(line.saturating_sub(1), 0), false, cx);
+    }
+
     /// Takes the file on disk as known, without reading it. For when the text here is about to
     /// be written over it anyway.
     pub fn accept_disk(&mut self) {
@@ -355,6 +365,9 @@ impl EditorView {
 
     /// Scrolls so the cursor line is fully visible.
     fn autoscroll(&mut self, cx: &App) {
+        if self.last_bounds.is_none() {
+            self.reveal_cursor = true;
+        }
         let lh = Self::line_h(cx);
         let y = self.selection.head.line as f32 * lh;
         let h = self.viewport_h();
@@ -1015,8 +1028,15 @@ impl Element for EditorElement {
             }
         }
 
-        self.view.update(cx, |v, _| {
+        self.view.update(cx, |v, cx| {
             v.last_bounds = Some(bounds);
+            // The first drawing of an editor whose cursor was placed before its height was
+            // known (a file opened at a line): now the cursor can really be brought into view.
+            if v.reveal_cursor {
+                v.reveal_cursor = false;
+                v.autoscroll(cx);
+                cx.notify();
+            }
             v.text_x = text_x;
             v.layouts = layouts;
             v.scroll_x = scroll_x;

@@ -35,6 +35,14 @@ impl PluginArea {
                 cx.notify();
             }
             HostEvent::Said(_) => {}
+            // The program was started or has stopped: what it showed is not live any more.
+            // Old buttons would look as if they still did something.
+            HostEvent::Restarted => {
+                area.shapes.clear();
+                area.inputs.clear();
+                area.status.clear();
+                cx.notify();
+            }
             HostEvent::Changed => cx.notify(),
         });
         Self { host, block: block.to_string(), shapes: Vec::new(), status: String::new(), inputs: HashMap::new(), focus: cx.focus_handle(), _subscription: subscription }
@@ -241,6 +249,7 @@ impl Render for PluginArea {
         let theme = cx.global::<Theme>().clone();
         let host = self.host.read(cx);
         let (problem, nonsense, name) = (host.problem().map(String::from), host.nonsense().map(String::from), host.name().to_string());
+        let not_listening = host.not_listening();
 
         let mut count = 0;
         let mut parts: Vec<AnyElement> = self.shapes.iter().map(|shape| self.draw(shape, &mut count, &theme, cx)).collect();
@@ -264,6 +273,9 @@ impl Render for PluginArea {
                 .on_click(cx.listener(|area, _, _, cx| area.host.update(cx, |host, cx| host.start(cx))))
                 .child("Start again");
             parts.push(div().flex_none().flex().flex_col().items_start().gap(px(theme.space(2.))).child(div().text_color(theme.err).child(problem)).child(again).into_any_element());
+        }
+        if not_listening {
+            parts.push(div().flex_none().text_color(theme.warn).child("The plugin has stopped listening: what you do here does not reach it.").into_any_element());
         }
         if let Some(nonsense) = nonsense {
             parts.push(div().flex_none().text_color(theme.warn).child(format!("The plugin wrote something that is no message: {nonsense}")).into_any_element());

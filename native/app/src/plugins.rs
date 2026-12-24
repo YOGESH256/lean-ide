@@ -23,7 +23,11 @@ const KEEP: usize = 200;
 pub enum HostEvent {
     /// The plugin said something.
     Said(FromPlugin),
-    /// The plugin started, stopped, or wrote something that was no message: draw again.
+    /// The plugin's program was started or has stopped. What it showed before is not true any
+    /// more: nothing is behind those buttons now.
+    Restarted,
+    /// Something about the plugin is to be said in its block (it wrote a line that was no
+    /// message, or it stopped listening): draw again.
     Changed,
 }
 
@@ -43,6 +47,9 @@ pub struct PluginHost {
     problem: Option<String>,
     /// The last thing it wrote that was no message, for its author.
     nonsense: Option<String>,
+    /// The plugin runs, but has not read its input for so long that messages are no longer
+    /// kept for it.
+    not_listening: std::cell::Cell<bool>,
     /// Counts the starts, so a late report of an earlier run is not taken for this one.
     run: usize,
 }
@@ -65,7 +72,7 @@ impl PluginHost {
         })
         .detach();
         let blocks = found.manifest.blocks.iter().map(|block| block.id.clone()).collect();
-        let mut host = Self { name: found.manifest.name, folder: found.folder, start: found.manifest.start, blocks, project, running: None, lines: Lines::default(), errors: Log::new(KEEP), problem: None, nonsense: None, run: 0 };
+        let mut host = Self { name: found.manifest.name, folder: found.folder, start: found.manifest.start, blocks, project, running: None, lines: Lines::default(), errors: Log::new(KEEP), problem: None, nonsense: None, not_listening: std::cell::Cell::new(false), run: 0 };
         host.start(cx);
         host
     }
@@ -84,6 +91,11 @@ impl PluginHost {
         self.nonsense.as_deref()
     }
 
+    /// Whether the plugin has stopped reading what the shell tells it.
+    pub fn not_listening(&self) -> bool {
+        self.not_listening.get()
+    }
+
     /// Whether `block`, as a message names it, is the block with this id. A message that names
     /// none means the plugin's first block.
     pub fn means(&self, named: Option<&str>, id: &str) -> bool {
@@ -100,6 +112,7 @@ impl PluginHost {
         self.errors.clear();
         self.problem = None;
         self.nonsense = None;
+        self.not_listening.set(false);
         self.run += 1;
         // The program runs in the plugin's own folder, where its files are, and tools of its
         // own (a .venv, node_modules) are found there first.
@@ -123,13 +136,16 @@ impl PluginHost {
                 .detach();
             }
         }
-        cx.emit(HostEvent::Changed);
+        cx.emit(HostEvent::Restarted);
     }
 
-    /// Writes one message to the plugin. Nothing happens when it is not running.
+    /// Writes one message to the plugin. Nothing happens when it is not running. A plugin
+    /// that does not take the message has stopped listening; its block says so.
     pub fn say(&self, message: &ToPlugin) {
-        if let Some((_, input)) = &self.running {
-            input.say(&message.to_line());
+        if let Some((_, input)) = &self.running
+            && !input.say(&message.to_line())
+        {
+            self.not_listening.set(true);
         }
     }
 
@@ -148,12 +164,12 @@ impl PluginHost {
                             continue;
                         }
                         match FromPlugin::parse(&line) {
-                            Ok(FromPlugin::Open { file, .. }) => {
+                            Ok(FromPlugin::Open { file, line }) => {
                                 // A name that is not a whole path is a file of the project.
                                 let path = PathBuf::from(&file);
                                 let path = if path.is_absolute() { Some(path) } else { self.project.as_ref().map(|project| project.join(path)) };
                                 if let Some(path) = path {
-                                    hub::post(Note::OpenFile(path), cx);
+                                    hub::post(Note::OpenFile(path, line), cx);
                                 }
                             }
                             Ok(message) => cx.emit(HostEvent::Said(message)),
@@ -176,14 +192,14 @@ impl PluginHost {
                         (None, Some(code)) => format!("The plugin stopped with code {code}"),
                         (None, None) => "The plugin stopped".to_string(),
                     });
-                    cx.emit(HostEvent::Changed);
+                    cx.emit(HostEvent::Restarted);
                     return false;
                 }
                 Err(TryRecvError::Empty) => return true,
                 Err(TryRecvError::Disconnected) => {
                     self.running = None;
                     self.problem = Some("The plugin stopped".to_string());
-                    cx.emit(HostEvent::Changed);
+                    cx.emit(HostEvent::Restarted);
                     return false;
                 }
             }

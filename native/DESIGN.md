@@ -240,7 +240,11 @@ Shapes a plugin can ask for:
 - An input keeps what the person has typed from one `show` to the next. `"value"` replaces
   it: `"value": ""` empties the line.
 - A `list` scrolls. A `row` lays shapes side by side, a `column` one under the other.
-- One message may hold 5000 shapes at most, 16 deep.
+- One message may hold 5000 shapes at most, 16 deep; every cell of a table counts as one.
+  A text longer than 10,000 letters is cut. Two inputs in one `show` may not share an id.
+- `open` with a `line` puts the cursor on that line and brings it into view.
+- When a plugin's program stops, its block is emptied: nothing is left that looks as if it
+  still worked. A plugin that no longer reads what the shell tells it is named in its block.
 - Later: a drawing surface ("line from here to there, box here, text there") for charts,
   diagrams and anything unusual. Still native.
 - No web pages inside blocks.
