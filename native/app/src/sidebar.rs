@@ -1,27 +1,30 @@
 //! The file tree on the left: a header with the folder's name, then one row per visible entry.
-//! Clicking a folder opens or closes it; clicking a file asks the shell to open it.
+//! Clicking a folder opens or closes it; clicking a file posts a note asking for it to be opened.
+//! Which block opens it, this one does not know.
 
+use crate::hub::{self, Note};
 use crate::theme::Theme;
 use files::Tree;
-use gpui::{ClickEvent, Context, EventEmitter, Window, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Subscription, Window, div, prelude::*, px};
 use std::path::PathBuf;
-
-pub enum SidebarEvent {
-    /// The user chose a file to open.
-    Open(PathBuf),
-}
 
 pub struct Sidebar {
     tree: Tree,
-    /// The file shown in the editor, highlighted in the tree.
+    /// The file being edited, highlighted in the tree.
     active: Option<PathBuf>,
+    _notes: Subscription,
 }
 
-impl EventEmitter<SidebarEvent> for Sidebar {}
-
 impl Sidebar {
-    pub fn new(root: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self { tree: Tree::new(root), active: None }
+    pub fn new(root: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Follow what other blocks report: which file is being edited, and saves (a save can
+        // have made a new file).
+        let notes = cx.subscribe(&hub::hub(cx), |tree, _, note: &Note, cx| match note {
+            Note::ActiveFile(path) => tree.set_active(path.clone(), cx),
+            Note::FileSaved(_) => tree.refresh(cx),
+            Note::OpenFile(_) => {}
+        });
+        Self { tree: Tree::new(root), active: None, _notes: notes }
     }
 
     /// Marks which file is open in the editor and opens the folders above it so its row shows.
@@ -39,7 +42,7 @@ impl Sidebar {
         cx.notify();
     }
 
-    /// A click on row `ix`: folders open or close, files are handed to the shell.
+    /// A click on row `ix`: folders open or close; for a file, a note asks for it to be opened.
     fn click(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(row) = self.tree.rows().get(ix) else { return };
         let path = row.path.clone();
@@ -47,7 +50,7 @@ impl Sidebar {
             self.tree.toggle(&path);
             cx.notify();
         } else {
-            cx.emit(SidebarEvent::Open(path));
+            hub::post(Note::OpenFile(path), cx);
         }
     }
 }
@@ -99,15 +102,12 @@ impl Render for Sidebar {
             list.children(rows)
         };
 
+        // Fills whatever place the layout gives it; the shell draws the lines between blocks.
         div()
-            .w(px(theme.sidebar_width))
-            .h_full()
-            .flex_none()
+            .size_full()
             .flex()
             .flex_col()
             .bg(theme.panel)
-            .border_r_1()
-            .border_color(theme.line)
             .text_size(px(theme.ui_size))
             .font_family(theme.ui_font)
             .child(header)

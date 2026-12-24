@@ -255,7 +255,13 @@ that matter, and is tried by hand before the next begins.
 1. Packs: colouring and the language server come from pack files. Files without a pack are plain.
    **Done** (the Python pack is `packs/python.json`; yours go in `~/.lean/packs/`).
 2. Block interface: editor and file tree become blocks. Nothing looks different.
+   **Done** (`app/src/blocks.rs` is the list of questions the shell asks a block; `app/src/hub.rs`
+   is the board where blocks leave notes for each other).
 3. Layout: drag blocks between areas, tabs, splits; the arrangement is saved in the template.
+   **Done**, except: the lines between blocks cannot be dragged to resize yet (sizes come from
+   the template), and floating windows are step 9. Drag a block by its name; while dragging,
+   each group lights up where the block would land (left, right, top, bottom, or the middle
+   for "become a tab here"). The arrangement is kept in `~/.lean/templates/default.json`.
 4. Look: colours, fonts and background from the template; changes apply at once; switch templates
    from a menu.
 5. Commands: `run` and `format`, keys, `on save`; the output block.

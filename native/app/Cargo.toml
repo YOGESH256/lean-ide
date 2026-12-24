@@ -12,3 +12,4 @@ syntax = { path = "../crates/syntax" }
 files = { path = "../crates/files" }
 lsp = { path = "../crates/lsp" }
 config = { path = "../crates/config" }
+dock = { path = "../crates/dock" }
