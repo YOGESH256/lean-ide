@@ -2,9 +2,11 @@
 //!
 //! It is built again whenever what it lists changes: the Kit menu has one line for everything the
 //! window can be (the code editor's templates, then the installed kits), and the Blocks menu
-//! one line per block, with a check mark on those that are on screen.
+//! one line per block, which opens into the three places a block can be in, with a check mark
+//! on the one it is in.
 
 use crate::blocks::Command;
+use crate::floating::Place;
 use crate::shell::Shell;
 use crate::keys::RunNamed;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Run, Save, Stop, editor};
@@ -20,20 +22,36 @@ pub struct UseTemplate {
     pub file: String,
 }
 
-/// "Show or hide this block": sent by a line of the Blocks menu.
+/// "Put this block there": sent by a line of the Blocks menu. `to` is one of the three places
+/// a block can be in: the main window, a window of its own, or not shown.
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = lean, no_json)]
-pub struct ToggleBlock {
+pub struct PlaceBlock {
     pub id: String,
+    pub to: Place,
 }
 
 actions!(lean, [ShowTemplatesFolder, ShowKitsFolder]);
 
-/// One line of the Blocks menu: a block that exists, and whether it is on screen.
+/// One line of the Blocks menu: a block that exists, and where it is.
 pub struct BlockLine {
     pub id: String,
     pub title: String,
-    pub shown: bool,
+    pub place: Place,
+}
+
+/// The three places, in the words of the Blocks menu.
+const PLACES: [(Place, &str); 3] = [(Place::Main, "In the Main Window"), (Place::Floating, "Floating, in a Window of Its Own"), (Place::Hidden, "Not Shown")];
+
+/// What a block's line in the Blocks menu says. A check mark can only say yes or no, and a
+/// block is in one of three places, so the line itself says where the block is whenever that
+/// is not the main window.
+fn block_line_title(title: &str, place: Place) -> String {
+    match place {
+        Place::Main => title.to_string(),
+        Place::Floating => format!("{title} (floating)"),
+        Place::Hidden => format!("{title} (not shown)"),
+    }
 }
 
 /// The commands of the menus and of the keys are for the window as a whole, not for the part
@@ -69,13 +87,15 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ShowKitsFolder, cx: &mut App| {
         cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.show_folder("kits", cx)));
     });
-    cx.on_action(|toggled: &ToggleBlock, cx: &mut App| {
-        let id = toggled.id.clone();
-        cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.toggle_block(&id, window, cx)));
+    cx.on_action(|placed: &PlaceBlock, cx: &mut App| {
+        let (id, to) = (placed.id.clone(), placed.to);
+        cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.place_block(&id, to, window, cx)));
     });
 }
 
-/// Runs `f` on the shell of the open window, when there is one.
+/// Runs `f` on the shell of the open window, when there is one. That is the main window: a
+/// floating window shows a single block and has no shell of its own, so a command given while
+/// a floating window has the keyboard is passed to the main window's shell all the same.
 fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>)) {
     let window = cx.windows().into_iter().find_map(|window| window.downcast::<Shell>());
     if let Some(window) = window
@@ -102,8 +122,15 @@ pub fn set(choices: &[Choice], current: &str, blocks: &[BlockLine], cx: &mut App
     kit_lines.push(MenuItem::action("Show Kits Folder", ShowKitsFolder));
     kit_lines.push(MenuItem::action("Show Templates Folder", ShowTemplatesFolder));
 
-    // Every block there is; a check mark on those that are on screen.
-    let block_lines: Vec<MenuItem> = blocks.iter().map(|block| MenuItem::action(block.title.clone(), ToggleBlock { id: block.id.clone() }).checked(block.shown)).collect();
+    // Every block there is. Each line opens into the three places a block can be in, with a
+    // check mark on the one it is in; choosing another moves the block there.
+    let block_lines: Vec<MenuItem> = blocks
+        .iter()
+        .map(|block| {
+            let places = PLACES.map(|(to, name)| MenuItem::action(name, PlaceBlock { id: block.id.clone(), to }).checked(block.place == to));
+            MenuItem::submenu(Menu::new(block_line_title(&block.title, block.place)).items(places))
+        })
+        .collect();
 
     cx.set_menus([
         Menu::new("Editor").items([MenuItem::action("Quit", Quit)]),
@@ -127,4 +154,23 @@ pub fn set(choices: &[Choice], current: &str, blocks: &[BlockLine], cx: &mut App
         Menu::new("Kit").items(kit_lines),
         Menu::new("Blocks").items(block_lines),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocks_line_says_where_the_block_is_when_that_is_not_the_main_window() {
+        assert_eq!(block_line_title("Output", Place::Main), "Output");
+        assert_eq!(block_line_title("Output", Place::Floating), "Output (floating)");
+        assert_eq!(block_line_title("Output", Place::Hidden), "Output (not shown)");
+    }
+
+    #[test]
+    fn the_blocks_menu_offers_each_of_the_three_places_once() {
+        for place in [Place::Main, Place::Floating, Place::Hidden] {
+            assert_eq!(PLACES.iter().filter(|(to, _)| *to == place).count(), 1, "{place:?}");
+        }
+    }
 }

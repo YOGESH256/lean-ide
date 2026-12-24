@@ -7,9 +7,13 @@
 //! Where each block sits comes from the template's layout. A block is moved by dragging its
 //! name: while a drag is on, every group shows five drop areas (left, right, top, bottom and
 //! the middle, which means "become a tab here"). The new arrangement is saved to the template.
+//!
+//! A block can also be in a window of its own. Everything about that is in `floating.rs`; this
+//! file only says where the floating windows have to be told of something.
 
 use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, StatusItem, Tone};
 use crate::editor_area::EditorArea;
+use crate::floating::Floats;
 use crate::hub::{self, Note};
 use crate::keys;
 use crate::menus::{self, BlockLine};
@@ -80,11 +84,13 @@ pub struct Shell {
     /// The project folder; None when the window has no folder.
     root: Option<PathBuf>,
     /// The parts that exist. Where each one sits is in the template's layout.
-    blocks: Vec<Rc<dyn Block>>,
+    pub(crate) blocks: Vec<Rc<dyn Block>>,
+    /// The windows of the blocks that are not in this window but in one of their own.
+    pub(crate) floats: Floats,
     /// The template in use; its layout changes when blocks are dragged. The layout is kept
     /// whole, including blocks that are not installed here: they are skipped when drawing but
     /// stay in the file.
-    template: Template,
+    pub(crate) template: Template,
     /// The user's template file has a mistake, so the built-in one is in use. Nothing is saved
     /// while this is set: saving would replace the user's file, mistake and settings alike.
     template_file_is_broken: bool,
@@ -109,10 +115,10 @@ pub struct Shell {
     /// The folder of the kit in use was taken away. The window goes back to the code editor as
     /// soon as that is possible (unsaved work holds it up); until then nothing is saved.
     kit_gone: bool,
-    /// For a block taken off the screen from the Blocks menu: the arrangement just before, and
-    /// just after. When the block is put back and nothing else has changed, it gets its old
-    /// place exactly.
-    before_hiding: std::collections::HashMap<String, (dock::Layout, dock::Layout)>,
+    /// For a block taken out of this window (off the screen, or into a window of its own): the
+    /// arrangement just before, and just after. When the block is put back and nothing else
+    /// has changed, it gets its old place exactly.
+    pub(crate) before_hiding: std::collections::HashMap<String, (dock::Layout, dock::Layout)>,
     /// Runs what the template says should run by itself ("on save: format"), out of sight.
     quiet: Entity<Quiet>,
     /// Where the template's picture should be on disk (also when it is not there yet), and its
@@ -197,7 +203,7 @@ impl Shell {
         let a_file_was_named = first_tab.as_ref().is_some_and(|(_, path)| path.is_some());
         let mut not_allowed = None;
         if let (Some(dir), Some(kit)) = (&user_dir, user_dir.as_ref().and_then(|dir| config::kit_folder(dir, &choice))) {
-            if a_file_was_named && !was_read.3.layout.contains(EDITOR) {
+            if a_file_was_named && !was_read.3.shows(EDITOR) {
                 choice = DEFAULT_FILE.to_string();
                 was_read = read(&choice);
             } else if !config::what_runs(&kit).is_empty() && !config::is_allowed(Some(dir), &choice, &config::mark(&kit)) {
@@ -230,11 +236,12 @@ impl Shell {
         let editor = Rc::new(EditorBlock(area.clone()));
         // A file named at the start is shown, also by a template that had the editor taken off
         // the screen. Otherwise a window that is not showing the editor opens nothing in it.
-        if a_file_was_named {
+        // (An editor in a window of its own is on screen, and stays where it is.)
+        if a_file_was_named && !template.floats(EDITOR) {
             put_in(&mut template.layout, editor.as_ref());
         }
         if let Some((text, path)) = first_tab
-            && template.layout.contains(EDITOR)
+            && template.shows(EDITOR)
         {
             area.update(cx, |area, cx| area.add_tab(&text, path, window, cx));
         }
@@ -248,7 +255,7 @@ impl Shell {
         // The folder open in the window is a plugin's "project" only when the window is about
         // that folder: it shows files or an editor. A kit of its own kind (a to-do list) has no
         // project; what its plugins keep goes into a folder of their own.
-        let project = root.clone().filter(|_| template.layout.contains(EDITOR) || template.layout.contains(FILES));
+        let project = root.clone().filter(|_| template.shows(EDITOR) || template.shows(FILES));
         let plugin_dirs = [user_dir.as_ref().map(|dir| dir.join("plugins")), kit_dir.as_ref().map(|dir| dir.join("plugins"))];
         for dir in plugin_dirs.into_iter().flatten() {
             let (plugins, problems) = plugin::find(Some(&dir), &taken.iter().map(String::as_str).collect::<Vec<_>>());
@@ -269,7 +276,7 @@ impl Shell {
         // that are on screen here.
         let before = cx.try_global::<OpenBefore>().map(|before| before.0.clone()).unwrap_or_default();
         for block in &blocks {
-            if let Some(files) = before.get(block.id()).filter(|files| !files.is_empty() && template.layout.contains(block.id())) {
+            if let Some(files) = before.get(block.id()).filter(|files| !files.is_empty() && template.shows(block.id())) {
                 block.reopen(files, window, cx);
                 cx.global_mut::<OpenBefore>().0.remove(block.id());
             }
@@ -279,7 +286,8 @@ impl Shell {
             subscriptions.push(block.watch(cx));
         }
         let focus = cx.focus_handle();
-        // The keyboard goes to the editor when it is on screen, else to the first block that is.
+        // The keyboard goes to the editor when it is in this window, else to the first block
+        // that is. (A block in a window of its own gets the keyboard there.)
         let shown = |id: &str| template.layout.contains(id);
         match blocks.iter().find(|b| b.id() == EDITOR && shown(EDITOR)).or(blocks.iter().find(|b| shown(b.id()))) {
             Some(block) => block.focus(window, cx),
@@ -317,7 +325,9 @@ impl Shell {
             }
             leave
         });
-        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        // A shell that goes away (another kit takes the window) takes its floating windows along.
+        cx.on_release(|shell, cx| shell.close_floats(cx)).detach();
+        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
         if config::kit_of(&shell.choice).is_some() {
             shell.on_allowed = Some(shell.template.on.clone());
         }
@@ -326,6 +336,8 @@ impl Shell {
         shell.refresh_choices(cx);
         shell.set_menus(cx);
         shell.wake_shown(cx);
+        // The blocks the template has in windows of their own get those windows.
+        shell.sync_floats(false, window, cx);
         shell
     }
 
@@ -419,7 +431,7 @@ impl Shell {
 
     /// Reads the template file again if it changed on disk since the shell last looked.
     /// A file with a mistake changes nothing on screen; the status bar says what is wrong.
-    fn reload_template_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reload_template_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The kit in use was taken away and the window could not go back to the code editor
         // yet (unsaved work, or a program still running): tried again at every look.
         if self.kit_gone {
@@ -491,14 +503,17 @@ impl Shell {
         self.apply_look(window, cx);
         self.bind_keys(cx);
         self.wake_shown(cx);
+        // The floating windows follow the template too: which blocks have one, and where.
+        self.floats_follow_template(window, cx);
         cx.notify();
     }
 
     // ---- which blocks are on screen ----
 
-    /// The blocks that are on screen: those the template's arrangement names.
+    /// The blocks that are on screen: those the template's arrangement names, and those it
+    /// has in windows of their own.
     fn shown(&self) -> impl Iterator<Item = &Rc<dyn Block>> {
-        self.blocks.iter().filter(|block| self.template.layout.contains(block.id()))
+        self.blocks.iter().filter(|block| self.template.shows(block.id()))
     }
 
     /// Lets every block that is on screen start what it needs (a plugin's program).
@@ -512,6 +527,10 @@ impl Shell {
     /// put there first: Output appears with the first program that is run.
     fn bring_in(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(block) = self.block(id).cloned() else { return };
+        // A block in a window of its own is on screen already, and stays in that window.
+        if self.floats.reveal(id, cx) || self.template.floats(id) {
+            return;
+        }
         if !self.template.layout.contains(id) {
             put_in(&mut self.template.layout, block.as_ref());
             self.set_menus(cx);
@@ -521,48 +540,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Blocks menu: puts a block on screen, or takes it off. The arrangement is saved.
-    pub fn toggle_block(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // As with a drag: read an edit to the file first, then change and save.
-        self.reload_template_if_changed(window, cx);
-        let Some(block) = self.block(id).cloned() else { return };
-        if self.template.layout.contains(id) {
-            // What is off the screen cannot be reached by Save or Stop, so nothing that still
-            // needs them goes there; and a window with no block at all would be a dead end.
-            let refusal = if self.shown().count() <= 1 {
-                Some(format!("{} is the only block on screen: it stays", block.title()))
-            } else if block.has_unsaved(cx) {
-                Some(format!("Save or close what is unsaved in {} before taking it off the screen", block.title()))
-            } else if block.is_running(cx) {
-                Some(format!("Stop the program in {} (Cmd+.) before taking it off the screen", block.title()))
-            } else {
-                None
-            };
-            if let Some(refusal) = refusal {
-                self.show(refusal, true, cx);
-                return;
-            }
-            let before = self.template.layout.clone();
-            self.template.layout.remove(id);
-            self.before_hiding.insert(id.to_string(), (before, self.template.layout.clone()));
-        } else {
-            // Back to exactly where it was, when nothing else was moved meanwhile; else to
-            // where such a block belongs.
-            match self.before_hiding.remove(id) {
-                Some((before, after)) if after == self.template.layout => self.template.layout = before,
-                _ => put_in(&mut self.template.layout, block.as_ref()),
-            }
-            self.template.layout.show(id);
-            block.wake(cx);
-        }
-        self.save_template(cx);
-        self.set_menus(cx);
-        cx.notify();
-    }
+    // Putting a block on screen, taking it off, and moving it into a window of its own (the
+    // Blocks menu) is `place_block`, in `floating.rs`.
 
-    /// Puts the menu bar in place again: the Kit menu's check mark, and which blocks are shown.
-    fn set_menus(&mut self, cx: &mut Context<Self>) {
-        let blocks: Vec<BlockLine> = self.blocks.iter().map(|block| BlockLine { id: block.id().to_string(), title: block.title().to_string(), shown: self.template.layout.contains(block.id()) }).collect();
+    /// Puts the menu bar in place again: the Kit menu's check mark, and where each block is.
+    pub(crate) fn set_menus(&mut self, cx: &mut Context<Self>) {
+        let blocks: Vec<BlockLine> = self.blocks.iter().map(|block| BlockLine { id: block.id().to_string(), title: block.title().to_string(), place: self.place_of(block.id()) }).collect();
         menus::set(&self.template_choices, &self.choice, &blocks, cx);
     }
 
@@ -670,6 +653,10 @@ impl Shell {
                 }
             }
             cx.set_global(OpenBefore(before));
+            // The floating windows belong to this shell and go with it. Where they were is
+            // written down first: this template opens them there again when it comes back.
+            self.save_float_places(cx);
+            self.close_floats(cx);
             // Built anew once this call is over: the new shell reads the choice just noted
             // down, loads that kit's languages and plugins, and takes this one's place.
             let root = self.root.clone();
@@ -678,6 +665,8 @@ impl Shell {
             });
             return;
         }
+        // Where the floating windows were goes into the template that is being left.
+        self.save_float_places(cx);
         self.choice = choice.to_string();
         self.templates_dir = Some(dir);
         self.template_file = file;
@@ -758,7 +747,7 @@ impl Shell {
 
     // ---- arrangement ----
 
-    fn block(&self, id: &str) -> Option<&Rc<dyn Block>> {
+    pub(crate) fn block(&self, id: &str) -> Option<&Rc<dyn Block>> {
         self.blocks.iter().find(|b| b.id() == id)
     }
 
@@ -782,7 +771,7 @@ impl Shell {
     }
 
     /// Writes the arrangement to the user's template file, so it is back the next time.
-    fn save_template(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_template(&mut self, cx: &mut Context<Self>) {
         // The user's file could not be read: leave it alone, so that fixing the mistake brings
         // their settings back. Saving would replace it with the built-in template.
         if self.template_file_is_broken {
@@ -845,18 +834,26 @@ impl Shell {
             let block = self.block(id)?;
             let (id, title) = (id.clone(), SharedString::from(block.title().to_string()));
             let dragged = DraggedBlock { id: id.clone(), title: title.clone() };
+            // The mark that pulls the block out into a window of its own. It shows while the
+            // pointer is over the name.
+            let name = SharedString::from(format!("block-name-{id}"));
+            let float_mark = self.float_mark(&id, name.clone(), theme, cx);
             Some(
                 div()
-                    .id(SharedString::from(format!("block-name-{id}")))
+                    .id(name.clone())
+                    .group(name)
                     .h_full()
                     .flex()
                     .items_center()
-                    .px(px(theme.space(3.)))
+                    .gap(px(theme.space(1.)))
+                    .pl(px(theme.space(3.)))
+                    .pr(px(theme.space(if float_mark.is_some() { 1. } else { 3. })))
                     .text_color(if i == active { theme.ink_2 } else { theme.ink_3 })
                     .hover(|s| s.text_color(theme.ink))
                     .on_click(cx.listener(move |shell, _, window, cx| shell.bring_forward(&id, window, cx)))
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragChip { title: dragged.title.clone() }))
-                    .child(title),
+                    .child(title)
+                    .children(float_mark),
             )
         });
         let header = div()
@@ -882,7 +879,8 @@ impl Shell {
             .when(cx.has_active_drag(), |content| {
                 content.children([Side::Left, Side::Right, Side::Top, Side::Bottom, Side::Center].map(|side| self.drop_area(&target, side, theme, cx)))
             });
-        div().size_full().flex().flex_col().child(header).child(content).into_any_element()
+        // Where the group is drawn is noted: a block pulled out of it gets its window there.
+        div().size_full().relative().flex().flex_col().child(header).child(content).child(self.floats.measure(ids)).into_any_element()
     }
 
     /// One of the five areas of a group where a dragged block can be let go. It lights up
@@ -912,11 +910,13 @@ impl Shell {
         self.quit_armed = None;
         let mut taken = false;
         // Only blocks that are on screen are offered a command: a hidden editor must not open
-        // a file nobody can see.
+        // a file nobody can see. A block in a window of its own is offered it in that window.
         for block in self.shown().cloned().collect::<Vec<_>>() {
-            if block.command(command.clone(), window, cx) {
-                // Whoever took the command should be seen doing it, not sit behind another tab.
+            if self.floats.offer(&block, command.clone(), window, cx) {
+                // Whoever took the command should be seen doing it, not sit behind another tab
+                // or in a window that cannot be seen.
                 self.template.layout.show(block.id());
+                self.floats.reveal(block.id(), cx);
                 taken = true;
                 break;
             }
@@ -947,6 +947,8 @@ impl Shell {
             self.show(QUIT_HINT, false, cx);
             return false;
         }
+        // Where the floating windows are is written down before the app is gone.
+        self.save_float_places(cx);
         true
     }
 
@@ -958,7 +960,7 @@ impl Shell {
             return (h.name, h.detail, h.unsaved);
         }
         // A window without the code editor's blocks is named after what it is: its kit.
-        if !self.template.layout.contains(EDITOR) && !self.template.layout.contains(FILES) {
+        if !self.template.shows(EDITOR) && !self.template.shows(FILES) {
             return (self.template.name.clone(), String::new(), false);
         }
         let name = self.root.as_deref().map(display_name).unwrap_or_default();
@@ -1044,6 +1046,8 @@ impl Render for Shell {
             window.set_window_title(&title);
             self.window_title = title;
         }
+        // A block in here that was given the keyboard gets it, also from a floating window.
+        self.floats.keyboard_follows(window, cx);
 
         let theme = cx.global::<Theme>();
         // The blocks, arranged as the template's layout says. Blocks the layout names but that
@@ -1075,13 +1079,17 @@ impl Render for Shell {
 fn complete(template: &mut Template) {
     if template.layout.root.is_none() {
         template.layout = Template::built_in().layout;
+        // What the template has in windows of their own stays there: a block is in one place.
+        for floating in &template.floating {
+            template.layout.remove(&floating.block);
+        }
     }
 }
 
 /// Puts a block into an arrangement that does not have it: at the first of the places the
 /// block names whose neighbour is there, or else as a tab in the first group. From there it
 /// can be dragged anywhere.
-fn put_in(layout: &mut dock::Layout, block: &dyn Block) {
+pub(crate) fn put_in(layout: &mut dock::Layout, block: &dyn Block) {
     let id = block.id();
     if layout.contains(id) {
         return;
