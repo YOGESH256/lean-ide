@@ -1,0 +1,17 @@
+{
+  "name": "HTTP request",
+  "id": "http",
+  "files": [".http", ".rest"],
+
+  "comment": "#",
+  "strings": ["\""],
+  "decorator": "@",
+
+  "keywords": [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
+    "true", "false", "null"
+  ],
+
+  "indent": 2,
+  "indent_after": ["{", "["]
+}

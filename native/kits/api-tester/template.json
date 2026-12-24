@@ -1,0 +1,12 @@
+{
+  "name": "API tester",
+  "look": { "accent": "#f59e0b" },
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["requests"], "size": 240 },
+      { "tabs": ["editor"] },
+      { "tabs": ["reply"], "size": 440 }
+    ]
+  }
+}

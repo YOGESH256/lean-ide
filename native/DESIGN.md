@@ -354,6 +354,59 @@ If any of these needs a change inside the core, the core is not generic yet.
 Each of the three gets its own short design when its turn comes. They are built last, after the
 plugin system, and music by code after the drawing surface, which it needs.
 
+## The API tester kit
+
+The first of the three pieces of software that are not a code editor. It lives in
+`kits/api-tester/` and is made of what any kit is made of:
+
+```
+api-tester/
+  kit.json
+  template.json          three blocks side by side: requests, editor, reply
+  packs/http.json        colours for request files
+  packs/json.json        colours for a reply opened as a file
+  plugins/api/
+    plugin.json          two blocks, "requests" and "reply"; started with: node api.cjs
+    api.cjs              the program (JavaScript, nothing to install besides Node 18 or newer)
+```
+
+- **A request is text**, written in the editor block, in the `.http` format other tools use
+  too. One file may hold several requests, parted by a line that starts with `###`:
+
+  ```
+  @host = https://api.example.com
+
+  ### Make a user
+  POST {{host}}/users
+  Content-Type: application/json
+
+  { "name": "Ravi" }
+  ```
+
+- **Saved requests are those files.** They are in the folder that is open, so they can sit next
+  to the code they test. Opened on no folder in particular, the tester keeps them in the
+  plugin's own folder. Keys and tokens go into a `.env` file next to them (`TOKEN=abc`), and
+  are used as `{{TOKEN}}`.
+- **The requests block** lists every request of every `.http` file. A click picks one and opens
+  its file at that line. A name typed at the top makes a new file.
+- **The reply block** has Send. It sends the picked request as it is in its file on disk, and
+  shows the status, the time it took, the size, and the body (JSON laid out one field per
+  line) or the headers. "Open in the editor" puts the whole reply into the editor block.
+- Nothing is sent until Send is pressed. A server gets 30 seconds; a reply is read up to 10 MB.
+
+What it showed about the core. Nothing had to change, but four things were worked around, and
+each is a possible addition to the plugin messages, to be decided when a second kit wants it:
+
+1. A plugin is not told which file is in front or where the cursor is. So the request is
+   picked in the plugin's own list and not "the one the cursor is in".
+2. A key cannot press a plugin's button. Send is a click.
+3. A plugin reads the file from disk. Text that is not saved yet is not sent.
+4. Text in a plugin's block is in the window's font, in one colour. A reply would read better
+   in the code font, with a colour for the status.
+
+Not in this kit yet: a history of replies, switching between sets of values (test, live),
+sending files, cookies kept between requests.
+
 ## Not in this design
 
 - Tickets and agents. They come later and need only what is already here: a terminal block,
@@ -469,6 +522,7 @@ that matter, and is tried by hand before the next begins.
     `tsx {file}` for the other three; format is `prettier --write {file}`. Each of these tools is
     looked for in the project's `node_modules/.bin` first.
 12. API tester kit.
+    **Done**, with no change inside the core: see "The API tester kit" above.
 13. Database explorer kit.
 14. Music by code kit.
 

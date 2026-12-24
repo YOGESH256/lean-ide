@@ -1,0 +1,11 @@
+{
+  "name": "JSON",
+  "id": "json",
+  "files": [".json"],
+
+  "strings": ["\""],
+  "keywords": ["true", "false", "null"],
+
+  "indent": 2,
+  "indent_after": ["{", "["]
+}
