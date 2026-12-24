@@ -64,6 +64,22 @@ fn the_shells_list_of_folders_is_found_between_the_marks() {
     // A shell that prints the command it was given first: the command is not the answer.
     assert_eq!(path_between_marks("+ printf '__LEAN_PATH__%s__LEAN_PATH__' x\n__LEAN_PATH__/opt/bin:/bin__LEAN_PATH__"), Some("/opt/bin:/bin".to_string()));
     assert_eq!(path_between_marks("printf '__LEAN_PATH__%s__LEAN_PATH__' $PATH"), None);
+    // A list is taken as the shell wrote it, also when its first entry is not a whole path.
+    assert_eq!(path_between_marks("__LEAN_PATH__~/.local/bin:/opt/homebrew/bin__LEAN_PATH__"), Some("~/.local/bin:/opt/homebrew/bin".to_string()));
+    assert_eq!(path_between_marks("__LEAN_PATH__.:/usr/bin__LEAN_PATH__"), Some(".:/usr/bin".to_string()));
+    assert_eq!(path_between_marks("__LEAN_PATH__:/usr/bin__LEAN_PATH__"), Some(":/usr/bin".to_string()));
+}
+
+#[test]
+fn only_a_list_that_nobody_added_to_is_replaced_by_the_shells() {
+    // What the Dock gives an app.
+    assert!(is_bare("/usr/bin:/bin:/usr/sbin:/sbin"));
+    assert!(is_bare("/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin"));
+    assert!(is_bare(""));
+    // Started from a terminal: the list has what the person switched on there, and stays.
+    assert!(!is_bare("/Users/me/miniconda3/envs/work/bin:/usr/bin:/bin"));
+    assert!(!is_bare("/Users/me/.nvm/versions/node/v18.0.0/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"));
+    assert!(!is_bare("/opt/homebrew/bin:/usr/bin:/bin"));
 }
 
 #[cfg(unix)]
@@ -80,9 +96,33 @@ fn a_shell_is_asked_for_its_list_and_one_that_hangs_is_not_waited_for() {
     assert_eq!(shell_path(&stuck.to_string_lossy(), Duration::from_millis(300)), None);
     assert!(before.elapsed() < Duration::from_secs(3), "waited {:?}", before.elapsed());
     std::fs::remove_file(&stuck).unwrap();
-    // One that answers without the list, and one that does not exist, give nothing either.
-    assert_eq!(shell_path("/bin/echo", Duration::from_secs(5)), None);
+    // One that answers without the list gives nothing, and at once, not after the full wait.
+    let before = Instant::now();
+    assert_eq!(shell_path("/bin/echo", Duration::from_secs(8)), None);
+    assert!(before.elapsed() < Duration::from_secs(4), "waited {:?}", before.elapsed());
     assert_eq!(shell_path("/no/such/shell", Duration::from_secs(1)), None);
+
+    // A start-up file that leaves a program running, which holds the output open: the list is
+    // taken as soon as it is there, and that program is not left behind. The script notes the
+    // program's number, so that exactly that program can be looked for afterwards.
+    let leaves = std::env::temp_dir().join(format!("lean-leaving-shell-{}", std::process::id()));
+    let number = std::env::temp_dir().join(format!("lean-left-program-{}", std::process::id()));
+    std::fs::write(&leaves, format!("#!/bin/sh\nsleep 41 &\necho $! > '{}'\nprintf '__LEAN_PATH__/from/the/shell:/bin__LEAN_PATH__'\n", number.display())).unwrap();
+    std::fs::set_permissions(&leaves, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = Instant::now();
+    assert_eq!(shell_path(&leaves.to_string_lossy(), Duration::from_secs(8)), Some("/from/the/shell:/bin".to_string()));
+    assert!(before.elapsed() < Duration::from_secs(4), "waited {:?}", before.elapsed());
+    let left = std::fs::read_to_string(&number).unwrap().trim().to_string();
+    assert!(left.parse::<u32>().is_ok(), "the script did not note its program: {left:?}");
+    // Being ended takes a moment on a busy machine; being left running would last 41 seconds.
+    let alive = || std::process::Command::new("kill").args(["-0", &left]).stderr(std::process::Stdio::null()).status().is_ok_and(|status| status.success());
+    let gone = (0..30).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        !alive()
+    });
+    assert!(gone, "the program a start-up file started was left running");
+    std::fs::remove_file(&number).unwrap();
+    std::fs::remove_file(&leaves).unwrap();
 }
 
 #[test]

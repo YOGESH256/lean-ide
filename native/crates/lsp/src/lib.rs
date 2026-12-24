@@ -50,6 +50,9 @@ pub struct Diagnostic {
 pub enum Event {
     /// The complete, current list of problems for one file (replaces the previous list).
     Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
+    /// The server's output has ended: the server is gone (it was stopped, or it could not
+    /// run at all, such as a script whose own interpreter is not found).
+    Stopped,
 }
 
 /// The id of our `initialize` request; its reply means the server is ready.
@@ -254,6 +257,7 @@ fn read_loop(mut stdout: impl Read, writer: Arc<Mutex<Writer>>, on_event: impl F
             }
         }
     }
+    on_event(Event::Stopped);
 }
 
 /// Deals with one message from the server.

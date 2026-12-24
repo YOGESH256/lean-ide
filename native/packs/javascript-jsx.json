@@ -30,7 +30,7 @@
 
   "server": "typescript-language-server --stdio",
   "commands": {
-    "run": "node {file}",
+    "run": "tsx {file}",
     "format": "prettier --write {file}"
   }
 }

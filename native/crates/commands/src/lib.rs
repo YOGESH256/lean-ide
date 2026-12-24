@@ -140,27 +140,51 @@ pub fn find_program(name: &str, root: &Path) -> Option<PathBuf> {
 
 /// The folders the user's own shell searches for programs, once they have been read.
 static SHELL_PATH: OnceLock<OsString> = OnceLock::new();
+/// Whether it has been settled where programs are looked for (see `adopt_shell_path`).
+static PATH_IS_SETTLED: AtomicBool = AtomicBool::new(false);
 
-/// Where programs are looked for: the list of the user's shell when it has been read (see
+/// Where programs are looked for: the list of the user's shell when it was read (see
 /// `adopt_shell_path`), else the list this app was started with. Programs that are started get
 /// the same list, so that what they start in turn is found too.
 pub fn search_path() -> Option<OsString> {
     SHELL_PATH.get().cloned().or_else(|| std::env::var_os("PATH"))
 }
 
-/// Reads the folders the user's shell searches for programs, and uses them from then on.
+/// Whether `adopt_shell_path` has finished, whatever came of it. Until then a program that is
+/// "not found" may only be not found yet: whoever would give up on it for good should wait.
+pub fn path_is_settled() -> bool {
+    PATH_IS_SETTLED.load(Ordering::SeqCst)
+}
+
+/// Settles where programs are looked for. Call it once at the start, from a thread of its own.
 ///
-/// An app started from the Dock or the Finder is given a short list (`/usr/bin:/bin`...), not
-/// the one the user's shell builds in its start-up files. Without this, `node`, `ruff` or a
-/// language server installed there "is not found" although it works in the terminal. Asking
-/// the shell takes a moment (it runs its start-up files), so call this from a thread of its
-/// own. Returns false when the shell did not answer; the app's own list then stays in use.
+/// An app started from the Dock or the Finder is given a short list of folders
+/// (`/usr/bin:/bin`...), not the one the user's shell builds in its start-up files. Without
+/// more, `node`, `ruff` or a language server installed there "is not found" although it works
+/// in the terminal. So in that case the shell is asked for its list, which takes a moment (it
+/// runs its start-up files), and that list is used from then on.
+///
+/// An app started from a terminal already has the user's list, with whatever was switched on
+/// in that terminal (a Python environment, another version of Node). That list is the right
+/// one and is left alone; the shell is not even asked.
+///
+/// Returns whether the shell's list was taken.
 pub fn adopt_shell_path() -> bool {
-    let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".to_string());
-    match shell_path(&shell, Duration::from_secs(5)) {
-        Some(path) => SHELL_PATH.set(path.into()).is_ok(),
-        None => false,
-    }
+    let own = std::env::var("PATH").unwrap_or_default();
+    let adopted = is_bare(&own) && {
+        let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/sh".to_string());
+        shell_path(&shell, Duration::from_secs(5)).is_some_and(|path| SHELL_PATH.set(path.into()).is_ok())
+    };
+    PATH_IS_SETTLED.store(true, Ordering::SeqCst);
+    adopted
+}
+
+/// Whether a list of folders is only what the system itself gives an app: nothing a person or
+/// their shell added.
+fn is_bare(path: &str) -> bool {
+    const SYSTEM: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin"];
+    const SYSTEM_PARTS: &[&str] = &["/System/Cryptexes/", "/var/run/com.apple.security.cryptexd/", "/Library/Apple/"];
+    path.split(':').filter(|dir| !dir.is_empty()).all(|dir| SYSTEM.contains(&dir) || SYSTEM_PARTS.iter().any(|part| dir.starts_with(part)))
 }
 
 /// What marks the list in the shell's answer: start-up files may print anything around it.
@@ -170,43 +194,51 @@ const MARK: &str = "__LEAN_PATH__";
 /// when it does not answer in time or answers nothing usable.
 fn shell_path(shell: &str, patience: Duration) -> Option<String> {
     // A login, interactive shell: that is what reads the files in which people set their PATH.
-    let mut child = Command::new(shell)
-        .args(["-l", "-i", "-c", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut command = Command::new(shell);
+    command.args(["-l", "-i", "-c", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // A group of its own: whatever its start-up files start can then be ended with it, and an
+    // interactive shell does not take over a terminal that belongs to someone else.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn().ok()?;
+    let pid = child.id();
     let mut output = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = output.read_to_string(&mut text);
-        text
-    });
-    let deadline = Instant::now() + patience;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                // A start-up file that waits for something: not worth holding anything up for.
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+    let (found, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Read only until the list is there. Waiting for the end of the output could take
+        // for ever: a program left running by a start-up file keeps the output open.
+        let (mut text, mut utf8, mut bytes) = (String::new(), Utf8::default(), [0u8; 4096]);
+        while let Ok(n) = output.read(&mut bytes) {
+            if n == 0 {
+                break;
+            }
+            text.push_str(&utf8.push(&bytes[..n]));
+            if let Some(path) = path_between_marks(&text) {
+                let _ = found.send(path);
+                return;
             }
         }
-    }
-    path_between_marks(&reader.join().ok()?)
+        // The shell ended without the list: `found` is dropped, which says so at once.
+    });
+    let path = answer.recv_timeout(patience).ok();
+    // The shell has answered, or is given up on. Either way it is not left behind, and
+    // neither is anything its start-up files started.
+    #[cfg(unix)]
+    signal_group(pid, "-KILL");
+    let _ = child.kill();
+    let _ = child.wait();
+    path
 }
 
-/// The list between two marks in what the shell printed; None when it is not there. A shell
-/// may also print the command it was given (which has the marks in it, around `%s`), so the
-/// last marked piece that looks like a list of folders is the one.
+/// The list between two marks in what the shell printed; None when it is not there (yet). A
+/// shell may also print the command it was given, which has the marks in it around `%s`: that
+/// is not the answer. So the last marked piece that is a list is the one.
 fn path_between_marks(printed: &str) -> Option<String> {
     let pieces: Vec<&str> = printed.split(MARK).collect();
     // Between marks: every second piece, and never the last one (nothing closes it).
     let marked = pieces.iter().enumerate().filter(|(index, _)| index % 2 == 1 && index + 1 < pieces.len()).map(|(_, piece)| piece.trim());
-    marked.filter(|piece| piece.starts_with('/') && !piece.contains('\n')).last().map(String::from)
+    // Any text is taken as written: a list may well begin with `~/bin` or `.`.
+    marked.filter(|piece| !piece.is_empty() && *piece != "%s" && !piece.contains('\n')).last().map(String::from)
 }
 
 /// What a running command reports.

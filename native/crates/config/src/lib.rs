@@ -290,6 +290,8 @@ mod tests {
         assert_eq!(ts.indent, 2);
         assert_eq!(ts.commands.get("run").map(String::as_str), Some("tsx {file}"));
         assert_eq!(packs.for_path(Path::new("/x/app.js")).unwrap().commands.get("run").map(String::as_str), Some("node {file}"));
+        // Node cannot run a file with tags in it; the same tool that runs TypeScript can.
+        assert_eq!(packs.for_path(Path::new("/x/View.jsx")).unwrap().commands.get("run").map(String::as_str), Some("tsx {file}"));
     }
 
     #[test]
