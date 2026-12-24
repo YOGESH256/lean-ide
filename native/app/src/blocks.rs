@@ -10,6 +10,7 @@ use crate::plugin_block::PluginArea;
 use crate::plugins::PluginHost;
 use crate::shell::Shell;
 use crate::sidebar::Sidebar;
+use crate::terminal::TerminalArea;
 use dock::Side;
 use gpui::{AnyView, App, Context, Entity, Subscription, Window};
 use std::path::PathBuf;
@@ -113,6 +114,7 @@ pub trait Block {
 pub const FILES: &str = "files";
 pub const EDITOR: &str = "editor";
 pub const OUTPUT: &str = "output";
+pub const TERMINAL: &str = "terminal";
 
 /// The file tree.
 pub struct FilesBlock(pub Entity<Sidebar>);
@@ -214,6 +216,46 @@ impl Block for OutputBlock {
     fn focus(&self, window: &mut Window, cx: &mut App) {
         let focus = self.0.read(cx).focus.clone();
         window.focus(&focus, cx);
+    }
+    fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
+        cx.observe(&self.0, |_, _, cx| cx.notify())
+    }
+}
+
+/// The user's shell.
+pub struct TerminalBlock(pub Entity<TerminalArea>);
+
+impl Block for TerminalBlock {
+    fn id(&self) -> &str {
+        TERMINAL
+    }
+    fn title(&self) -> &str {
+        "Terminal"
+    }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        // As a tab next to the output; without it, under the editor.
+        vec![(OUTPUT, Side::Center, None), (EDITOR, Side::Bottom, Some(220.0))]
+    }
+    /// A shell at its prompt is not "running": only a program it started and waits for.
+    fn is_running(&self, cx: &App) -> bool {
+        self.0.read(cx).is_busy()
+    }
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn command(&self, command: Command, _window: &mut Window, cx: &mut App) -> bool {
+        match command {
+            Command::Stop => self.0.update(cx, |area, cx| area.stop(cx)),
+            _ => false,
+        }
+    }
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.0.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+    /// The shell starts when the block is first on screen, not with the window.
+    fn wake(&self, cx: &mut App) {
+        self.0.update(cx, |area, cx| area.wake(cx));
     }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.0, |_, _, cx| cx.notify())

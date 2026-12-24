@@ -8,7 +8,7 @@
 //! name: while a drag is on, every group shows five drop areas (left, right, top, bottom and
 //! the middle, which means "become a tab here"). The new arrangement is saved to the template.
 
-use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, StatusItem, Tone};
+use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, StatusItem, TERMINAL, TerminalBlock, Tone};
 use crate::editor_area::EditorArea;
 use crate::hub::{self, Note};
 use crate::keys;
@@ -21,6 +21,7 @@ use crate::plugins::PluginHost;
 use crate::quiet::{Quiet, QuietFailure};
 use crate::run::{self, Lookup};
 use crate::sidebar::Sidebar;
+use crate::terminal::TerminalArea;
 use crate::theme::Theme;
 use crate::Quit;
 use config::{Choice, DEFAULT_FILE, Template};
@@ -240,10 +241,11 @@ impl Shell {
         }
         blocks.push(editor);
         blocks.push(Rc::new(OutputBlock(cx.new(OutputArea::new))));
+        blocks.push(Rc::new(TerminalBlock(cx.new(|cx| TerminalArea::new(root.clone(), cx)))));
 
         // Blocks from plugins: the user's own (~/.lean/plugins), then those the kit brings.
         // Each plugin has one program; it is started when one of its blocks is on screen.
-        let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string()];
+        let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string(), TERMINAL.to_string()];
         let mut plugin_problems = Vec::new();
         // The folder open in the window is a plugin's "project" only when the window is about
         // that folder: it shows files or an editor. A kit of its own kind (a to-do list) has no
