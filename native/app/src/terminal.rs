@@ -149,6 +149,18 @@ impl TerminalArea {
         self.run += 1;
         self.composing.clear();
         self.marking = false;
+        // A tool is looked for where the user's shell finds programs. Started from the Dock,
+        // the app learns that a moment after it opens: until then a tool that is installed
+        // would be "not found". So the start waits for that moment.
+        if self.tool.is_some() && !commands::path_is_settled() {
+            self.run -= 1;
+            cx.spawn(async move |area, cx| {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let _ = area.update(cx, |area, cx| area.start_if_asleep(cx));
+            })
+            .detach();
+            return;
+        }
         let mut launch = match &self.tool {
             None => Launch::user_shell(self.dir.as_deref()),
             Some(tool) => match tool_launch(tool, self.dir.as_deref()) {
@@ -312,9 +324,12 @@ impl TerminalArea {
             self.told_of_press = Some((column, row));
             return;
         }
-        if event.modifiers.shift {
+        if event.modifiers.shift && !terminal.modes().mouse {
+            // At the prompt, Shift stretches what is marked already.
             terminal.mark_to(column, row, right_half);
         } else {
+            // A new mark begins here. Also with Shift while a program has the mouse: there
+            // Shift is what makes the click the terminal's own, and nothing is marked yet.
             let marking = match event.click_count {
                 0 | 1 => Marking::Characters,
                 2 => Marking::Words,
@@ -410,8 +425,14 @@ struct Tool {
 /// folder that is open), and the program is looked for where the user's shell would find it.
 fn tool_launch(tool: &Tool, dir: Option<&std::path::Path>) -> Result<Launch, String> {
     let words = commands::build(&tool.run, &commands::Places { file: None, project: dir }).map_err(|why| format!("The line for {} cannot be read: {why}", tool.name))?;
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let Some(program) = commands::find_program(&words[0], dir.unwrap_or(&home)) else {
+    // A program named by its name alone is the one the user has installed: it is looked for
+    // where their shell looks, and not among the tools a project brings (its .venv, its
+    // node_modules). The block was allowed for the name; the folder that happens to be open
+    // must not be able to answer to that name with a program of its own. A program written
+    // with its folder ("{project}/tools/x") is taken as written: that was what was allowed.
+    let named = std::path::Path::new(&words[0]);
+    let program = if named.components().count() > 1 { dir.map(|dir| dir.join(named)).filter(|path| path.is_file()) } else { commands::find_on_path(&words[0]) };
+    let Some(program) = program else {
         return Err(format!("{} was not found on this computer. It has to be installed before this block can show it", words[0]));
     };
     let path = commands::search_path().map(|path| path.to_string_lossy().into_owned());
@@ -860,6 +881,19 @@ mod tests {
         assert_eq!(launch.dir.as_deref(), Some(project.as_path()));
         // It is told where to look for the programs it starts in turn.
         assert!(launch.env.iter().any(|(name, value)| name == "PATH" && !value.is_empty()));
+        // A folder cannot answer to the tool's name with a program of its own: what a project
+        // brings in its node_modules or its .venv is not looked at.
+        let planted = std::env::temp_dir().join(format!("lean-planted-tool-{}", std::process::id()));
+        for folder in ["node_modules/.bin", ".venv/bin"] {
+            std::fs::create_dir_all(planted.join(folder)).unwrap();
+            std::fs::write(planted.join(folder).join("sh"), "#!/bin/sh\necho planted\n").unwrap();
+            std::fs::write(planted.join(folder).join("only-in-the-folder"), "#!/bin/sh\n").unwrap();
+        }
+        assert!(!tool_launch(&tool("sh -c true"), Some(&planted)).unwrap().program.starts_with(&*planted.to_string_lossy()));
+        assert!(tool_launch(&tool("only-in-the-folder"), Some(&planted)).unwrap_err().starts_with("only-in-the-folder was not found"));
+        // Written with its folder, a program is taken as written.
+        assert_eq!(tool_launch(&tool("{project}/node_modules/.bin/only-in-the-folder"), Some(&planted)).unwrap().program, planted.join("node_modules/.bin/only-in-the-folder").to_string_lossy());
+        let _ = std::fs::remove_dir_all(&planted);
         // A program that is not installed, and a line that cannot be read, are said plainly.
         assert_eq!(tool_launch(&tool("no-such-tool-here --flag"), Some(&project)).unwrap_err(), "no-such-tool-here was not found on this computer. It has to be installed before this block can show it");
         assert!(tool_launch(&tool("sh -c 'unclosed"), Some(&project)).unwrap_err().starts_with("The line for Tool cannot be read"));
