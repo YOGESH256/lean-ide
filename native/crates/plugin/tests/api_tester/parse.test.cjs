@@ -5,7 +5,10 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { parse, parseEnv, fill, ready, readable, sizeOf, why } = require("../../../../kits/api-tester/plugins/api/api.cjs");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { parse, parseEnv, fill, ready, follow, markOf, findFiles, layOut, readable, cut, wellFormed, sizeOf, why } = require("../../../../kits/api-tester/plugins/api/api.cjs");
 
 test("a file with several requests is read as people write it", () => {
   const text = [
@@ -113,4 +116,92 @@ test("sizes and failures are said in plain words", () => {
   assert.equal(why({ cause: { code: "ENOTFOUND", hostname: "nope.invalid" } }, ""), "There is no server with that name: nope.invalid");
   assert.match(why({ cause: { code: "ECONNREFUSED" } }, ""), /^Nothing answers at that address/);
   assert.equal(why(new TypeError("Request with GET/HEAD method cannot have body."), ""), "Could not send: Request with GET/HEAD method cannot have body.");
+});
+
+test("what stands after a body is not sent with it", () => {
+  const { requests } = parse('GET https://a.example/users\n\n# next: make a user\n### Make a user\nPOST https://a.example/users\n\n{ "a": 1 }\n\n// done\n\n');
+  // A note under a request that has no body does not become its body.
+  assert.equal(requests[0].body, "");
+  assert.equal(requests[1].body, '{ "a": 1 }');
+  // Inside a body a line that looks like a note stays: it may be part of what is sent.
+  assert.equal(parse("POST x.example\n\nline one\n# not a note\nline two\n").requests[0].body, "line one\n# not a note\nline two");
+});
+
+test("an address is taken whole, also with a space in it", () => {
+  const spaced = parse("GET https://api.example.com/search?q=hello world").requests[0];
+  assert.equal(spaced.url, "https://api.example.com/search?q=hello world");
+  assert.equal(ready(spaced, {}).url, "https://api.example.com/search?q=hello%20world");
+  assert.equal(parse("GET https://api.example.com/a b HTTP/1.1").requests[0].url, "https://api.example.com/a b");
+  assert.deepEqual([parse("delete example.com/x HTTP/2").requests[0].method, parse("delete example.com/x HTTP/2").requests[0].url], ["DELETE", "example.com/x"]);
+});
+
+test("the picked request is followed when its file changes, and never swapped for another", () => {
+  const list = (text) => parse(text).requests;
+  const before = list("### List\nGET a.example/users\n### Delete\nDELETE a.example/users/1\n");
+  const picked = { number: 0, mark: markOf(before[0]), count: 2 };
+  assert.equal(follow(picked, before), 0);
+  // A request pasted above it: it is found one further down. The new one is not taken for it.
+  assert.equal(follow(picked, list("### Wipe\nDELETE a.example/users/all\n### List\nGET a.example/users\n### Delete\nDELETE a.example/users/1\n")), 1);
+  // Changed where it stands, with as many requests as before: it is still the one.
+  assert.equal(follow(picked, list("### List\nGET a.example/users?page=2\n### Delete\nDELETE a.example/users/1\n")), 0);
+  // Gone, and another request stands in its place: that cannot be told, so nothing is picked.
+  assert.equal(follow(picked, list("### Wipe\nDELETE a.example/users/all\n")), -1);
+  assert.equal(follow(picked, []), -1);
+});
+
+test("JSON is laid out without changing a single value", () => {
+  const sent = '{"id": 12345678901234567890, "price": 1.0, "2": "b", "1": "a", "1": "again", "empty": {}, "none": [ ], "text": "a {b}, [c]: \\"d\\" \\\\", "list": [1, {"x": null}]}';
+  assert.deepEqual(layOut(sent).split("\n"), [
+    "{",
+    '  "id": 12345678901234567890,',
+    '  "price": 1.0,',
+    '  "2": "b",',
+    '  "1": "a",',
+    '  "1": "again",',
+    '  "empty": {},',
+    '  "none": [],',
+    '  "text": "a {b}, [c]: \\"d\\" \\\\",',
+    '  "list": [',
+    "    1,",
+    "    {",
+    '      "x": null',
+    "    }",
+    "  ]",
+    "}",
+  ]);
+  assert.deepEqual(readable(Buffer.from('{"id":12345678901234567890,"price":1.0}'), "application/json").lines, ["{", '  "id": 12345678901234567890,', '  "price": 1.0', "}"]);
+  assert.deepEqual([layOut("[]"), layOut("{}"), layOut("7"), layOut('"x"')], ["[]", "{}", "7", '"x"']);
+});
+
+test("text is cut between characters, and a reply cut short is still text", () => {
+  assert.deepEqual([cut("ab😀cd", 3), cut("ab😀cd", 4), cut("abc", 10)], ["ab", "ab😀", "abc"]);
+  assert.equal(wellFormed("a\ud83d"), "a\ufffd");
+  assert.equal(wellFormed("a😀b"), "a😀b");
+  // Only the first bytes of a reply were read, and they end in the middle of a letter.
+  const bytes = Buffer.from("café");
+  assert.deepEqual(readable(bytes.subarray(0, bytes.length - 1), "text/plain", true).lines, ["caf"]);
+  // A whole reply that ends like that is not text.
+  assert.equal(readable(bytes.subarray(0, bytes.length - 1), "text/plain").lines, null);
+  // A name for the letters that nobody knows: read as the usual ones.
+  assert.deepEqual(readable(Buffer.from("héllo"), "text/plain; charset=no-such-letters").lines, ["héllo"]);
+});
+
+test("request files near the top are found first, and a search cut short says so", () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lean-api-find-")));
+  const put = (name) => {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    fs.writeFileSync(path.join(root, name), "GET example.com\n");
+  };
+  for (const name of ["users.http", "a/b/c/deep.rest", "assets/readme.txt", "node_modules/pkg/x.http", ".hidden/x.http", "a/b/c/d/e/f/too-deep.http"]) put(name);
+  assert.deepEqual(findFiles(root), { found: [path.join(root, "users.http"), path.join(root, "a/b/c/deep.rest")], cutShort: false });
+  // A file that must be in the list is, wherever it is; one that does not exist is not.
+  assert.deepEqual(findFiles(root, [path.join(root, ".hidden/x.http"), null, path.join(root, "gone.http")]).found.slice(2), [path.join(root, ".hidden/x.http")]);
+  // Very many folders: not all are looked into, the file at the top is found all the same,
+  // and the search says that it stopped.
+  for (let number = 0; number < 2100; number++) fs.mkdirSync(path.join(root, "assets", `folder-${number}`));
+  const cutShort = findFiles(root);
+  assert.equal(cutShort.found[0], path.join(root, "users.http"));
+  assert.equal(cutShort.cutShort, true);
+  assert.deepEqual(findFiles(null), { found: [], cutShort: false });
+  fs.rmSync(root, { recursive: true, force: true });
 });

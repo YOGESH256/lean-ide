@@ -390,9 +390,17 @@ api-tester/
 - **The requests block** lists every request of every `.http` file. A click picks one and opens
   its file at that line. A name typed at the top makes a new file.
 - **The reply block** has Send. It sends the picked request as it is in its file on disk, and
-  shows the status, the time it took, the size, and the body (JSON laid out one field per
-  line) or the headers. "Open in the editor" puts the whole reply into the editor block.
+  shows the status, the time it took, the size, and the body or the headers. JSON is laid out
+  one field per line by adding spaces only: every number and every name stays as the server
+  wrote it. "Open in the editor" puts the whole reply into the editor block, each reply in a
+  file of its own.
 - Nothing is sent until Send is pressed. A server gets 30 seconds; a reply is read up to 10 MB.
+- **Send never sends a request nobody picked.** When a file changes, the picked request is
+  looked for again (it may have moved down because one was pasted above it). If it cannot be
+  found, nothing is picked and the block asks for a pick; the first request of the file is
+  not taken in its place.
+- What stands after a body (empty lines, notes that start with `#` or `//`) is not sent with
+  it. An address is taken whole up to the end of its line, also with a space in it.
 
 What it showed about the core. Nothing had to change, but four things were worked around, and
 each is a possible addition to the plugin messages, to be decided when a second kit wants it:
