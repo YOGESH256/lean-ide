@@ -70,13 +70,8 @@ fn main() {
     application().run(move |cx: &mut App| {
         cx.set_global(theme::Theme::for_appearance(cx.window_appearance()));
 
-        // Languages come from pack files: the built-in ones, then the user's in ~/.lean/packs.
-        let user_packs = config::user_dir().map(|dir| dir.join("packs"));
-        let (packs, pack_problems) = config::Packs::load(user_packs.as_deref());
-        for problem in &pack_problems {
-            eprintln!("editor: {problem}");
-        }
-        cx.set_global(packs::PackStore(packs));
+        // Until the window has loaded the languages of its kit, there are only the built-in ones.
+        cx.set_global(packs::PackStore(config::Packs::load(None).0));
         // The board on which blocks leave notes for each other.
         hub::init(cx);
 
@@ -96,7 +91,7 @@ fn main() {
         });
         menus::init(cx);
         // The window fills in the Template menu as soon as it knows which templates there are.
-        menus::set(&[], config::DEFAULT_FILE, cx);
+        menus::set(&[], config::DEFAULT_FILE, &[], cx);
 
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {
@@ -112,14 +107,7 @@ fn main() {
         };
         let Start { root, tab } = start;
         cx.open_window(options, move |window, cx| {
-            cx.new(|cx| {
-                let mut shell = shell::Shell::new(root, tab, window, cx);
-                // A pack file that could not be used is said in the window, not only in the log.
-                if let Some(problem) = pack_problems.first() {
-                    shell.show(problem.clone(), true, cx);
-                }
-                shell
-            })
+            cx.new(|cx| shell::Shell::new(root, tab, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);

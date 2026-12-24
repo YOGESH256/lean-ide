@@ -4,7 +4,9 @@ A plugin is an ordinary program. It never draws anything. It reads one JSON mess
 from its input (what the person did) and writes one JSON message per line to its output (what
 to show). The editor does the drawing.
 
-The tasks are kept in a plain text file, todo.txt, in the project folder:
+The tasks are kept in a plain text file, todo.txt. As a panel next to code it is the list of
+that project, in the project's folder. As an app of its own it is one list, in the folder the
+editor gives this plugin for what it wants to keep:
 
     [ ] Buy milk
     [x] Call Ravi
@@ -15,7 +17,8 @@ import os
 import sys
 
 tasks = []  # each task is {"text": "Buy milk", "done": False}
-file = None  # where the tasks are kept; None until the editor says which project is open
+file = None  # where the tasks are kept; None until the editor has said where
+trouble = ""  # why the list could not be saved, when it could not
 
 
 def say(message):
@@ -37,13 +40,19 @@ def load():
 
 
 def save():
+    global trouble
+    trouble = ""
     if not file:
         return
-    # Written next to the file and then moved over it, so the file is never half written.
-    with open(file + ".tmp", "w", encoding="utf-8") as out:
-        for task in tasks:
-            out.write(("[x] " if task["done"] else "[ ] ") + task["text"] + "\n")
-    os.replace(file + ".tmp", file)
+    try:
+        # Written next to the file and then moved over it, so the file is never half written.
+        with open(file + ".tmp", "w", encoding="utf-8") as out:
+            for task in tasks:
+                out.write(("[x] " if task["done"] else "[ ] ") + task["text"] + "\n")
+        os.replace(file + ".tmp", file)
+    except OSError as problem:
+        # The list stays on screen; the status bar says that it is not on disk.
+        trouble = "Could not save the list: %s" % problem
 
 
 def show(empty_the_input=False):
@@ -61,7 +70,7 @@ def show(empty_the_input=False):
     if not tasks:
         shapes.append({"text": "Nothing to do. Type a task above and press Enter.", "quiet": True})
     say({"show": shapes})
-    say({"status": "%d task%s left" % (left, "" if left == 1 else "s") if tasks else ""})
+    say({"status": trouble or ("%d task%s left" % (left, "" if left == 1 else "s") if tasks else "")})
 
 
 def add(text):
@@ -79,8 +88,8 @@ for line in sys.stdin:
     kind = event.get("event")
     added = False
     if kind == "start":
-        project = event.get("project")
-        file = os.path.join(project, "todo.txt") if project else None
+        folder = event.get("project") or event.get("data")
+        file = os.path.join(folder, "todo.txt") if folder else None
         load()
     elif kind == "input" and event.get("id") == "new":
         added = add(event.get("text", ""))

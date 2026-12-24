@@ -278,6 +278,14 @@ impl EditorArea {
         cx.notify();
     }
 
+    /// The saved files that are open in tabs, the one in front last (so that opening them
+    /// again in this order leaves the same one in front).
+    pub fn open_files(&self, cx: &App) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = self.tabs.iter().enumerate().filter(|(index, _)| *index != self.active).filter_map(|(_, tab)| tab.editor.read(cx).path.clone()).collect();
+        files.extend(self.active_editor().and_then(|editor| editor.read(cx).path.clone()));
+        files
+    }
+
     /// Gives the keyboard to the active editor, or to the empty area when no tab is open.
     pub fn focus_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_editor() {

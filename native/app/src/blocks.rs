@@ -7,10 +7,12 @@
 use crate::editor_area::EditorArea;
 use crate::output::OutputArea;
 use crate::plugin_block::PluginArea;
+use crate::plugins::PluginHost;
 use crate::shell::Shell;
 use crate::sidebar::Sidebar;
 use dock::Side;
 use gpui::{AnyView, App, Context, Entity, Subscription, Window};
+use std::path::PathBuf;
 
 /// A command from a key or a menu, offered to the blocks in turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,12 +84,27 @@ pub trait Block {
     }
     /// Gives the block the keyboard.
     fn focus(&self, _window: &mut Window, _cx: &mut App) {}
-    /// Where the block goes in an arrangement that does not mention it (one saved before the
-    /// block existed): next to which block, on which side, and how large. None means a tab in
-    /// the first group.
-    fn home(&self) -> Option<(&'static str, Side, f32)> {
-        None
+    /// Where the block goes when it is put into an arrangement that does not have it: next to
+    /// which block, on which side, and how large (None: it shares the space). The first place
+    /// whose neighbour is on screen is taken; with none, the block becomes a tab in the first
+    /// group.
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        Vec::new()
     }
+    /// Whether the block has a program running that would be stopped if the block went away.
+    fn is_running(&self, _cx: &App) -> bool {
+        false
+    }
+    /// The block is on screen now (maybe for the first time): whatever it needs running to
+    /// have something to show may start.
+    fn wake(&self, _cx: &mut App) {}
+    /// The files this block has open, the one in front last. The window is built anew when the
+    /// kit changes; with this, what was open can be opened again afterwards.
+    fn open_files(&self, _cx: &App) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// Opens files again that `open_files` named before the window was built anew.
+    fn reopen(&self, _files: &[PathBuf], _window: &mut Window, _cx: &mut App) {}
     /// Makes the shell redraw its bars whenever this block changes.
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription;
 }
@@ -107,6 +124,9 @@ impl Block for FilesBlock {
     fn title(&self) -> &str {
         "Files"
     }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        vec![(EDITOR, Side::Left, Some(240.0)), (OUTPUT, Side::Left, Some(240.0))]
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }
@@ -125,6 +145,9 @@ impl Block for EditorBlock {
     fn title(&self) -> &str {
         "Editor"
     }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        vec![(OUTPUT, Side::Top, None), (FILES, Side::Right, None)]
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }
@@ -139,6 +162,16 @@ impl Block for EditorBlock {
     }
     fn command(&self, command: Command, window: &mut Window, cx: &mut App) -> bool {
         self.0.update(cx, |area, cx| area.command(command, window, cx))
+    }
+    fn open_files(&self, cx: &App) -> Vec<PathBuf> {
+        self.0.read(cx).open_files(cx)
+    }
+    fn reopen(&self, files: &[PathBuf], window: &mut Window, cx: &mut App) {
+        self.0.update(cx, |area, cx| {
+            for file in files {
+                area.open_path(file.clone(), window, cx);
+            }
+        });
     }
     fn focus(&self, window: &mut Window, cx: &mut App) {
         self.0.update(cx, |area, cx| area.focus_now(window, cx));
@@ -158,9 +191,12 @@ impl Block for OutputBlock {
     fn title(&self) -> &str {
         "Output"
     }
-    fn home(&self) -> Option<(&'static str, Side, f32)> {
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
         // Under the editor, as in the built-in template; never in the file tree's narrow column.
-        Some((EDITOR, Side::Bottom, 200.0))
+        vec![(EDITOR, Side::Bottom, Some(200.0))]
+    }
+    fn is_running(&self, cx: &App) -> bool {
+        self.0.read(cx).is_running()
     }
     fn view(&self) -> AnyView {
         self.0.clone().into()
@@ -187,6 +223,8 @@ impl Block for OutputBlock {
 /// A block that a plugin fills. The plugin's program says what to show; the shell draws it.
 pub struct PluginBlock {
     pub area: Entity<PluginArea>,
+    /// The plugin's program, shared by all blocks of that plugin.
+    pub host: Entity<PluginHost>,
     /// The name templates use for the block, from the plugin's description.
     pub id: String,
     /// The name people see on its tab.
@@ -210,6 +248,9 @@ impl Block for PluginBlock {
     fn focus(&self, window: &mut Window, cx: &mut App) {
         let focus = self.area.read(cx).focus.clone();
         window.focus(&focus, cx);
+    }
+    fn wake(&self, cx: &mut App) {
+        self.host.update(cx, |host, cx| host.wake(cx));
     }
     fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
         cx.observe(&self.area, |_, _, cx| cx.notify())

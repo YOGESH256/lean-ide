@@ -94,8 +94,10 @@ fn input_ids<'a>(shapes: &'a [Shape], found: &mut Vec<&'a Id>) {
 /// What the shell says to a plugin. One JSON object per line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToPlugin {
-    /// The plugin's block is on screen for the first time: say what to show.
-    Start { block: String, project: Option<String> },
+    /// The plugin's block is on screen for the first time: say what to show. `project` is the
+    /// folder the window has open, when the window is about a folder at all (it shows files or
+    /// an editor). `data` is a folder that belongs to this plugin, for what it wants to keep.
+    Start { block: String, project: Option<String>, data: Option<String> },
     /// A button, a list item or a table row was clicked. `row` is the row's number in its
     /// table, counted from 0. `inputs` is what every input of the block holds at that moment,
     /// by the input's id: a button can so act on a form.
@@ -112,7 +114,7 @@ impl ToPlugin {
     /// The message as one line of JSON, without the line end.
     pub fn to_line(&self) -> String {
         let value = match self {
-            ToPlugin::Start { block, project } => json!({ "event": "start", "block": block, "project": project }),
+            ToPlugin::Start { block, project, data } => json!({ "event": "start", "block": block, "project": project, "data": data }),
             ToPlugin::Click { id, row, inputs } => {
                 // The inputs go by their ids as text: { "new": "Call Ravi", "7": "x" }.
                 let inputs: serde_json::Map<String, Value> = inputs.iter().map(|(id, text)| (id.to_string(), Value::from(text.as_str()))).collect();
@@ -186,8 +188,8 @@ mod tests {
     fn the_shell_writes_one_line_per_message() {
         // Read back as JSON, because the order of the fields inside a message means nothing.
         let sent = |message: ToPlugin| serde_json::from_str::<Value>(&message.to_line()).unwrap();
-        assert_eq!(sent(ToPlugin::Start { block: "todo".into(), project: Some("/p".into()) }), json!({ "event": "start", "block": "todo", "project": "/p" }));
-        assert_eq!(sent(ToPlugin::Start { block: "todo".into(), project: None }), json!({ "event": "start", "block": "todo", "project": null }));
+        assert_eq!(sent(ToPlugin::Start { block: "todo".into(), project: Some("/p".into()), data: Some("/d".into()) }), json!({ "event": "start", "block": "todo", "project": "/p", "data": "/d" }));
+        assert_eq!(sent(ToPlugin::Start { block: "todo".into(), project: None, data: None }), json!({ "event": "start", "block": "todo", "project": null, "data": null }));
         assert_eq!(sent(ToPlugin::Click { id: Id::number(1), row: None, inputs: vec![] }), json!({ "event": "click", "id": 1, "inputs": {} }));
         assert_eq!(
             sent(ToPlugin::Click { id: Id::text("add"), row: None, inputs: vec![(Id::text("new"), "Call Ravi".into()), (Id::number(7), "x".into())] }),

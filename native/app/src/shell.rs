@@ -12,8 +12,9 @@ use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTP
 use crate::editor_area::EditorArea;
 use crate::hub::{self, Note};
 use crate::keys;
-use crate::menus;
+use crate::menus::{self, BlockLine};
 use crate::output::OutputArea;
+use crate::packs::PackStore;
 use crate::paths::display_name;
 use crate::plugin_block::PluginArea;
 use crate::plugins::PluginHost;
@@ -31,6 +32,13 @@ use gpui::{
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
+
+/// What was open in each block before the window was built anew for another kit, by the
+/// block's name. Coming back to a kit that has the block opens it again.
+#[derive(Default)]
+struct OpenBefore(std::collections::HashMap<String, Vec<PathBuf>>);
+
+impl gpui::Global for OpenBefore {}
 
 /// A one-off line in the status bar from the shell itself, cleared when a block changes.
 struct Message {
@@ -82,13 +90,24 @@ pub struct Shell {
     template_file_is_broken: bool,
     /// The user's own folder (`~/.lean`); None when there is no home folder.
     user_dir: Option<PathBuf>,
-    /// Where templates are kept (`~/.lean/templates`); None when there is no home folder.
+    /// What the window is now: a template of the code editor, by its file name, or an installed
+    /// kit, as `kits/<folder>`.
+    choice: String,
+    /// The folder that holds the template in use (`~/.lean/templates`, or the kit's folder);
+    /// None when there is no home folder.
     templates_dir: Option<PathBuf>,
-    /// The file of the template in use, inside the templates folder. It is read at the start,
-    /// followed while the app runs, and written when blocks are dragged.
+    /// The file of the template in use, inside that folder. It is read at the start, followed
+    /// while the app runs, and written when blocks are dragged.
     template_file: String,
-    /// The templates the Template menu lists right now.
+    /// Everything the window can be, as the Kit menu lists it right now.
     template_choices: Vec<Choice>,
+    /// The folder of the kit in use was taken away. The window goes back to the code editor as
+    /// soon as that is possible (unsaved work holds it up); until then nothing is saved.
+    kit_gone: bool,
+    /// For a block taken off the screen from the Blocks menu: the arrangement just before, and
+    /// just after. When the block is put back and nothing else has changed, it gets its old
+    /// place exactly.
+    before_hiding: std::collections::HashMap<String, (dock::Layout, dock::Layout)>,
     /// Runs what the template says should run by itself ("on save: format"), out of sight.
     quiet: Entity<Quiet>,
     /// Where the template's picture should be on disk (also when it is not there yet), and its
@@ -125,10 +144,7 @@ impl Shell {
             cx.observe_window_appearance(window, |shell, window, cx| shell.apply_look(window, cx)),
             // A block asks to be in front (it has something new to show).
             cx.subscribe(&hub::hub(cx), |shell, _, note: &Note, cx| match note {
-                Note::ShowBlock(id) => {
-                    shell.template.layout.show(id);
-                    cx.notify();
-                }
+                Note::ShowBlock(id) => shell.bring_in(id, cx),
                 // Something happened that the template may have commands for.
                 Note::FileSaved(path) => shell.happened("save", &path.clone(), cx),
                 _ => {}
@@ -142,29 +158,104 @@ impl Shell {
         // The status bar says when one is running.
         subscriptions.push(cx.observe(&quiet, |_, _, cx| cx.notify()));
 
-        // The built-in blocks. (Which blocks, and where, will come from the template.)
+        // What the window is: the choice of an earlier run when it is still there, else the
+        // code editor with the default template. A choice is a template of the code editor
+        // (by its file name) or an installed kit (`kits/<folder>`).
+        let user_dir = config::user_dir();
+        let is_there = |choice: &String| {
+            user_dir.as_ref().is_some_and(|dir| {
+                let (folder, file) = config::template_place(dir, choice);
+                folder.join(file).is_file()
+            })
+        };
+        let mut choice = config::remembered(user_dir.as_deref()).filter(is_there).unwrap_or_else(|| DEFAULT_FILE.to_string());
+        // Reads the template of a choice: where it is, the template itself (made usable), and
+        // what was wrong with its file. The stamp is taken before reading: a change that lands
+        // in between is seen at the next look.
+        let read = |choice: &str| {
+            let (templates_dir, template_file) = match &user_dir {
+                Some(dir) => {
+                    let (folder, file) = config::template_place(dir, choice);
+                    (Some(folder), file)
+                }
+                None => (None, choice.to_string()),
+            };
+            let stamp = file_stamp(templates_dir.as_deref(), &template_file);
+            let (mut template, problem) = Template::load(templates_dir.as_deref(), &template_file);
+            complete(&mut template);
+            (templates_dir, template_file, stamp, template, problem)
+        };
+        let mut was_read = read(&choice);
+        // A file was named when the app was started: that is a wish for the code editor. A kit
+        // that does not show the editor steps aside for this run. It stays the noted choice,
+        // so a start without a file opens the kit again.
+        let a_file_was_named = first_tab.as_ref().is_some_and(|(_, path)| path.is_some());
+        if a_file_was_named && config::kit_of(&choice).is_some() && !was_read.3.layout.contains(EDITOR) {
+            choice = DEFAULT_FILE.to_string();
+            was_read = read(&choice);
+        }
+        let (templates_dir, template_file, template_stamp, mut template, problem) = was_read;
+        let template_file_is_broken = problem.is_some();
+        let kit_dir = user_dir.as_ref().and_then(|dir| config::kit_folder(dir, &choice));
+
+        // Languages: the built-in packs, then the user's own, then those the kit brings.
+        let pack_dirs: Vec<PathBuf> = [user_dir.as_ref().map(|dir| dir.join("packs")), kit_dir.as_ref().map(|dir| dir.join("packs"))].into_iter().flatten().collect();
+        let (packs, pack_problems) = config::Packs::load_from(&pack_dirs);
+        cx.set_global(PackStore(packs));
+
+        // The blocks that come with the shell. Which of them are on screen is for the
+        // template to say: a block it does not name is not shown.
         let mut blocks: Vec<Rc<dyn Block>> = Vec::new();
         if let Some(root) = &root {
             let tree = cx.new(|cx| Sidebar::new(root.clone(), window, cx));
             blocks.push(Rc::new(FilesBlock(tree)));
         }
         let area = cx.new(|cx| EditorArea::new(root.clone(), window, cx));
-        if let Some((text, path)) = first_tab {
+        let editor = Rc::new(EditorBlock(area.clone()));
+        // A file named at the start is shown, also by a template that had the editor taken off
+        // the screen. Otherwise a window that is not showing the editor opens nothing in it.
+        if a_file_was_named {
+            put_in(&mut template.layout, editor.as_ref());
+        }
+        if let Some((text, path)) = first_tab
+            && template.layout.contains(EDITOR)
+        {
             area.update(cx, |area, cx| area.add_tab(&text, path, window, cx));
         }
-        blocks.push(Rc::new(EditorBlock(area)));
+        blocks.push(editor);
         blocks.push(Rc::new(OutputBlock(cx.new(OutputArea::new))));
 
-        // Blocks from plugins: every folder in ~/.lean/plugins with a plugin.json. One program
-        // is started per plugin, and each of its blocks is drawn from what that program says.
-        let plugins_dir = config::user_dir().map(|dir| dir.join("plugins"));
-        let (plugins, plugin_problems) = plugin::find(plugins_dir.as_deref(), &[FILES, EDITOR, OUTPUT]);
-        for found in plugins {
-            let infos = found.manifest.blocks.clone();
-            let host = cx.new(|cx| PluginHost::new(found, root.clone(), cx));
-            for info in infos {
-                let area = cx.new(|cx| PluginArea::new(host.clone(), &info.id, cx));
-                blocks.push(Rc::new(PluginBlock { area, id: info.id, title: info.title }));
+        // Blocks from plugins: the user's own (~/.lean/plugins), then those the kit brings.
+        // Each plugin has one program; it is started when one of its blocks is on screen.
+        let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string()];
+        let mut plugin_problems = Vec::new();
+        // The folder open in the window is a plugin's "project" only when the window is about
+        // that folder: it shows files or an editor. A kit of its own kind (a to-do list) has no
+        // project; what its plugins keep goes into a folder of their own.
+        let project = root.clone().filter(|_| template.layout.contains(EDITOR) || template.layout.contains(FILES));
+        let plugin_dirs = [user_dir.as_ref().map(|dir| dir.join("plugins")), kit_dir.as_ref().map(|dir| dir.join("plugins"))];
+        for dir in plugin_dirs.into_iter().flatten() {
+            let (plugins, problems) = plugin::find(Some(&dir), &taken.iter().map(String::as_str).collect::<Vec<_>>());
+            plugin_problems.extend(problems);
+            for found in plugins {
+                let infos = found.manifest.blocks.clone();
+                let data = user_dir.as_ref().map(|dir| dir.join("data").join(&found.manifest.name));
+                let host = cx.new(|cx| PluginHost::new(found, project.clone(), data, cx));
+                for info in infos {
+                    taken.push(info.id.clone());
+                    let area = cx.new(|cx| PluginArea::new(host.clone(), &info.id, cx));
+                    blocks.push(Rc::new(PluginBlock { area, host: host.clone(), id: info.id, title: info.title }));
+                }
+            }
+        }
+
+        // Files that were open before the kit was changed are opened again, in the blocks
+        // that are on screen here.
+        let before = cx.try_global::<OpenBefore>().map(|before| before.0.clone()).unwrap_or_default();
+        for block in &blocks {
+            if let Some(files) = before.get(block.id()).filter(|files| !files.is_empty() && template.layout.contains(block.id())) {
+                block.reopen(files, window, cx);
+                cx.global_mut::<OpenBefore>().0.remove(block.id());
             }
         }
 
@@ -172,28 +263,18 @@ impl Shell {
             subscriptions.push(block.watch(cx));
         }
         let focus = cx.focus_handle();
-        match blocks.iter().find(|b| b.id() == EDITOR).or(blocks.first()) {
+        // The keyboard goes to the editor when it is on screen, else to the first block that is.
+        let shown = |id: &str| template.layout.contains(id);
+        match blocks.iter().find(|b| b.id() == EDITOR && shown(EDITOR)).or(blocks.iter().find(|b| shown(b.id()))) {
             Some(block) => block.focus(window, cx),
             None => window.focus(&focus, cx),
         }
 
-        // The arrangement comes from the template: the user's own file, else the built-in one.
-        let user_dir = config::user_dir();
-        let templates_dir = user_dir.as_ref().map(|dir| dir.join("templates"));
-        // The template chosen in an earlier run, when its file is still there; else the default.
-        let template_file = config::remembered(user_dir.as_deref())
-            .filter(|file| templates_dir.as_ref().is_some_and(|dir| dir.join(file).is_file()))
-            .unwrap_or_else(|| DEFAULT_FILE.to_string());
-        // The stamp is taken before reading: a change that lands in between is seen at the
-        // next look.
-        let template_stamp = file_stamp(templates_dir.as_deref(), &template_file);
-        let (mut template, problem) = Template::load(templates_dir.as_deref(), &template_file);
-        let template_file_is_broken = problem.is_some();
-        complete(&mut template, &blocks);
         let message = problem
             .map(|text| format!("{text} (using the built-in template; changes are not saved)"))
             .or_else(|| skipped_settings(&template))
-            // A plugin that could not be used is left out, and named.
+            // A pack or a plugin that could not be used is left out, and named.
+            .or_else(|| pack_problems.first().cloned())
             .or_else(|| plugin_problems.first().cloned())
             .map(|text| Message { text, is_error: true });
 
@@ -219,10 +300,12 @@ impl Shell {
             }
             leave
         });
-        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, templates_dir, template_file, template_choices: Vec::new(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
         shell.apply_look(window, cx);
         shell.bind_keys(cx);
         shell.refresh_choices(cx);
+        shell.set_menus(cx);
+        shell.wake_shown(cx);
         shell
     }
 
@@ -317,6 +400,12 @@ impl Shell {
     /// Reads the template file again if it changed on disk since the shell last looked.
     /// A file with a mistake changes nothing on screen; the status bar says what is wrong.
     fn reload_template_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The kit in use was taken away and the window could not go back to the code editor
+        // yet (unsaved work, or a program still running): tried again at every look.
+        if self.kit_gone {
+            self.use_template(DEFAULT_FILE, window, cx);
+            return;
+        }
         // The stamp is taken before reading: a change that lands in between is seen next time.
         let stamp = file_stamp(self.templates_dir.as_deref(), &self.template_file);
         if stamp == self.template_stamp {
@@ -338,10 +427,19 @@ impl Shell {
             self.show(format!("{problem} (keeping what was there; changes are not saved)"), true, cx);
             return;
         }
-        // The chosen template's file is gone for good. Only the default template can do
+        // The file of what was chosen is gone for good. Only the default template can do
         // without a file (the built-in one stands in), so the default takes over.
-        if stamp.is_none() && self.template_file != DEFAULT_FILE {
-            let gone = std::mem::replace(&mut self.template_file, DEFAULT_FILE.to_string());
+        if stamp.is_none() && self.choice != DEFAULT_FILE {
+            let gone = self.choice.clone();
+            // A kit that was taken away: the window is built anew as the code editor, now or
+            // as soon as nothing stands in the way.
+            if config::kit_of(&gone).is_some() {
+                self.kit_gone = true;
+                self.use_template(DEFAULT_FILE, window, cx);
+                return;
+            }
+            self.choice = DEFAULT_FILE.to_string();
+            self.template_file = DEFAULT_FILE.to_string();
             self.template_stamp = file_stamp(self.templates_dir.as_deref(), DEFAULT_FILE);
             // When the default file has a mistake, this is the built-in template: the same as
             // starting with a broken default. Nothing is saved until that file is fixed.
@@ -361,13 +459,86 @@ impl Shell {
 
     /// Makes a template that was just read from the chosen file the one in use.
     fn take(&mut self, mut template: Template, window: &mut Window, cx: &mut Context<Self>) {
-        complete(&mut template, &self.blocks);
+        complete(&mut template);
         self.message = skipped_settings(&template).map(|text| Message { text, is_error: true });
         self.template = template;
         self.template_file_is_broken = false;
         self.apply_look(window, cx);
         self.bind_keys(cx);
+        self.wake_shown(cx);
         cx.notify();
+    }
+
+    // ---- which blocks are on screen ----
+
+    /// The blocks that are on screen: those the template's arrangement names.
+    fn shown(&self) -> impl Iterator<Item = &Rc<dyn Block>> {
+        self.blocks.iter().filter(|block| self.template.layout.contains(block.id()))
+    }
+
+    /// Lets every block that is on screen start what it needs (a plugin's program).
+    fn wake_shown(&mut self, cx: &mut Context<Self>) {
+        for block in self.shown().cloned().collect::<Vec<_>>() {
+            block.wake(cx);
+        }
+    }
+
+    /// A block has something to show and asks to be in front. One that is not on screen is
+    /// put there first: Output appears with the first program that is run.
+    fn bring_in(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(block) = self.block(id).cloned() else { return };
+        if !self.template.layout.contains(id) {
+            put_in(&mut self.template.layout, block.as_ref());
+            self.set_menus(cx);
+        }
+        self.template.layout.show(id);
+        block.wake(cx);
+        cx.notify();
+    }
+
+    /// The Blocks menu: puts a block on screen, or takes it off. The arrangement is saved.
+    pub fn toggle_block(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // As with a drag: read an edit to the file first, then change and save.
+        self.reload_template_if_changed(window, cx);
+        let Some(block) = self.block(id).cloned() else { return };
+        if self.template.layout.contains(id) {
+            // What is off the screen cannot be reached by Save or Stop, so nothing that still
+            // needs them goes there; and a window with no block at all would be a dead end.
+            let refusal = if self.shown().count() <= 1 {
+                Some(format!("{} is the only block on screen: it stays", block.title()))
+            } else if block.has_unsaved(cx) {
+                Some(format!("Save or close what is unsaved in {} before taking it off the screen", block.title()))
+            } else if block.is_running(cx) {
+                Some(format!("Stop the program in {} (Cmd+.) before taking it off the screen", block.title()))
+            } else {
+                None
+            };
+            if let Some(refusal) = refusal {
+                self.show(refusal, true, cx);
+                return;
+            }
+            let before = self.template.layout.clone();
+            self.template.layout.remove(id);
+            self.before_hiding.insert(id.to_string(), (before, self.template.layout.clone()));
+        } else {
+            // Back to exactly where it was, when nothing else was moved meanwhile; else to
+            // where such a block belongs.
+            match self.before_hiding.remove(id) {
+                Some((before, after)) if after == self.template.layout => self.template.layout = before,
+                _ => put_in(&mut self.template.layout, block.as_ref()),
+            }
+            self.template.layout.show(id);
+            block.wake(cx);
+        }
+        self.save_template(cx);
+        self.set_menus(cx);
+        cx.notify();
+    }
+
+    /// Puts the menu bar in place again: the Kit menu's check mark, and which blocks are shown.
+    fn set_menus(&mut self, cx: &mut Context<Self>) {
+        let blocks: Vec<BlockLine> = self.blocks.iter().map(|block| BlockLine { id: block.id().to_string(), title: block.title().to_string(), shown: self.template.layout.contains(block.id()) }).collect();
+        menus::set(&self.template_choices, &self.choice, &blocks, cx);
     }
 
     /// Binds the template's keys on top of the built-in ones. A key that cannot be bound is
@@ -382,7 +553,7 @@ impl Shell {
             };
             self.message = Some(Message { text, is_error: true });
         }
-        menus::set(&self.template_choices, &self.template_file, cx);
+        self.set_menus(cx);
     }
 
     /// Something happened to a file ("save"). The template may name commands to run then:
@@ -411,28 +582,66 @@ impl Shell {
         }
     }
 
-    /// A template was chosen from the menu: read its file and make the window follow it. From
-    /// then on, drags are saved to that file and edits to it are followed. A file that cannot
-    /// be used changes nothing; the status bar says why.
-    pub fn use_template(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if file == self.template_file && !self.template_file_is_broken {
+    /// Something was chosen from the Kit menu: a template of the code editor, or a kit.
+    ///
+    /// Between two templates of the code editor the window simply follows the other file: its
+    /// look and arrangement apply at once, drags are saved to it, and edits to it are followed.
+    /// A kit brings blocks and languages of its own, so for a kit the window is built anew,
+    /// and again when the kit is left. That closes the open files, so unsaved work stops it.
+    /// A choice that cannot be used changes nothing; the status bar says why.
+    pub fn use_template(&mut self, choice: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if choice == self.choice && !self.template_file_is_broken {
             return;
         }
-        let dir = self.templates_dir.clone();
+        let Some(user_dir) = self.user_dir.clone() else { return };
+        let (dir, file) = config::template_place(&user_dir, choice);
         // Only the default template may be without a file.
-        let is_there = dir.as_ref().is_some_and(|dir| dir.join(file).is_file());
-        if !is_there && file != DEFAULT_FILE {
-            self.show(format!("Template file {file} is not there any more"), true, cx);
+        if !dir.join(&file).is_file() && choice != DEFAULT_FILE {
+            self.show(format!("{choice} is not there any more"), true, cx);
             self.refresh_choices(cx);
             return;
         }
-        let stamp = file_stamp(dir.as_deref(), file);
-        let (template, problem) = Template::load(dir.as_deref(), file);
+        // Read before anything is given up for it: a choice with a mistake changes nothing.
+        let stamp = file_stamp(Some(&dir), &file);
+        let (template, problem) = Template::load(Some(&dir), &file);
         if let Some(problem) = problem {
-            self.show(format!("{problem} (template not changed)"), true, cx);
+            self.show(format!("{problem} (nothing was changed)"), true, cx);
             return;
         }
-        self.template_file = file.to_string();
+        if config::kit_of(choice).is_some() || config::kit_of(&self.choice).is_some() {
+            if self.blocks.iter().any(|block| block.has_unsaved(cx)) {
+                self.show("Save or close what is unsaved first: changing the kit closes the open files", true, cx);
+                return;
+            }
+            // Building the window anew would end every program it started, without a word.
+            if self.blocks.iter().any(|block| block.is_running(cx)) || self.quiet.read(cx).title().is_some() {
+                self.show("A program is still running: stop it (Cmd+.) or let it finish before changing the kit", true, cx);
+                return;
+            }
+            if let Err(err) = config::remember(&user_dir, choice) {
+                self.show(format!("Could not note down the choice: {err}"), true, cx);
+                return;
+            }
+            // What is open now is noted, to be opened again when a kit with that block returns.
+            let mut before = cx.try_global::<OpenBefore>().map(|before| before.0.clone()).unwrap_or_default();
+            for block in &self.blocks {
+                let files = block.open_files(cx);
+                if !files.is_empty() {
+                    before.insert(block.id().to_string(), files);
+                }
+            }
+            cx.set_global(OpenBefore(before));
+            // Built anew once this call is over: the new shell reads the choice just noted
+            // down, loads that kit's languages and plugins, and takes this one's place.
+            let root = self.root.clone();
+            window.defer(cx, move |window, cx| {
+                window.replace_root(cx, |window, cx| Shell::new(root, None, window, cx));
+            });
+            return;
+        }
+        self.choice = choice.to_string();
+        self.templates_dir = Some(dir);
+        self.template_file = file;
         self.template_stamp = stamp;
         self.template_in_doubt = false;
         let name = template.name.clone();
@@ -443,30 +652,31 @@ impl Shell {
         self.note_choice(cx);
     }
 
-    /// Another template is in use now: note it down, so the next start opens with it, and move
-    /// the check mark in the menu to its line.
+    /// Something else was chosen: note it down, so the next start opens with it, and move the
+    /// check mark in the menu to its line.
     fn note_choice(&mut self, cx: &mut Context<Self>) {
         if let Some(user_dir) = &self.user_dir
-            && let Err(err) = config::remember(user_dir, &self.template_file)
+            && let Err(err) = config::remember(user_dir, &self.choice)
         {
-            self.show(format!("Could not note down the chosen template: {err}"), true, cx);
+            self.show(format!("Could not note down the choice: {err}"), true, cx);
         }
-        menus::set(&self.template_choices, &self.template_file, cx);
+        self.set_menus(cx);
     }
 
-    /// Lists the template files again; when the list changed, the Template menu is rebuilt.
+    /// Lists the templates and kits again; when the list changed, the Kit menu is rebuilt.
     fn refresh_choices(&mut self, cx: &mut Context<Self>) {
-        let choices = config::choices(self.templates_dir.as_deref());
+        let (choices, _) = config::all_choices(self.user_dir.as_deref());
         if choices != self.template_choices {
             self.template_choices = choices;
-            menus::set(&self.template_choices, &self.template_file, cx);
+            self.set_menus(cx);
         }
     }
 
-    /// Opens the folder where template files are kept, making it first when it is not there.
-    pub fn show_templates_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(dir) = self.templates_dir.clone() else {
-            self.show("There is no home folder to keep templates in", true, cx);
+    /// Opens one of the user's folders ("templates", "kits"), making it first when it is not
+    /// there: that is where a file or a kit is put to install it.
+    pub fn show_folder(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(dir) = self.user_dir.as_ref().map(|dir| dir.join(name)) else {
+            self.show("There is no home folder to keep these in", true, cx);
             return;
         };
         match std::fs::create_dir_all(&dir) {
@@ -506,6 +716,10 @@ impl Shell {
         // their settings back. Saving would replace it with the built-in template.
         if self.template_file_is_broken {
             self.show("Layout not saved: the template file has a mistake; fix the file first", true, cx);
+            return;
+        }
+        // The kit's folder is gone: writing would bring back a folder the user removed.
+        if self.kit_gone {
             return;
         }
         let Some(dir) = self.templates_dir.clone() else { return };
@@ -626,7 +840,9 @@ impl Shell {
         self.message = None;
         self.quit_armed = None;
         let mut taken = false;
-        for block in self.blocks.clone() {
+        // Only blocks that are on screen are offered a command: a hidden editor must not open
+        // a file nobody can see.
+        for block in self.shown().cloned().collect::<Vec<_>>() {
             if block.command(command.clone(), window, cx) {
                 // Whoever took the command should be seen doing it, not sit behind another tab.
                 self.template.layout.show(block.id());
@@ -667,8 +883,12 @@ impl Shell {
 
     /// What the title bar says: the first block with a heading, else the project folder.
     fn heading(&self, cx: &Context<Self>) -> (String, String, bool) {
-        if let Some(h) = self.blocks.iter().find_map(|b| b.heading(cx)) {
+        if let Some(h) = self.shown().find_map(|b| b.heading(cx)) {
             return (h.name, h.detail, h.unsaved);
+        }
+        // A window without the code editor's blocks is named after what it is: its kit.
+        if !self.template.layout.contains(EDITOR) && !self.template.layout.contains(FILES) {
+            return (self.template.name.clone(), String::new(), false);
         }
         let name = self.root.as_deref().map(display_name).unwrap_or_default();
         let detail = self.root.as_ref().and_then(|r| r.parent()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
@@ -699,7 +919,7 @@ impl Shell {
     /// Status bar: every block's entries in order. The shell's own message, when there is one,
     /// takes the place of the entry that fills the middle.
     fn status_bar(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
-        let mut items: Vec<StatusItem> = self.blocks.iter().flat_map(|b| b.status(cx)).collect();
+        let mut items: Vec<StatusItem> = self.shown().flat_map(|b| b.status(cx)).collect();
         // A command that runs out of sight is at least named while it runs.
         if let Some(title) = self.quiet.read(cx).title() {
             items.push(StatusItem { text: format!("Running {title}"), tone: Tone::Quiet, grow: false });
@@ -778,26 +998,30 @@ impl Render for Shell {
     }
 }
 
-/// Makes a template that was just read usable here. One that arranges nothing gets the built-in
-/// arrangement (its other settings stay). A block that exists but that the arrangement does not
-/// mention would be unreachable: it is put where it says it belongs, or else joins the first
-/// group as a tab. From there it can be dragged anywhere.
-fn complete(template: &mut Template, blocks: &[Rc<dyn Block>]) {
+/// Makes a template that was just read usable here: one that arranges nothing gets the built-in
+/// arrangement (its other settings stay). Nothing else is added. A block the arrangement does
+/// not name is not on screen: that is how a kit shows only its own blocks.
+fn complete(template: &mut Template) {
     if template.layout.root.is_none() {
         template.layout = Template::built_in().layout;
     }
-    for block in blocks {
-        let id = block.id();
-        if template.layout.contains(id) {
-            continue;
-        }
-        template.layout.add(id);
-        if let Some((beside, side, size)) = block.home()
-            && template.layout.contains(beside)
-            && template.layout.move_block(id, beside, side)
-        {
-            template.layout.resize_group(id, size);
-        }
+}
+
+/// Puts a block into an arrangement that does not have it: at the first of the places the
+/// block names whose neighbour is there, or else as a tab in the first group. From there it
+/// can be dragged anywhere.
+fn put_in(layout: &mut dock::Layout, block: &dyn Block) {
+    let id = block.id();
+    if layout.contains(id) {
+        return;
+    }
+    layout.add(id);
+    let home = block.homes().into_iter().find(|(beside, _, _)| layout.contains(beside));
+    if let Some((beside, side, size)) = home
+        && layout.move_block(id, beside, side)
+        && let Some(size) = size
+    {
+        layout.resize_group(id, size);
     }
 }
 

@@ -1,7 +1,8 @@
 //! The menu bar.
 //!
-//! It is built again whenever the list of templates changes, because the Template menu has one
-//! line per template file, with a check mark on the one in use.
+//! It is built again whenever what it lists changes: the Kit menu has one line for everything the
+//! window can be (the code editor's templates, then the installed kits), and the Blocks menu
+//! one line per block, with a check mark on those that are on screen.
 
 use crate::blocks::Command;
 use crate::shell::Shell;
@@ -10,15 +11,30 @@ use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Run, Save, Stop
 use config::Choice;
 use gpui::{Action, App, Context, Menu, MenuItem, Window, actions};
 
-/// "Use this template": sent by a line of the Template menu. `file` is the template's file name
-/// inside the templates folder. (`no_json`: this command is never read from a settings file.)
+/// "Be this": sent by a line of the Kit menu. `file` names a template of the code editor by
+/// its file name, or a kit as `kits/<folder>`. (`no_json`: this command is never read from a
+/// settings file.)
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = lean, no_json)]
 pub struct UseTemplate {
     pub file: String,
 }
 
-actions!(lean, [ShowTemplatesFolder]);
+/// "Show or hide this block": sent by a line of the Blocks menu.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = lean, no_json)]
+pub struct ToggleBlock {
+    pub id: String,
+}
+
+actions!(lean, [ShowTemplatesFolder, ShowKitsFolder]);
+
+/// One line of the Blocks menu: a block that exists, and whether it is on screen.
+pub struct BlockLine {
+    pub id: String,
+    pub title: String,
+    pub shown: bool,
+}
 
 /// The commands of the menus and of the keys are for the window as a whole, not for the part
 /// that has the keyboard. So the app answers them here and passes them to the window: they work
@@ -48,7 +64,14 @@ pub fn init(cx: &mut App) {
         cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.use_template(&file, window, cx)));
     });
     cx.on_action(|_: &ShowTemplatesFolder, cx: &mut App| {
-        cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.show_templates_folder(cx)));
+        cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.show_folder("templates", cx)));
+    });
+    cx.on_action(|_: &ShowKitsFolder, cx: &mut App| {
+        cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.show_folder("kits", cx)));
+    });
+    cx.on_action(|toggled: &ToggleBlock, cx: &mut App| {
+        let id = toggled.id.clone();
+        cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.toggle_block(&id, window, cx)));
     });
 }
 
@@ -62,17 +85,25 @@ fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context
     }
 }
 
-/// Puts the menu bar in place. `templates` are the lines of the Template menu; `current` is the
-/// file of the template in use.
-pub fn set(templates: &[Choice], current: &str, cx: &mut App) {
-    let mut template_lines: Vec<MenuItem> = templates
-        .iter()
-        .map(|choice| MenuItem::action(choice.name.clone(), UseTemplate { file: choice.file.clone() }).checked(choice.file == current))
-        .collect();
-    if !template_lines.is_empty() {
-        template_lines.push(MenuItem::separator());
+/// Puts the menu bar in place. `choices` are the lines of the Kit menu (everything the window
+/// can be) and `current` the one it is now; `blocks` are the lines of the Blocks menu.
+pub fn set(choices: &[Choice], current: &str, blocks: &[BlockLine], cx: &mut App) {
+    // The code editor's templates first, then a line, then the installed kits.
+    let line = |choice: &Choice| MenuItem::action(choice.name.clone(), UseTemplate { file: choice.file.clone() }).checked(choice.file == current);
+    let (kits, templates): (Vec<&Choice>, Vec<&Choice>) = choices.iter().partition(|choice| config::kit_of(&choice.file).is_some());
+    let mut kit_lines: Vec<MenuItem> = templates.into_iter().map(line).collect();
+    if !kits.is_empty() {
+        kit_lines.push(MenuItem::separator());
+        kit_lines.extend(kits.into_iter().map(line));
     }
-    template_lines.push(MenuItem::action("Show Templates Folder", ShowTemplatesFolder));
+    if !kit_lines.is_empty() {
+        kit_lines.push(MenuItem::separator());
+    }
+    kit_lines.push(MenuItem::action("Show Kits Folder", ShowKitsFolder));
+    kit_lines.push(MenuItem::action("Show Templates Folder", ShowTemplatesFolder));
+
+    // Every block there is; a check mark on those that are on screen.
+    let block_lines: Vec<MenuItem> = blocks.iter().map(|block| MenuItem::action(block.title.clone(), ToggleBlock { id: block.id.clone() }).checked(block.shown)).collect();
 
     cx.set_menus([
         Menu::new("Editor").items([MenuItem::action("Quit", Quit)]),
@@ -93,6 +124,7 @@ pub fn set(templates: &[Choice], current: &str, cx: &mut App) {
             MenuItem::action("Select All", editor::SelectAll),
         ]),
         Menu::new("Run").items([MenuItem::action("Run", Run), MenuItem::action("Stop", Stop)]),
-        Menu::new("Template").items(template_lines),
+        Menu::new("Kit").items(kit_lines),
+        Menu::new("Blocks").items(block_lines),
     ]);
 }

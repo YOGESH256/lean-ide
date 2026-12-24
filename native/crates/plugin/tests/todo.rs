@@ -8,12 +8,12 @@ use std::process::{Command, Stdio};
 
 /// Runs the plugin as its `plugin.json` says, sends it the messages, and returns what it said.
 fn talk(project: &std::path::Path, messages: &[ToPlugin]) -> Vec<FromPlugin> {
-    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/todo");
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../kits/todo/plugins/todo");
     let manifest = Manifest::parse(&std::fs::read_to_string(folder.join("plugin.json")).unwrap()).unwrap();
     assert_eq!(manifest.blocks[0].id, "todo");
     let mut child = Command::new(&manifest.start[0]).args(&manifest.start[1..]).current_dir(&folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("python3 is needed for this test");
     let mut input = child.stdin.take().unwrap();
-    let start = ToPlugin::Start { block: "todo".into(), project: Some(project.to_string_lossy().into_owned()) };
+    let start = ToPlugin::Start { block: "todo".into(), project: Some(project.to_string_lossy().into_owned()), data: None };
     for message in std::iter::once(&start).chain(messages) {
         writeln!(input, "{}", message.to_line()).unwrap();
     }
@@ -77,7 +77,7 @@ fn tasks_are_added_ticked_cleared_and_kept_in_a_file() {
 fn a_list_edited_in_its_file_is_read_again() {
     use std::io::{BufRead, BufReader};
     let dir = project("edited");
-    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/todo");
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../kits/todo/plugins/todo");
     let mut child = Command::new("python3").args(["-u", "todo.py"]).current_dir(&folder).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("python3 is needed for this test");
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -95,7 +95,7 @@ fn a_list_edited_in_its_file_is_read_again() {
     };
     let mut tell = |message: ToPlugin| writeln!(input, "{}", message.to_line()).unwrap();
 
-    tell(ToPlugin::Start { block: "todo".into(), project: Some(dir.to_string_lossy().into_owned()) });
+    tell(ToPlugin::Start { block: "todo".into(), project: Some(dir.to_string_lossy().into_owned()), data: None });
     assert!(checkboxes(&answer()).is_empty());
     tell(ToPlugin::Input { id: Id::text("new"), text: "Buy milk".into() });
     assert_eq!(checkboxes(&answer()), [("Buy milk".to_string(), false)]);
@@ -114,6 +114,39 @@ fn a_list_edited_in_its_file_is_read_again() {
     drop(input);
     child.wait().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn without_a_project_the_list_is_kept_in_the_plugins_own_folder() {
+    use std::io::{BufRead, BufReader};
+    let data = project("data");
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../kits/todo/plugins/todo");
+    // Started from a folder that cannot be written to, as an app started from the Dock is.
+    let mut child = Command::new("python3").arg("-u").arg(folder.join("todo.py")).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("python3 is needed for this test");
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut answer = move || loop {
+        let message = FromPlugin::parse(&output.next().expect("the plugin stopped talking").unwrap()).unwrap();
+        if let FromPlugin::Status(text) = message {
+            return text;
+        }
+    };
+    writeln!(input, "{}", ToPlugin::Start { block: "todo".into(), project: None, data: Some(data.to_string_lossy().into_owned()) }.to_line()).unwrap();
+    answer();
+    writeln!(input, "{}", ToPlugin::Input { id: Id::text("new"), text: "Buy milk".into() }.to_line()).unwrap();
+    assert_eq!(answer(), "1 task left");
+    assert_eq!(std::fs::read_to_string(data.join("todo.txt")).unwrap(), "[ ] Buy milk\n");
+
+    // A list that cannot be written must not end the plugin: it says so and goes on.
+    std::fs::remove_dir_all(&data).unwrap();
+    std::fs::write(&data, "a file where the folder was").unwrap();
+    writeln!(input, "{}", ToPlugin::Input { id: Id::text("new"), text: "Call Ravi".into() }.to_line()).unwrap();
+    assert!(answer().starts_with("Could not save the list"), "the plugin must say that it could not save");
+    writeln!(input, "{}", ToPlugin::Check { id: Id::number(0), done: true }.to_line()).unwrap();
+    assert!(answer().starts_with("Could not save the list"));
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_file(&data).unwrap();
 }
 
 #[test]
