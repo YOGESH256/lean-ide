@@ -416,6 +416,12 @@ What has changed in the project's git repository, as a tab beside the file tree.
 - The block asks git itself (the `git` program), never a library: what it shows is what git
   would say in a terminal. It asks only while it is on screen: after a save, after a program
   that was run, when the window comes back to the front, and every few seconds.
+- **Looking at a folder never starts a program that the folder names.** A repository's own
+  settings come along when a folder is unpacked or copied, and they can name programs that
+  git starts by itself: one to ask which files changed, "filters" that files are run through
+  whenever git compares them (a plain look does that), and "hooks". Every git this block
+  starts has all of these switched off. Filters the person set up for all their repositories
+  are theirs and stay. A repository inside the repository is not looked into.
 - Limits: 2000 files, 5000 lines of one file's changes. git gets 30 seconds.
 - Not built yet: writing a commit, push and pull, discarding changes.
 
@@ -546,6 +552,42 @@ each is a possible addition to the plugin messages, to be decided when a second 
 Not in this kit yet: a history of replies, switching between sets of values (test, live),
 sending files, cookies kept between requests.
 
+## The database explorer kit
+
+The second piece of software that is not a code editor. It lives in `kits/database/`:
+
+```
+database/
+  kit.json
+  template.json          tables on the left; the editor, and the result under it
+  packs/sql.json         colours for .sql files
+  plugins/db/
+    plugin.json          two blocks, "tables" and "result"; started with: python3 -u db.py
+    db.py                the program (Python, nothing to install)
+```
+
+- **The databases are SQLite files** (`.sqlite`, `.sqlite3`, `.db`) in the folder that is
+  open: a whole database in one file, which Python reads by itself. Other databases (Postgres,
+  MySQL) need a program installed and a password kept somewhere; they are for later.
+- **The tables block** lists each database with its tables and views. A click on a table shows
+  its first rows in the result block, and its columns under its name. Looking only reads: the
+  database is opened so that nothing can be changed.
+- **A query is a `.sql` file**, written in the editor block. Saved queries are those files,
+  listed under the tables. A name typed at the top makes a new one.
+- **The result block** has Run. It does what the picked file says to the picked database,
+  statement by statement, and shows the rows of the last statement that gave any, as a table.
+  A click on a row shows that row field by field, where a long value can be read whole.
+- **Which database, and which file, is never a guess.** Both are named next to the Run
+  button. A database is only picked unasked when the folder holds exactly one.
+- Statements count as soon as they have run, as in SQLite's own command line tool. A mistake
+  names its line and says how many statements before it were done.
+- A result shows 200 rows at the most, and fewer when it is wide. Stop ends a statement that
+  takes long.
+
+It ran into the same four walls as the API tester (the plugin does not know the file in front
+or the cursor, a key cannot press Run, unsaved text is not seen, plugin text has one font),
+and one more: a table's columns all get the same width, whatever is in them.
+
 ## Not in this design
 
 - Tickets and agents. They come later and need only what is already here: a terminal block,
@@ -668,6 +710,7 @@ that matter, and is tried by hand before the next begins.
 12. API tester kit.
     **Done**, with no change inside the core: see "The API tester kit" above.
 13. Database explorer kit.
+    **Done** for SQLite, with no change inside the core: see "The database explorer kit" above.
 14. Music by code kit.
 
 Missing basics are fitted in beside steps 1 to 5: scrollbar, find in file, new/rename/delete in
