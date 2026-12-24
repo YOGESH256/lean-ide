@@ -77,11 +77,10 @@ impl EditorArea {
                 Note::CommandDone => area.after_command(window, cx),
                 _ => {}
             }),
-            // Coming back to the window: another program may have changed the files meanwhile.
-            // It may also still be writing, so this look does not count as settled.
+            // Coming back to the main window. (For a floating window the shell says so.)
             cx.observe_window_activation(window, |area, window, cx| {
                 if window.is_window_active() {
-                    area.follow_disk(false, cx);
+                    area.came_back(cx);
                 }
             }),
         ];
@@ -276,6 +275,13 @@ impl EditorArea {
             self.disk_looks = 0;
         }
         cx.notify();
+    }
+
+    /// The user has come back to the window this block is in: another program may have changed
+    /// the open files meanwhile. It may also still be writing, so this look does not count as
+    /// settled.
+    pub fn came_back(&mut self, cx: &mut Context<Self>) {
+        self.follow_disk(false, cx);
     }
 
     /// The saved files that are open in tabs, the one in front last (so that opening them
