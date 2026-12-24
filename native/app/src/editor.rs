@@ -706,7 +706,7 @@ fn kind_color(kind: TokenKind, t: &Theme) -> Hsla {
 
 /// Text runs covering `line`, coloured from syntax spans; gaps are plain ink.
 fn runs_for(line: &str, spans: &[syntax::Span], t: &Theme) -> Vec<TextRun> {
-    let f = font(t.mono_font);
+    let f = font(t.mono_font.clone());
     let run = |len: usize, color: Hsla| TextRun { len, font: f.clone(), color, background_color: None, underline: None, strikethrough: None };
     let mut runs = Vec::new();
     let mut at = 0;
@@ -756,7 +756,7 @@ impl Element for EditorElement {
         let t = cx.global::<Theme>();
         let lh = t.line_height;
         let font_size = px(t.font_size);
-        let mono = font(t.mono_font);
+        let mono = font(t.mono_font.clone());
         let (ink, ink_3, current_line, selection_c, caret_c, err_c, warn_c) = (t.ink, t.ink_3, t.current_line, t.selection, t.caret, t.err, t.warn);
 
         // Which lines are visible.

@@ -11,10 +11,36 @@ use std::path::Path;
 /// The template that comes inside the program.
 const DEFAULT: &str = include_str!("../../../templates/default.json");
 
+/// Light, dark, or whatever the system is set to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+/// How the window looks. Everything left out keeps the built-in look.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub theme: Appearance,
+    /// Frosted glass: the window lets what is behind it shine through, blurred.
+    pub glass: bool,
+    /// The one strong colour (cursor, selection, marks), as red, green, blue.
+    pub accent: Option<(u8, u8, u8)>,
+    /// The font for code.
+    pub font: Option<String>,
+    /// The size of code text, in pixels.
+    pub size: Option<f32>,
+    /// The font for everything that is not code: bars, tabs, the file tree.
+    pub ui_font: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Template {
     pub name: String,
     pub layout: Layout,
+    pub look: Look,
     /// The whole file as read, so fields this version does not use survive a save.
     rest: Map<String, Value>,
 }
@@ -40,12 +66,16 @@ impl Template {
             None | Some(Value::Null) => None,
             Some(layout) => Some(node_from(layout)?),
         };
+        let look = match rest.get("look") {
+            None | Some(Value::Null) => Look::default(),
+            Some(look) => look_from(look)?,
+        };
         let layout = root.map(Layout::new).unwrap_or_default();
         let blocks = layout.blocks();
         if let Some(twice) = blocks.iter().enumerate().find(|(i, b)| blocks[..*i].contains(b)).map(|(_, b)| *b) {
             return Err(format!("block \"{twice}\" appears twice in \"layout\""));
         }
-        Ok(Template { name, layout, rest })
+        Ok(Template { name, layout, look, rest })
     }
 
     /// The template as the text of its file, with the current layout.
@@ -75,6 +105,62 @@ impl Template {
     pub fn save(&self, dir: &Path, file: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         std::fs::write(dir.join(file), self.to_json())
+    }
+}
+
+/// The `look` part of a template.
+fn look_from(value: &Value) -> Result<Look, String> {
+    let Some(fields) = value.as_object() else {
+        return Err("\"look\" must be an object: { \"accent\": \"#3b6bff\" }".into());
+    };
+    const KNOWN: &[&str] = &["theme", "background", "accent", "font", "size", "ui_font"];
+    if let Some(unknown) = fields.keys().find(|k| !KNOWN.contains(&k.as_str())) {
+        return Err(format!("unknown field \"{unknown}\" in \"look\""));
+    }
+    let word = |field: &str| -> Result<Option<&str>, String> {
+        match fields.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.as_str())),
+            Some(_) => Err(format!("\"{field}\" in \"look\" must be text in quotes")),
+        }
+    };
+    let theme = match word("theme")? {
+        None | Some("system") => Appearance::System,
+        Some("dark") => Appearance::Dark,
+        Some("light") => Appearance::Light,
+        Some(_) => return Err("\"theme\" must be \"system\", \"dark\" or \"light\"".into()),
+    };
+    let glass = match word("background")? {
+        None | Some("solid") => false,
+        Some("glass") => true,
+        Some(_) => return Err("\"background\" must be \"solid\" or \"glass\"".into()),
+    };
+    let accent = match word("accent")? {
+        None => None,
+        Some(text) => Some(colour(text).ok_or("\"accent\" must be a colour like \"#3b6bff\"")?),
+    };
+    let size = match fields.get("size") {
+        None | Some(Value::Null) => None,
+        Some(n) => match n.as_f64() {
+            Some(n) if (8.0..=40.0).contains(&n) => Some(n as f32),
+            _ => return Err("\"size\" in \"look\" must be a number from 8 to 40".into()),
+        },
+    };
+    Ok(Look { theme, glass, accent, font: word("font")?.map(String::from), size, ui_font: word("ui_font")?.map(String::from) })
+}
+
+/// Reads `#rrggbb` (or the short `#rgb`).
+fn colour(text: &str) -> Option<(u8, u8, u8)> {
+    let hex = text.strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let part = |i: usize, len: usize| u8::from_str_radix(&hex[i..i + len], 16).ok();
+    match hex.len() {
+        6 => Some((part(0, 2)?, part(2, 2)?, part(4, 2)?)),
+        // #abc means #aabbcc.
+        3 => Some((part(0, 1)? * 17, part(1, 1)? * 17, part(2, 1)? * 17)),
+        _ => None,
     }
 }
 
@@ -179,6 +265,30 @@ mod tests {
         assert_eq!(saved["look"]["accent"], "#ff0000");
         assert_eq!(saved["keys"]["cmd-r"], "run");
         assert_eq!(saved["layout"]["parts"][0]["tabs"][0], "editor");
+    }
+
+    #[test]
+    fn the_look_is_read_and_everything_left_out_stays_built_in() {
+        assert_eq!(Template::built_in().look, Look::default());
+        let t = Template::parse(r##"{ "name": "X", "look": { "theme": "dark", "background": "glass", "accent": "#FF8800", "font": "JetBrains Mono", "size": 15, "ui_font": "Inter" } }"##).unwrap();
+        assert_eq!(
+            t.look,
+            Look { theme: Appearance::Dark, glass: true, accent: Some((255, 136, 0)), font: Some("JetBrains Mono".into()), size: Some(15.0), ui_font: Some("Inter".into()) }
+        );
+        assert_eq!(Template::parse(r##"{ "name": "X", "look": { "accent": "#f80" } }"##).unwrap().look.accent, Some((255, 136, 0)));
+    }
+
+    #[test]
+    fn mistakes_in_the_look_are_named() {
+        let err = |look: &str| Template::parse(&format!(r#"{{ "name": "X", "look": {look} }}"#)).unwrap_err();
+        assert_eq!(err(r#"{ "colour": "red" }"#), "unknown field \"colour\" in \"look\"");
+        assert_eq!(err(r#"{ "accent": "red" }"#), "\"accent\" must be a colour like \"#3b6bff\"");
+        assert_eq!(err(r##"{ "accent": "#12345" }"##), "\"accent\" must be a colour like \"#3b6bff\"");
+        assert_eq!(err(r#"{ "theme": "pink" }"#), "\"theme\" must be \"system\", \"dark\" or \"light\"");
+        assert_eq!(err(r#"{ "background": "wood" }"#), "\"background\" must be \"solid\" or \"glass\"");
+        assert_eq!(err(r#"{ "size": 200 }"#), "\"size\" in \"look\" must be a number from 8 to 40");
+        assert_eq!(err(r#"{ "font": 3 }"#), "\"font\" in \"look\" must be text in quotes");
+        assert!(err("[]").starts_with("\"look\" must be an object"));
     }
 
     #[test]

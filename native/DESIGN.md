@@ -264,6 +264,11 @@ that matter, and is tried by hand before the next begins.
    for "become a tab here"). The arrangement is kept in `~/.lean/templates/default.json`.
 4. Look: colours, fonts and background from the template; changes apply at once; switch templates
    from a menu.
+   **Done**, except switching between several templates from a menu. The template's `look` sets
+   `theme` (system, dark, light), `background` (solid, glass), `accent`, `font`, `size` and
+   `ui_font`. The shell looks at the template file twice a second, so saving an edit to it
+   changes the window while you work; a file with a mistake changes nothing and is named in the
+   status bar.
 5. Commands: `run` and `format`, keys, `on save`; the output block.
 6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
 7. Terminal block.

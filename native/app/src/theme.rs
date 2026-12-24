@@ -1,7 +1,8 @@
 //! Colours, type and spacing in one place. Every view reads these; none hard-codes its own.
 //! Values are ported from the web app's tokens (src/styles/tokens.css); the comment names the token.
 
-use gpui::{Global, Hsla, WindowAppearance, rgb, rgba};
+use config::{Appearance, Look};
+use gpui::{Global, Hsla, SharedString, WindowAppearance, rgb, rgba};
 
 pub struct Theme {
     pub bg: Hsla,
@@ -22,8 +23,8 @@ pub struct Theme {
     pub syn_definition: Hsla,
     pub syn_call: Hsla,
     pub syn_builtin: Hsla,
-    pub mono_font: &'static str,
-    pub ui_font: &'static str,
+    pub mono_font: SharedString,
+    pub ui_font: SharedString,
     /// Editor text size and line height, in pixels.
     pub font_size: f32,
     pub line_height: f32,
@@ -41,6 +42,8 @@ pub struct Theme {
     /// The 4px spacing grid: space(n) = 4n px.
     pub grid: f32,
     pub is_dark: bool,
+    /// The window is frosted glass: surfaces are see-through and what is behind is blurred.
+    pub glass: bool,
 
     // ---- workspace: file tree and tabs ----
     /// Row under the pointer (--hover) and the chosen row or tab (--active).
@@ -65,6 +68,41 @@ impl Theme {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
             WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
         }
+    }
+
+    /// The built-in look for the system's appearance, changed by what the template's `look`
+    /// asks for. Anything the template leaves out stays as built in.
+    pub fn from_look(look: &Look, system: WindowAppearance) -> Self {
+        let mut theme = match look.theme {
+            Appearance::System => Self::for_appearance(system),
+            Appearance::Dark => Self::dark(),
+            Appearance::Light => Self::light(),
+        };
+        if let Some((r, g, b)) = look.accent {
+            let accent: Hsla = rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into();
+            theme.accent = accent;
+            theme.caret = accent;
+            // The selection is the accent, thinned out so text stays readable on it.
+            theme.selection = accent.opacity(if theme.is_dark { 0.3 } else { 0.16 });
+        }
+        if let Some(font) = &look.font {
+            theme.mono_font = font.clone().into();
+        }
+        if let Some(font) = &look.ui_font {
+            theme.ui_font = font.clone().into();
+        }
+        if let Some(size) = look.size {
+            // Lines keep the built-in ratio of height to text size.
+            theme.line_height = (size * theme.line_height / theme.font_size).round();
+            theme.font_size = size;
+        }
+        if look.glass {
+            // The surfaces let some of the blurred desktop through; text stays solid.
+            theme.glass = true;
+            theme.bg = theme.bg.opacity(0.72);
+            theme.panel = theme.panel.opacity(0.62);
+        }
+        theme
     }
 
     /// n steps on the 4px grid, in pixels.
@@ -92,8 +130,8 @@ impl Theme {
             syn_definition: rgb(0x86b4ff).into(), // --syn-function
             syn_call: rgb(0x7fd0e4).into(),       // --syn-property
             syn_builtin: rgb(0x6fd3de).into(),    // --syn-escape
-            mono_font: "Menlo",
-            ui_font: ".SystemUIFont",
+            mono_font: "Menlo".into(),
+            ui_font: ".SystemUIFont".into(),
             font_size: 13.0, // --fs-md
             line_height: 21.0,
             canvas: rgb(0x0d1118).into(), // --canvas
@@ -103,6 +141,7 @@ impl Theme {
             traffic_width: 78.0,
             grid: 4.0,
             is_dark: true,
+            glass: false,
             hover: rgba(0xcedcff0d).into(), // --hover
             active: rgba(0xcedcff17).into(), // --active
             raised: rgb(0x1b212b).into(), // --raised
@@ -133,8 +172,8 @@ impl Theme {
             syn_definition: rgb(0x1f5fd6).into(), // --syn-function
             syn_call: rgb(0x0d6f8a).into(),       // --syn-property
             syn_builtin: rgb(0x0b7e93).into(),    // --syn-escape
-            mono_font: "Menlo",
-            ui_font: ".SystemUIFont",
+            mono_font: "Menlo".into(),
+            ui_font: ".SystemUIFont".into(),
             font_size: 13.0,
             line_height: 21.0,
             canvas: rgb(0xeff2f7).into(), // --canvas
@@ -144,6 +183,7 @@ impl Theme {
             traffic_width: 78.0,
             grid: 4.0,
             is_dark: false,
+            glass: false,
             hover: rgba(0x16203a0d).into(), // --hover
             active: rgba(0x16203a16).into(), // --active
             raised: rgb(0xffffff).into(), // --raised

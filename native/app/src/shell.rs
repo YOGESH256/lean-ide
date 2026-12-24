@@ -17,10 +17,10 @@ use crate::theme::Theme;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Save};
 use config::Template;
 use dock::{Axis, Kind, Node, Side};
-use gpui::{AnyElement, Context, FocusHandle, Focusable, FontWeight, SharedString, Subscription, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, FocusHandle, Focusable, FontWeight, SharedString, Subscription, Window, WindowBackgroundAppearance, div, prelude::*, px, relative};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A one-off line in the status bar from the shell itself, cleared when a block changes.
 struct Message {
@@ -50,7 +50,7 @@ impl Render for DragChip {
             .bg(theme.raised)
             .border_1()
             .border_color(theme.accent)
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size))
             .text_color(theme.ink)
             .child(self.title)
@@ -74,6 +74,9 @@ pub struct Shell {
     template_file_is_broken: bool,
     /// Where templates are kept (`~/.lean/templates`); None when there is no home folder.
     templates_dir: Option<PathBuf>,
+    /// When the template file was last changed, as far as the shell has seen. A different
+    /// time on disk means someone edited the file: it is read again and applied at once.
+    template_stamp: Option<SystemTime>,
     message: Option<Message>,
     /// Quit was refused once because of unsaved work; asking again soon goes through.
     quit_armed: Option<Instant>,
@@ -92,10 +95,7 @@ impl Shell {
     pub fn new(root: Option<PathBuf>, first_tab: Option<(String, Option<PathBuf>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![
             // Follow the system when it flips between light and dark.
-            cx.observe_window_appearance(window, |_, window, cx| {
-                cx.set_global(Theme::for_appearance(window.appearance()));
-                cx.refresh_windows();
-            }),
+            cx.observe_window_appearance(window, |shell, window, cx| shell.apply_look(window, cx)),
             // A block asks to be in front (it has something new to show).
             cx.subscribe(&hub::hub(cx), |shell, _, note: &Note, cx| {
                 if let Note::ShowBlock(id) = note {
@@ -139,7 +139,19 @@ impl Shell {
         for block in &blocks {
             template.layout.add(block.id());
         }
-        let message = problem.map(|text| Message { text: format!("{text} (using the built-in layout; changes are not saved)"), is_error: true });
+        let message = problem.map(|text| Message { text: format!("{text} (using the built-in template; changes are not saved)"), is_error: true });
+        let template_stamp = file_stamp(templates_dir.as_deref());
+
+        // Look at the template file twice a second; an edit to it takes effect without a restart.
+        cx.spawn_in(window, async move |shell, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                if shell.update_in(cx, |shell, window, cx| shell.reload_template_if_changed(window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         // The red close button asks first, like Cmd+Q. One window is the whole app, so a close
         // that goes through also quits (which stops the language servers).
@@ -151,12 +163,51 @@ impl Shell {
             }
             leave
         });
-        Self { root, blocks, template, template_file_is_broken, templates_dir, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions }
+        let mut shell = Self { root, blocks, template, template_file_is_broken, templates_dir, template_stamp, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        shell.apply_look(window, cx);
+        shell
     }
 
     /// Shows a line in the status bar until the next command.
     pub fn show(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
         self.message = Some(Message { text: text.into(), is_error });
+        cx.notify();
+    }
+
+    // ---- look ----
+
+    /// Makes the template's `look` the look of the window: colours, fonts, sizes, glass.
+    fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = Theme::from_look(&self.template.look, window.appearance());
+        window.set_background_appearance(if theme.glass { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque });
+        cx.set_global(theme);
+        cx.refresh_windows();
+    }
+
+    /// Reads the template file again if it changed on disk since the shell last looked.
+    /// A file with a mistake changes nothing on screen; the status bar says what is wrong.
+    fn reload_template_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stamp = file_stamp(self.templates_dir.as_deref());
+        if stamp == self.template_stamp {
+            return;
+        }
+        self.template_stamp = stamp;
+        let (mut template, problem) = Template::load(self.templates_dir.as_deref(), TEMPLATE_FILE);
+        if let Some(problem) = problem {
+            self.template_file_is_broken = true;
+            self.show(format!("{problem} (keeping what was there; changes are not saved)"), true, cx);
+            return;
+        }
+        if template.layout.root.is_none() {
+            template.layout = Template::built_in().layout;
+        }
+        for block in &self.blocks {
+            template.layout.add(block.id());
+        }
+        self.template = template;
+        self.template_file_is_broken = false;
+        self.message = None;
+        self.apply_look(window, cx);
         cx.notify();
     }
 
@@ -189,10 +240,12 @@ impl Shell {
             self.show("Layout not saved: the template file has a mistake; fix it and restart", true, cx);
             return;
         }
-        let Some(dir) = &self.templates_dir else { return };
-        if let Err(err) = self.template.save(dir, TEMPLATE_FILE) {
+        let Some(dir) = self.templates_dir.clone() else { return };
+        if let Err(err) = self.template.save(&dir, TEMPLATE_FILE) {
             self.show(format!("Could not save the layout: {err}"), true, cx);
         }
+        // This write is ours: nothing to read back.
+        self.template_stamp = file_stamp(Some(&dir));
     }
 
     /// Draws one node of the layout: a split draws its parts in a row or a column with a
@@ -255,7 +308,7 @@ impl Shell {
             .bg(theme.panel)
             .border_b_1()
             .border_color(theme.line)
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size - 1.))
             .children(names.collect::<Vec<_>>());
 
@@ -355,7 +408,7 @@ impl Shell {
             .bg(theme.panel)
             .border_b_1()
             .border_color(theme.line)
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size + 1.))
             .child(div().text_color(theme.ink).font_weight(FontWeight::MEDIUM).child(name))
             .child(div().text_color(theme.ink_3).text_size(px(theme.ui_size)).truncate().child(detail))
@@ -395,7 +448,7 @@ impl Shell {
             .bg(theme.panel)
             .border_t_1()
             .border_color(theme.line)
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size - 1.))
             .children(entries.collect::<Vec<_>>())
     }
@@ -439,4 +492,9 @@ impl Render for Shell {
             .child(div().flex_1().min_h_0().children(arrangement))
             .child(self.status_bar(theme, cx))
     }
+}
+
+/// When the template file in `dir` was last changed; None when there is no such file.
+fn file_stamp(dir: Option<&std::path::Path>) -> Option<SystemTime> {
+    std::fs::metadata(dir?.join(TEMPLATE_FILE)).and_then(|meta| meta.modified()).ok()
 }

@@ -328,7 +328,7 @@ impl EditorArea {
             .flex()
             .items_center()
             .justify_center()
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size))
             .text_color(theme.ink_3)
             .child(if self.root.is_some() { "Open a file from the left" } else { "Open a file (Cmd+O)" })

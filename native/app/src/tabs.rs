@@ -64,7 +64,7 @@ impl EditorArea {
             .bg(theme.panel)
             .border_b_1()
             .border_color(theme.line)
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size))
             .children(tabs.collect::<Vec<_>>())
     }
