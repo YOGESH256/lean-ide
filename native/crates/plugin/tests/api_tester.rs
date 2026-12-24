@@ -68,7 +68,7 @@ impl Session {
     }
 
     fn click(&mut self, id: &str) {
-        self.tell(&ToPlugin::Click { id: Id::text(id), row: None, inputs: vec![] });
+        self.tell(&ToPlugin::Click { id: Id::text(id), row: None, at: None, inputs: vec![] });
     }
 
     /// Every line the plugin writes must be a message the shell understands.
@@ -355,7 +355,7 @@ fn when_the_picked_request_cannot_be_found_again_nothing_is_sent() {
     assert!(heard.recv_timeout(Duration::from_millis(300)).is_err(), "a request was sent that nobody picked");
 
     // A click picks one, and then Send sends that one.
-    let said = talk(&project, &data, &[ToPlugin::Click { id: Id::number(1), row: None, inputs: vec![] }, ToPlugin::Click { id: Id::text("send"), row: None, inputs: vec![] }]);
+    let said = talk(&project, &data, &[ToPlugin::Click { id: Id::number(1), row: None, at: None, inputs: vec![] }, ToPlugin::Click { id: Id::text("send"), row: None, at: None, inputs: vec![] }]);
     assert!(heard.recv_timeout(Duration::from_secs(20)).expect("the server was never asked").starts_with("GET /other HTTP/1.1\r\n"));
     assert_eq!(shown(&said, "reply")[1], format!("GET {address}/other"));
 }
@@ -373,7 +373,7 @@ fn a_reply_too_long_for_the_screen_is_shown_in_part_and_says_so() {
     let (project, data) = (folder("long"), folder("long-data"));
     std::fs::write(project.join("long.http"), format!("GET {address}/long\n")).unwrap();
 
-    let said = talk(&project, &data, &[ToPlugin::Click { id: Id::text("send"), row: None, inputs: vec![] }]);
+    let said = talk(&project, &data, &[ToPlugin::Click { id: Id::text("send"), row: None, at: None, inputs: vec![] }]);
     // Every message was one the shell takes (the conversation checks that), and the last one
     // shows a part of the reply and says how much is left out.
     let reply = shown(&said, "reply");
