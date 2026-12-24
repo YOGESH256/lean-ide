@@ -109,7 +109,7 @@ impl Render for Sidebar {
             .flex_col()
             .bg(theme.panel)
             .text_size(px(theme.ui_size))
-            .font_family(theme.ui_font)
+            .font_family(theme.ui_font.clone())
             .child(header)
             .child(list)
     }

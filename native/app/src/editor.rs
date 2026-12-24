@@ -70,6 +70,9 @@ pub struct EditorView {
     focus: FocusHandle,
     /// Vertical scroll offset in pixels.
     scroll_y: f32,
+    /// The height of a line when `scroll_y` was last set. The template can change the text size
+    /// while the app runs; the offset is then converted so the same lines stay in view.
+    scroll_line_h: f32,
     /// Horizontal scroll offset of the text area in pixels (the gutter does not scroll).
     scroll_x: f32,
     /// Set when the caret moved: the next paint scrolls sideways to keep it visible.
@@ -113,6 +116,7 @@ impl EditorView {
             diagnostics: Vec::new(),
             focus: cx.focus_handle(),
             scroll_y: 0.0,
+            scroll_line_h: Self::line_h(cx),
             scroll_x: 0.0,
             autoscroll_x: false,
             goal_col: None,
@@ -633,6 +637,14 @@ impl EntityInputHandler for EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The text size changed (the template's look can change while the app runs). The scroll
+        // offset counts pixels, so without this the editor would jump to other lines, or past
+        // the end of the file.
+        let line_h = Self::line_h(cx);
+        if line_h != self.scroll_line_h {
+            self.scroll_y = rescaled_scroll(self.scroll_y, self.scroll_line_h, line_h, self.buffer.line_count());
+            self.scroll_line_h = line_h;
+        }
         let theme = cx.global::<Theme>();
         div()
             .key_context("Editor")
@@ -706,7 +718,7 @@ fn kind_color(kind: TokenKind, t: &Theme) -> Hsla {
 
 /// Text runs covering `line`, coloured from syntax spans; gaps are plain ink.
 fn runs_for(line: &str, spans: &[syntax::Span], t: &Theme) -> Vec<TextRun> {
-    let f = font(t.mono_font);
+    let f = font(t.mono_font.clone());
     let run = |len: usize, color: Hsla| TextRun { len, font: f.clone(), color, background_color: None, underline: None, strikethrough: None };
     let mut runs = Vec::new();
     let mut at = 0;
@@ -756,7 +768,7 @@ impl Element for EditorElement {
         let t = cx.global::<Theme>();
         let lh = t.line_height;
         let font_size = px(t.font_size);
-        let mono = font(t.mono_font);
+        let mono = font(t.mono_font.clone());
         let (ink, ink_3, current_line, selection_c, caret_c, err_c, warn_c) = (t.ink, t.ink_3, t.current_line, t.selection, t.caret, t.err, t.warn);
 
         // Which lines are visible.
@@ -964,9 +976,28 @@ fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     })
 }
 
+/// The scroll offset that keeps the same lines in view after the height of a line changed.
+fn rescaled_scroll(scroll_y: f32, old_line_h: f32, new_line_h: f32, line_count: usize) -> f32 {
+    let lines_above = if old_line_h > 0.0 { scroll_y / old_line_h } else { 0.0 };
+    let max = (line_count as f32 - 1.0).max(0.0) * new_line_h;
+    (lines_above * new_line_h).clamp(0.0, max)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{newline_text, write_whole};
+    use super::{newline_text, rescaled_scroll, write_whole};
+
+    #[test]
+    fn the_same_lines_stay_in_view_when_the_text_size_changes() {
+        // Line 500 is at the top, with lines 32 pixels high; then lines become 16 pixels high.
+        assert_eq!(rescaled_scroll(500.0 * 32.0, 32.0, 16.0, 2000), 500.0 * 16.0);
+        // Half a line scrolled stays half a line.
+        assert_eq!(rescaled_scroll(10.5 * 20.0, 20.0, 30.0, 100), 10.5 * 30.0);
+        // Scrolled to the very end of a 2000-line file: still the last line, never past it.
+        assert_eq!(rescaled_scroll(1999.0 * 32.0, 32.0, 16.0, 2000), 1999.0 * 16.0);
+        assert_eq!(rescaled_scroll(5000.0, 10.0, 10.0, 3), 20.0);
+        assert_eq!(rescaled_scroll(0.0, 21.0, 26.0, 1), 0.0);
+    }
 
     #[test]
     fn enter_indents_like_the_text_before_the_cursor() {

@@ -8,7 +8,7 @@
 
 mod template;
 
-pub use template::Template;
+pub use template::{Appearance, Look, Template};
 
 use serde_json::Value;
 use std::collections::BTreeMap;
