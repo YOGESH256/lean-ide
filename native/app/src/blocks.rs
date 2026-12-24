@@ -51,16 +51,12 @@ pub struct Heading {
 }
 
 pub trait Block {
-    /// The name templates use for this block: "editor", "files". (Templates arrive in a later
-    /// step; until then nothing asks for it.)
-    #[allow(dead_code)]
+    /// The name templates use for this block: "editor", "files".
     fn id(&self) -> &'static str;
+    /// The name people see on its tab: "Editor", "Files".
+    fn title(&self) -> &'static str;
     /// What it draws.
     fn view(&self) -> AnyView;
-    /// Whether it takes the space the other blocks leave (the editor does).
-    fn fills(&self) -> bool {
-        false
-    }
     /// What the title bar should say, if this block has something to say.
     fn heading(&self, _cx: &App) -> Option<Heading> {
         None
@@ -90,6 +86,9 @@ impl Block for FilesBlock {
     fn id(&self) -> &'static str {
         "files"
     }
+    fn title(&self) -> &'static str {
+        "Files"
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }
@@ -105,11 +104,11 @@ impl Block for EditorBlock {
     fn id(&self) -> &'static str {
         "editor"
     }
+    fn title(&self) -> &'static str {
+        "Editor"
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
-    }
-    fn fills(&self) -> bool {
-        true
     }
     fn heading(&self, cx: &App) -> Option<Heading> {
         self.0.read(cx).heading(cx)

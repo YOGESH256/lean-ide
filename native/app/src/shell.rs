@@ -3,6 +3,10 @@
 //! It draws the title bar and the status bar, lays the blocks out between them, passes commands
 //! on, and asks before work is lost. It does not know what the blocks do: everything it shows
 //! or decides comes from asking each block the questions in `blocks.rs`.
+//!
+//! Where each block sits comes from the template's layout. A block is moved by dragging its
+//! name: while a drag is on, every group shows five drop areas (left, right, top, bottom and
+//! the middle, which means "become a tab here"). The new arrangement is saved to the template.
 
 use crate::blocks::{Block, Command, EditorBlock, FilesBlock, StatusItem, Tone};
 use crate::editor_area::EditorArea;
@@ -10,7 +14,9 @@ use crate::paths::display_name;
 use crate::sidebar::Sidebar;
 use crate::theme::Theme;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Save};
-use gpui::{Context, FocusHandle, Focusable, FontWeight, Subscription, Window, div, prelude::*, px};
+use config::Template;
+use dock::{Axis, Kind, Node, Side};
+use gpui::{AnyElement, Context, FocusHandle, Focusable, FontWeight, SharedString, Subscription, Window, div, prelude::*, px, relative};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -21,11 +27,47 @@ struct Message {
     is_error: bool,
 }
 
+/// What travels with the pointer while a block is dragged by its name.
+#[derive(Clone)]
+struct DraggedBlock {
+    id: String,
+    title: &'static str,
+}
+
+/// The small label that follows the pointer during a drag.
+struct DragChip {
+    title: &'static str,
+}
+
+impl Render for DragChip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        div()
+            .px(px(theme.space(3.)))
+            .py(px(theme.space(1.)))
+            .rounded(px(theme.space(1.5)))
+            .bg(theme.raised)
+            .border_1()
+            .border_color(theme.accent)
+            .font_family(theme.ui_font)
+            .text_size(px(theme.ui_size))
+            .text_color(theme.ink)
+            .child(self.title)
+    }
+}
+
+/// The file the arrangement is read from and saved to, inside the user's templates folder.
+const TEMPLATE_FILE: &str = "default.json";
+
 pub struct Shell {
     /// The project folder; None when the window has no folder.
     root: Option<PathBuf>,
-    /// The parts of the window, in the order they are laid out from left to right.
+    /// The parts that exist. Where each one sits is in the template's layout.
     blocks: Vec<Rc<dyn Block>>,
+    /// The template in use; its layout changes when blocks are dragged.
+    template: Template,
+    /// Where templates are kept (`~/.lean/templates`); None when there is no home folder.
+    templates_dir: Option<PathBuf>,
     message: Option<Message>,
     /// Quit was refused once because of unsaved work; asking again soon goes through.
     quit_armed: Option<Instant>,
@@ -65,12 +107,23 @@ impl Shell {
         for block in &blocks {
             subscriptions.push(block.watch(cx));
         }
-        // Any change in a block also ends a pending "quit again to discard".
         let focus = cx.focus_handle();
-        match blocks.iter().find(|b| b.fills()) {
+        match blocks.iter().find(|b| b.id() == "editor").or(blocks.first()) {
             Some(block) => block.focus(window, cx),
             None => window.focus(&focus, cx),
         }
+
+        // The arrangement comes from the template: the user's own file, else the built-in one.
+        // Blocks it names that do not exist here are left out.
+        let templates_dir = config::user_dir().map(|dir| dir.join("templates"));
+        let (mut template, problem) = Template::load(templates_dir.as_deref(), TEMPLATE_FILE);
+        let exists = |id: &str| blocks.iter().any(|b| b.id() == id);
+        template.layout.retain(exists);
+        if template.layout.root.is_none() {
+            template = Template::built_in();
+            template.layout.retain(exists);
+        }
+        let message = problem.map(|text| Message { text, is_error: true });
 
         // The red close button asks first, like Cmd+Q. One window is the whole app, so a close
         // that goes through also quits (which stops the language servers).
@@ -82,7 +135,7 @@ impl Shell {
             }
             leave
         });
-        Self { root, blocks, message: None, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions }
+        Self { root, blocks, template, templates_dir, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions }
     }
 
     /// Shows a line in the status bar until the next command.
@@ -90,6 +143,134 @@ impl Shell {
         self.message = Some(Message { text: text.into(), is_error });
         cx.notify();
     }
+
+    // ---- arrangement ----
+
+    fn block(&self, id: &str) -> Option<&Rc<dyn Block>> {
+        self.blocks.iter().find(|b| b.id() == id)
+    }
+
+    /// A dragged block was let go on one of the drop areas of the group that holds `target`.
+    fn dropped(&mut self, block: &str, target: &str, side: Side, cx: &mut Context<Self>) {
+        if self.template.layout.move_block(block, target, side) {
+            self.save_template(cx);
+        }
+        cx.notify();
+    }
+
+    /// A click on a block's name in a group of several: bring that one to the front.
+    fn bring_forward(&mut self, block: &str, cx: &mut Context<Self>) {
+        self.template.layout.show(block);
+        self.save_template(cx);
+        cx.notify();
+    }
+
+    /// Writes the arrangement to the user's template file, so it is back the next time.
+    fn save_template(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = &self.templates_dir else { return };
+        if let Err(err) = self.template.save(dir, TEMPLATE_FILE) {
+            self.show(format!("Could not save the layout: {err}"), true, cx);
+        }
+    }
+
+    /// Draws one node of the layout: a split draws its parts in a row or a column with a
+    /// hairline between them; a group draws its header and the block that is in front.
+    fn draw_node(&self, node: &Node, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        match &node.kind {
+            Kind::Tabs { blocks, active } => self.draw_group(blocks, *active, theme, cx),
+            Kind::Split { axis, parts } => {
+                let row = *axis == Axis::Row;
+                // If every part has a fixed size, the last one takes what is left over.
+                let any_flexible = parts.iter().any(|p| p.size.is_none());
+                let mut split = div().size_full().flex();
+                split = if row { split.flex_row() } else { split.flex_col() };
+                for (i, part) in parts.iter().enumerate() {
+                    if i > 0 {
+                        let line = div().flex_none().bg(theme.line);
+                        split = split.child(if row { line.w(px(1.)).h_full() } else { line.h(px(1.)).w_full() });
+                    }
+                    let is_last = i + 1 == parts.len();
+                    let fixed = part.size.filter(|_| any_flexible || !is_last);
+                    let slot = div().overflow_hidden().child(self.draw_node(part, theme, cx));
+                    split = split.child(match (row, fixed) {
+                        (true, Some(width)) => slot.w(px(width)).h_full().flex_none(),
+                        (true, None) => slot.flex_1().min_w_0().h_full(),
+                        (false, Some(height)) => slot.h(px(height)).w_full().flex_none(),
+                        (false, None) => slot.flex_1().min_h_0().w_full(),
+                    });
+                }
+                split.into_any_element()
+            }
+        }
+    }
+
+    /// One group: a header with the name of each block in it (drag a name to move that block,
+    /// click it to bring it to the front), then the block that is in front.
+    fn draw_group(&self, ids: &[String], active: usize, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        let names = ids.iter().enumerate().filter_map(|(i, id)| {
+            let block = self.block(id)?;
+            let (id, title) = (id.clone(), block.title());
+            let dragged = DraggedBlock { id: id.clone(), title };
+            Some(
+                div()
+                    .id(SharedString::from(format!("block-name-{id}")))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px(px(theme.space(3.)))
+                    .text_color(if i == active { theme.ink_2 } else { theme.ink_3 })
+                    .hover(|s| s.text_color(theme.ink))
+                    .on_click(cx.listener(move |shell, _, _, cx| shell.bring_forward(&id, cx)))
+                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragChip { title: dragged.title }))
+                    .child(title),
+            )
+        });
+        let header = div()
+            .h(px(theme.row_height))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .bg(theme.panel)
+            .border_b_1()
+            .border_color(theme.line)
+            .font_family(theme.ui_font)
+            .text_size(px(theme.ui_size - 1.))
+            .children(names.collect::<Vec<_>>());
+
+        let front = ids.get(active).and_then(|id| self.block(id));
+        let target = ids.first().cloned().unwrap_or_default();
+        let content = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .when_some(front, |content, block| content.child(block.view()))
+            // The drop areas lie over the block only while something is being dragged.
+            .when(cx.has_active_drag(), |content| {
+                content.children([Side::Left, Side::Right, Side::Top, Side::Bottom, Side::Center].map(|side| self.drop_area(&target, side, theme, cx)))
+            });
+        div().size_full().flex().flex_col().child(header).child(content).into_any_element()
+    }
+
+    /// One of the five areas of a group where a dragged block can be let go. It lights up
+    /// while the pointer is over it.
+    fn drop_area(&self, target: &str, side: Side, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        let edge = relative(0.25);
+        let area = div().id(SharedString::from(format!("drop-{target}-{side:?}"))).absolute();
+        let area = match side {
+            Side::Left => area.left_0().top_0().bottom_0().w(edge),
+            Side::Right => area.right_0().top_0().bottom_0().w(edge),
+            Side::Top => area.top_0().left(edge).right(edge).h(edge),
+            Side::Bottom => area.bottom_0().left(edge).right(edge).h(edge),
+            Side::Center => area.top(edge).bottom(edge).left(edge).right(edge),
+        };
+        let glow = theme.accent.opacity(0.22);
+        let target = target.to_string();
+        area.drag_over::<DraggedBlock>(move |style, _, _, _| style.bg(glow))
+            .on_drop(cx.listener(move |shell, dragged: &DraggedBlock, _, cx| shell.dropped(&dragged.id, &target, side, cx)))
+            .into_any_element()
+    }
+
+    // ---- commands ----
 
     /// Offers a command to the blocks in turn; the first that takes it ends the round.
     fn send(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,11 +393,8 @@ impl Render for Shell {
         }
 
         let theme = cx.global::<Theme>();
-        // The blocks side by side: one takes the space the others leave.
-        let blocks = self.blocks.iter().map(|block| {
-            let slot = div().h_full().child(block.view());
-            if block.fills() { slot.flex_1().min_w_0() } else { slot.flex_none() }
-        });
+        // The blocks, arranged as the template's layout says.
+        let arrangement = self.template.layout.root.as_ref().map(|root| self.draw_node(root, theme, cx));
         div()
             .size_full()
             .flex()
@@ -231,7 +409,7 @@ impl Render for Shell {
             .on_action(cx.listener(|shell, _: &OpenFile, window, cx| shell.send(Command::OpenFile, window, cx)))
             .on_action(cx.listener(Self::quit))
             .child(self.title_bar(theme, cx))
-            .child(div().flex_1().min_h_0().flex().flex_row().children(blocks.collect::<Vec<_>>()))
+            .child(div().flex_1().min_h_0().children(arrangement))
             .child(self.status_bar(theme, cx))
     }
 }

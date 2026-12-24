@@ -695,6 +695,7 @@ dependencies = [
 name = "config"
 version = "0.1.0"
 dependencies = [
+ "dock",
  "serde_json",
  "syntax",
 ]
@@ -1023,6 +1024,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dock"
+version = "0.1.0"
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1060,6 +1065,7 @@ name = "editor"
 version = "0.1.0"
 dependencies = [
  "config",
+ "dock",
  "files",
  "gpui-pre",
  "gpui-pre-platform",

@@ -1,9 +1,14 @@
-//! Reads pack files. No screen code here.
+//! Reads the files that shape the editor: packs (languages) here, templates in `template.rs`.
+//! No screen code here.
 //!
 //! A pack is one JSON file that teaches the editor a language: which files it covers, how to
 //! colour it, how to indent it, which program reports its errors, and its own commands.
 //! Packs built into the program live in `native/packs/`; a file of the same name in
 //! `~/.lean/packs/` replaces the built-in one.
+
+mod template;
+
+pub use template::Template;
 
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -225,8 +230,12 @@ impl Packs {
     }
 }
 
-/// The user's own folder for packs, templates and plugins: `~/.lean`.
+/// The user's own folder for packs, templates and plugins: `~/.lean`. Setting the `LEAN_DIR`
+/// variable points it somewhere else, which keeps trials away from the real folder.
 pub fn user_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("LEAN_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     Some(PathBuf::from(home).join(".lean"))
 }

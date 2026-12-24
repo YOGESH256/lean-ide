@@ -102,15 +102,12 @@ impl Render for Sidebar {
             list.children(rows)
         };
 
+        // Fills whatever place the layout gives it; the shell draws the lines between blocks.
         div()
-            .w(px(theme.sidebar_width))
-            .h_full()
-            .flex_none()
+            .size_full()
             .flex()
             .flex_col()
             .bg(theme.panel)
-            .border_r_1()
-            .border_color(theme.line)
             .text_size(px(theme.ui_size))
             .font_family(theme.ui_font)
             .child(header)
