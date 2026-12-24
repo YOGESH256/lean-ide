@@ -1,0 +1,5 @@
+{
+  "name": "chart",
+  "blocks": [{ "id": "chart", "title": "Chart" }],
+  "start": ["python3", "-u", "chart.py"]
+}
