@@ -84,11 +84,16 @@ pub trait Block {
     }
     /// Gives the block the keyboard.
     fn focus(&self, _window: &mut Window, _cx: &mut App) {}
-    /// Where the block goes in an arrangement that does not mention it (one saved before the
-    /// block existed): next to which block, on which side, and how large. None means a tab in
-    /// the first group.
-    fn home(&self) -> Option<(&'static str, Side, f32)> {
-        None
+    /// Where the block goes when it is put into an arrangement that does not have it: next to
+    /// which block, on which side, and how large (None: it shares the space). The first place
+    /// whose neighbour is on screen is taken; with none, the block becomes a tab in the first
+    /// group.
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        Vec::new()
+    }
+    /// Whether the block has a program running that would be stopped if the block went away.
+    fn is_running(&self, _cx: &App) -> bool {
+        false
     }
     /// The block is on screen now (maybe for the first time): whatever it needs running to
     /// have something to show may start.
@@ -119,6 +124,9 @@ impl Block for FilesBlock {
     fn title(&self) -> &str {
         "Files"
     }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        vec![(EDITOR, Side::Left, Some(240.0)), (OUTPUT, Side::Left, Some(240.0))]
+    }
     fn view(&self) -> AnyView {
         self.0.clone().into()
     }
@@ -136,6 +144,9 @@ impl Block for EditorBlock {
     }
     fn title(&self) -> &str {
         "Editor"
+    }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        vec![(OUTPUT, Side::Top, None), (FILES, Side::Right, None)]
     }
     fn view(&self) -> AnyView {
         self.0.clone().into()
@@ -180,9 +191,12 @@ impl Block for OutputBlock {
     fn title(&self) -> &str {
         "Output"
     }
-    fn home(&self) -> Option<(&'static str, Side, f32)> {
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
         // Under the editor, as in the built-in template; never in the file tree's narrow column.
-        Some((EDITOR, Side::Bottom, 200.0))
+        vec![(EDITOR, Side::Bottom, Some(200.0))]
+    }
+    fn is_running(&self, cx: &App) -> bool {
+        self.0.read(cx).is_running()
     }
     fn view(&self) -> AnyView {
         self.0.clone().into()

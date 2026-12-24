@@ -73,6 +73,9 @@ impl Quiet {
             async {}
         })
         .detach();
+        // A window that was just built has nothing running: whatever an earlier window noted
+        // as busy (it may have been replaced in the middle of a command) no longer is.
+        cx.set_global(Busy::default());
         Self { waiting: VecDeque::new(), job: None, run: 0 }
     }
 

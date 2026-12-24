@@ -56,10 +56,15 @@ todo/
 - The code editor is the kit that comes built in: Editor, Files and Output.
 - A kit's packs and plugins are at hand only while that kit is chosen. Its plugins' programs
   start when their blocks are on screen and stop when the kit is left.
-- Changing the kit builds the window anew, so unsaved work stops the change. Files that were
-  open are opened again when a kit with the editor comes back.
+- Changing the kit builds the window anew, so unsaved work stops the change, and so does a
+  program that is still running. A kit whose template has a mistake is not opened. Files that
+  were open are opened again when a kit with the editor comes back.
+- Starting the app with a file is a wish for the code editor: a kit without an editor steps
+  aside for that run and stays the noted choice.
 - The Blocks menu lists every block there is, with a check mark on those on screen, and puts
-  a block on screen or takes it off. A block that has something to show (Output, when a
+  a block on screen or takes it off. The last block on screen stays, and so does one with
+  unsaved work or a running program (off the screen, Save and Stop could not reach it). A
+  block that is put back gets its old place. A block that has something to show (Output, when a
   program is run) puts itself on screen.
 - A kit without a `template.json` is not offered yet (one that only adds a language is to
   come).
@@ -222,13 +227,16 @@ Plugin to shell:
 Shell to plugin:
 
 ```json
-{ "event": "start", "block": "todo", "project": "/path/to/project" }
+{ "event": "start", "block": "todo", "project": "/path/to/project", "data": "/home/me/.lean/data/todo" }
 { "event": "click", "id": "add", "inputs": { "new": "Call Ravi" } }
 { "event": "check", "id": 1, "done": true }
 { "event": "input", "id": "new", "text": "Call Ravi" }
 { "event": "save", "file": "/path/to/project/calc.py" }
 ```
 
+- `start` names two folders. `project` is the folder open in the window, and only when the
+  window is about a folder at all (it shows files or an editor); else it is empty. `data`
+  belongs to the plugin, for whatever it wants to keep (`~/.lean/data/<plugin name>`).
 - `click` carries what every input of the block holds at that moment, so a button can act on
   a form; a click on a table row adds `"row": <number from 0>`.
 - `input` is sent when Enter is pressed in an input.
