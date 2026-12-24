@@ -3,8 +3,11 @@
 //! A template is one JSON file that shapes the whole window. For now the shell understands its
 //! `name` and its `layout`: which blocks, and where. Other fields (look, keys, events) are kept
 //! as they are, so a template written for a later version is not damaged by saving a layout.
+//!
+//! A block is in one place only: in the `layout` (the arrangement of the main window), in
+//! `floating` (a window of its own), or in neither, which means it is not shown.
 
-use dock::{Axis, Kind, Layout, Node};
+use dock::{Axis, Kind, Layout, Node, Rect};
 use crate::wiring;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -138,10 +141,38 @@ pub fn picture_path(written: &str, templates_dir: Option<&Path>, home: Option<&P
     templates_dir.map(|dir| dir.join(path)).ok_or_else(|| format!("picture {written}: there is no templates folder to look in"))
 }
 
+/// A block that is in a window of its own instead of in the arrangement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Floating {
+    /// The block's name, as the layout would write it.
+    pub block: String,
+    /// Where the window was and how large. None when the template does not say: the shell
+    /// then finds a place for it.
+    pub place: Option<Rect>,
+    /// The display that place is on, by the name the system knows it by. None when the
+    /// template does not say.
+    pub display: Option<String>,
+    /// Whatever else the entry holds (settings of a later version), kept for saving.
+    rest: Map<String, Value>,
+}
+
+impl Floating {
+    fn new(block: &str) -> Floating {
+        Floating { block: block.to_string(), place: None, display: None, rest: Map::new() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Template {
     pub name: String,
     pub layout: Layout,
+    /// The blocks that are in windows of their own. As in the layout, a block that is not
+    /// installed here stays in the list: it is skipped when windows are opened and kept in
+    /// the file. No block is both here and in the layout.
+    pub floating: Vec<Floating>,
+    /// Entries of `floating` that could not be read. They are named in the notes and written
+    /// back as they were, so that a save does not throw away what someone has to fix.
+    floating_unread: Vec<Value>,
     pub look: Look,
     /// Keys of its own: each key as written ("cmd-shift-f") with the name of the command it
     /// runs.
@@ -194,7 +225,56 @@ impl Template {
         if let Some(twice) = blocks.iter().enumerate().find(|(i, b)| blocks[..*i].contains(b)).map(|(_, b)| *b) {
             return Err(format!("block \"{twice}\" appears twice in \"layout\""));
         }
-        Ok(Template { name, layout, look, keys, on, notes, rest })
+        let (floating, floating_unread) = match rest.get("floating") {
+            None | Some(Value::Null) => (Vec::new(), Vec::new()),
+            Some(floating) => floating_from(floating, &layout, &mut notes),
+        };
+        Ok(Template { name, layout, floating, floating_unread, look, keys, on, notes, rest })
+    }
+
+    /// Whether the block is in a window of its own.
+    pub fn floats(&self, block: &str) -> bool {
+        self.floating.iter().any(|floating| floating.block == block)
+    }
+
+    /// Whether the block is on screen: in the arrangement of the main window, or in a window
+    /// of its own.
+    pub fn shows(&self, block: &str) -> bool {
+        self.layout.contains(block) || self.floats(block)
+    }
+
+    /// Moves a block into a window of its own: out of the arrangement and into the floating
+    /// list. `place` and `display` say where the window goes, when that is known. A block
+    /// that floats already keeps its entry as it is.
+    pub fn float(&mut self, block: &str, place: Option<Rect>, display: Option<String>) {
+        self.layout.remove(block);
+        if !self.floats(block) {
+            self.floating.push(Floating { place, display, ..Floating::new(block) });
+        }
+    }
+
+    /// Takes a block out of the floating list. It is then in no place at all, until the
+    /// caller puts it into the arrangement. Returns whether it was floating.
+    pub fn unfloat(&mut self, block: &str) -> bool {
+        let before = self.floating.len();
+        self.floating.retain(|floating| floating.block != block);
+        self.floating.len() != before
+    }
+
+    /// Notes down where the window of a floating block is now. Returns whether that changed
+    /// anything (a window reports its place far more often than it moves).
+    pub fn set_place(&mut self, block: &str, place: Rect, display: Option<String>) -> bool {
+        let Some(floating) = self.floating.iter_mut().find(|floating| floating.block == block) else { return false };
+        if floating.place == Some(place) && floating.display == display {
+            return false;
+        }
+        floating.place = Some(place);
+        floating.display = display;
+        // A place that could not be read was kept as written; it is replaced now.
+        for field in PLACE_FIELDS.iter().chain(["display"].iter()) {
+            floating.rest.remove(*field);
+        }
+        true
     }
 
     /// The template as the text of its file, with the current layout.
@@ -202,6 +282,15 @@ impl Template {
         let mut out = self.rest.clone();
         out.insert("name".into(), Value::String(self.name.clone()));
         out.insert("layout".into(), self.layout.root.as_ref().map(node_to).unwrap_or(Value::Null));
+        let floating: Vec<Value> = self.floating.iter().map(floating_to).chain(self.floating_unread.iter().cloned()).collect();
+        if !floating.is_empty() {
+            out.insert("floating".into(), Value::Array(floating));
+        } else if out.get("floating").is_some_and(Value::is_array) {
+            // Nothing floats: a template without the list says the same in fewer words. What
+            // is written there and is not a list is a mistake (named in the notes) and stays
+            // for its author to fix.
+            out.remove("floating");
+        }
         let mut text = serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default();
         text.push('\n');
         text
@@ -359,6 +448,96 @@ fn colour(text: &str) -> Option<(u8, u8, u8)> {
         3 => Some((part(0, 1)? * 17, part(1, 1)? * 17, part(2, 1)? * 17)),
         _ => None,
     }
+}
+
+/// The four numbers of a place, as an entry of `floating` writes them.
+const PLACE_FIELDS: [&str; 4] = ["x", "y", "width", "height"];
+
+/// The `floating` part of a template: the blocks that are in windows of their own. Each entry
+/// is a block's name, or `{ "block": ..., "x": ..., "y": ..., "width": ..., "height": ...,
+/// "display": ... }` once its window has a place.
+///
+/// As in `look`, nothing in here can make the template unusable. An entry that cannot be read
+/// is skipped, named in the notes and handed back as the second value, to be kept in the
+/// file. An entry that says something the rest of the template contradicts (a block that is
+/// also in the layout, or twice in the list) is skipped and named, and not kept: the block has
+/// its place already.
+fn floating_from(value: &Value, layout: &Layout, notes: &mut Vec<String>) -> (Vec<Floating>, Vec<Value>) {
+    let (mut floating, mut unread): (Vec<Floating>, Vec<Value>) = (Vec::new(), Vec::new());
+    let Some(items) = value.as_array() else {
+        notes.push("\"floating\" must be a list of blocks: [{ \"block\": \"output\" }] (ignored)".to_string());
+        return (floating, unread);
+    };
+    for item in items {
+        let entry = match item {
+            Value::String(name) if !name.is_empty() => Some(Floating::new(name)),
+            Value::Object(fields) => match fields.get("block") {
+                Some(Value::String(name)) if !name.is_empty() => Some(floating_entry(name, fields, notes)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(entry) = entry else {
+            notes.push("every entry of \"floating\" must be a block name in quotes, or { \"block\": ... } (ignored)".to_string());
+            unread.push(item.clone());
+            continue;
+        };
+        if layout.contains(&entry.block) {
+            notes.push(format!("\"floating\" names \"{}\", which is in \"layout\" already (ignored)", entry.block));
+        } else if floating.iter().any(|other| other.block == entry.block) {
+            notes.push(format!("block \"{}\" appears twice in \"floating\" (ignored)", entry.block));
+        } else {
+            floating.push(entry);
+        }
+    }
+    (floating, unread)
+}
+
+/// One entry of `floating` that is written out in full. A place or a display that cannot be
+/// read is named in the notes and left out; the block still floats, and the shell finds a
+/// place for its window.
+fn floating_entry(block: &str, fields: &Map<String, Value>, notes: &mut Vec<String>) -> Floating {
+    let mut entry = Floating::new(block);
+    entry.rest = fields.clone();
+    entry.rest.remove("block");
+    // A number that can be used as a length or a distance on a screen.
+    let number = |field: &str| fields.get(field).and_then(Value::as_f64).map(|n| n as f32).filter(|n| n.is_finite());
+    let written = PLACE_FIELDS.iter().filter(|field| fields.get(**field).is_some_and(|value| !value.is_null())).count();
+    match (number("x"), number("y"), number("width"), number("height")) {
+        (Some(x), Some(y), Some(width), Some(height)) if width > 0.0 && height > 0.0 => {
+            entry.place = Some(Rect { x, y, width, height });
+            for field in PLACE_FIELDS {
+                entry.rest.remove(field);
+            }
+        }
+        _ if written == 0 => {}
+        _ => notes.push(format!("the place of \"{block}\" in \"floating\" needs \"x\", \"y\", \"width\" and \"height\" as numbers, the last two above 0 (ignored)")),
+    }
+    match fields.get("display") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(name)) if !name.is_empty() => {
+            entry.display = Some(name.clone());
+            entry.rest.remove("display");
+        }
+        Some(_) => notes.push(format!("\"display\" of \"{block}\" in \"floating\" must be text in quotes (ignored)")),
+    }
+    entry
+}
+
+fn floating_to(entry: &Floating) -> Value {
+    let mut out = entry.rest.clone();
+    out.insert("block".into(), Value::String(entry.block.clone()));
+    if let Some(place) = entry.place {
+        // Whole numbers: a window is never placed more finely than that, and the file stays
+        // easy to read.
+        for (field, number) in PLACE_FIELDS.iter().zip([place.x, place.y, place.width, place.height]) {
+            out.insert((*field).into(), json!(number.round() as i64));
+        }
+    }
+    if let Some(display) = &entry.display {
+        out.insert("display".into(), Value::String(display.clone()));
+    }
+    Value::Object(out)
 }
 
 /// One part of a layout: `{ "tabs": [...] }` or `{ "split": "row", "parts": [...] }`.
@@ -583,6 +762,155 @@ mod tests {
         assert_eq!(note(r#"{ "image_opacity": 2 }"#), "\"image_opacity\" in \"look\" must be a number from 0 to 1 (ignored)");
         assert_eq!(note(r#"{ "line_height": "big" }"#), "\"line_height\" in \"look\" must be a number from 1 to 3 (ignored)");
         assert!(note("[]").starts_with("\"look\" must be an object"));
+    }
+
+    #[test]
+    fn a_template_without_floating_blocks_has_none_and_writes_none() {
+        assert!(Template::built_in().floating.is_empty());
+        let t = Template::parse(r#"{ "name": "X", "layout": { "tabs": ["editor"] } }"#).unwrap();
+        assert!(t.floating.is_empty() && t.notes.is_empty());
+        assert!(!t.to_json().contains("floating"));
+        // An empty list says the same, and is not carried along.
+        let t = Template::parse(r#"{ "name": "X", "floating": [], "layout": { "tabs": ["editor"] } }"#).unwrap();
+        assert!(t.floating.is_empty() && t.notes.is_empty());
+        assert!(!t.to_json().contains("floating"));
+    }
+
+    #[test]
+    fn floating_blocks_are_read_with_the_places_of_their_windows() {
+        let json = r#"{ "name": "X", "layout": { "tabs": ["editor"] }, "floating": [
+            { "block": "output", "x": 1240, "y": -80.4, "width": 640, "height": 420, "display": "37D8832A-2D66" },
+            "files"
+        ] }"#;
+        let t = Template::parse(json).unwrap();
+        assert!(t.notes.is_empty(), "{:?}", t.notes);
+        assert_eq!(t.floating.len(), 2);
+        assert_eq!(t.floating[0].block, "output");
+        assert_eq!(t.floating[0].place, Some(Rect { x: 1240.0, y: -80.4, width: 640.0, height: 420.0 }));
+        assert_eq!(t.floating[0].display.as_deref(), Some("37D8832A-2D66"));
+        // Only a name: the block floats, and where is for the shell to find.
+        assert_eq!((t.floating[1].block.as_str(), t.floating[1].place, t.floating[1].display.clone()), ("files", None, None));
+        assert!(t.floats("output") && t.floats("files") && !t.floats("editor"));
+        assert!(t.shows("output") && t.shows("editor") && !t.shows("terminal"));
+    }
+
+    #[test]
+    fn floating_blocks_survive_writing_and_reading() {
+        // "charts" is a block that is not installed here, and "pinned" a setting of a later
+        // version: neither means anything to this code, and both must come back from a save.
+        let json = r#"{ "name": "X", "layout": { "tabs": ["editor"] }, "floating": [
+            { "block": "output", "x": 1240, "y": 80, "width": 640, "height": 420, "display": "desk", "pinned": true },
+            { "block": "charts", "x": 10, "y": 20, "width": 300, "height": 200 },
+            "files"
+        ] }"#;
+        let t = Template::parse(json).unwrap();
+        let saved: Value = serde_json::from_str(&t.to_json()).unwrap();
+        assert_eq!(
+            saved["floating"],
+            json!([
+                { "block": "output", "x": 1240, "y": 80, "width": 640, "height": 420, "display": "desk", "pinned": true },
+                { "block": "charts", "x": 10, "y": 20, "width": 300, "height": 200 },
+                { "block": "files" }
+            ])
+        );
+        let again = Template::parse(&t.to_json()).unwrap();
+        assert_eq!(again.floating, t.floating);
+        assert_eq!(again.layout, t.layout);
+    }
+
+    #[test]
+    fn a_block_is_in_the_arrangement_or_floating_or_nowhere_and_never_in_two_places() {
+        let mut t = Template::parse(r#"{ "name": "X", "layout": { "split": "row", "parts": [ { "tabs": ["files"] }, { "tabs": ["editor", "output"] } ] } }"#).unwrap();
+        let place = Rect { x: 100.0, y: 50.0, width: 640.0, height: 420.0 };
+        t.float("output", Some(place), Some("desk".into()));
+        assert_eq!(t.layout.blocks(), ["files", "editor"]);
+        assert!(t.floats("output") && t.shows("output"));
+        assert_eq!((t.floating[0].place, t.floating[0].display.as_deref()), (Some(place), Some("desk")));
+        // Floating it again changes nothing: it has its window.
+        t.float("output", None, None);
+        assert_eq!(t.floating.len(), 1);
+        assert_eq!(t.floating[0].place, Some(place));
+        // A block that was not shown can float too.
+        t.float("terminal", None, None);
+        assert_eq!(t.floating.len(), 2);
+        // Taken out of the list it is nowhere, until it is put into the arrangement.
+        assert!(t.unfloat("output"));
+        assert!(!t.shows("output"));
+        assert!(!t.unfloat("output"));
+        let again = Template::parse(&t.to_json()).unwrap();
+        assert_eq!(again.layout.blocks(), ["files", "editor"]);
+        assert_eq!(again.floating.iter().map(|f| f.block.as_str()).collect::<Vec<_>>(), ["terminal"]);
+    }
+
+    #[test]
+    fn the_place_of_a_floating_window_is_noted_as_whole_numbers() {
+        let mut t = Template::parse(r#"{ "name": "X", "layout": { "tabs": ["editor"] }, "floating": ["output"] }"#).unwrap();
+        let place = Rect { x: 99.6, y: -12.2, width: 640.0, height: 419.5 };
+        assert!(t.set_place("output", place, Some("desk".into())));
+        // Told the same again, nothing changes: nothing needs saving.
+        assert!(!t.set_place("output", place, Some("desk".into())));
+        // Another display is a change, and so is a block that does not float: nothing to note.
+        assert!(t.set_place("output", place, None));
+        assert!(!t.set_place("editor", place, None));
+        let saved: Value = serde_json::from_str(&t.to_json()).unwrap();
+        assert_eq!(saved["floating"], json!([{ "block": "output", "x": 100, "y": -12, "width": 640, "height": 420 }]));
+    }
+
+    #[test]
+    fn every_kind_of_mistake_in_floating_has_its_own_note_and_the_rest_applies() {
+        let json = r#"{ "name": "X", "layout": { "tabs": ["editor"] }, "floating": [
+            { "block": "output", "x": 10, "y": 20, "width": 300, "height": 200 },
+            { "block": "editor" },
+            "output",
+            { "x": 1 },
+            7,
+            { "block": "files", "x": 10, "y": "top", "width": 300, "height": 200 },
+            { "block": "todo", "x": 10, "y": 20, "width": 0, "height": 200, "display": 2 }
+        ] }"#;
+        let t = Template::parse(json).unwrap();
+        assert_eq!(t.layout.blocks(), ["editor"]);
+        // The good entry applies; the two with a bad place float without one.
+        assert_eq!(t.floating.iter().map(|f| (f.block.as_str(), f.place.is_some())).collect::<Vec<_>>(), [("output", true), ("files", false), ("todo", false)]);
+        assert_eq!(
+            t.notes,
+            [
+                "\"floating\" names \"editor\", which is in \"layout\" already (ignored)",
+                "block \"output\" appears twice in \"floating\" (ignored)",
+                "every entry of \"floating\" must be a block name in quotes, or { \"block\": ... } (ignored)",
+                "every entry of \"floating\" must be a block name in quotes, or { \"block\": ... } (ignored)",
+                "the place of \"files\" in \"floating\" needs \"x\", \"y\", \"width\" and \"height\" as numbers, the last two above 0 (ignored)",
+                "the place of \"todo\" in \"floating\" needs \"x\", \"y\", \"width\" and \"height\" as numbers, the last two above 0 (ignored)",
+                "\"display\" of \"todo\" in \"floating\" must be text in quotes (ignored)",
+            ]
+        );
+        // What could not be read is still in the file after a save, for its author to fix.
+        // What contradicted the layout is not: that block has its place.
+        let saved: Value = serde_json::from_str(&t.to_json()).unwrap();
+        assert_eq!(
+            saved["floating"],
+            json!([
+                { "block": "output", "x": 10, "y": 20, "width": 300, "height": 200 },
+                { "block": "files", "x": 10, "y": "top", "width": 300, "height": 200 },
+                { "block": "todo", "x": 10, "y": 20, "width": 0, "height": 200, "display": 2 },
+                { "x": 1 },
+                7
+            ])
+        );
+        // Once the window has a place, that replaces what could not be read.
+        let mut t = t;
+        assert!(t.set_place("todo", Rect { x: 1.0, y: 2.0, width: 300.0, height: 200.0 }, None));
+        let saved: Value = serde_json::from_str(&t.to_json()).unwrap();
+        assert_eq!(saved["floating"][2], json!({ "block": "todo", "x": 1, "y": 2, "width": 300, "height": 200 }));
+    }
+
+    #[test]
+    fn floating_that_is_not_a_list_is_named_and_left_in_the_file() {
+        let t = Template::parse(r#"{ "name": "X", "layout": { "tabs": ["editor"] }, "floating": "output" }"#).unwrap();
+        assert!(t.floating.is_empty());
+        assert_eq!(t.notes, ["\"floating\" must be a list of blocks: [{ \"block\": \"output\" }] (ignored)"]);
+        assert_eq!(t.layout.blocks(), ["editor"]);
+        let saved: Value = serde_json::from_str(&t.to_json()).unwrap();
+        assert_eq!(saved["floating"], "output");
     }
 
     /// A new, empty folder for one test.
