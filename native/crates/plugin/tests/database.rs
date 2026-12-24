@@ -167,3 +167,53 @@ fn a_wide_or_long_result_is_shown_in_part_and_says_so() {
     assert_eq!(whole.chars().count(), 198 + 1 + 500);
     assert!(whole.contains("文😀x"));
 }
+
+#[test]
+fn stop_ends_the_whole_file_and_a_file_too_large_is_not_run_in_part() {
+    if !has("python3") {
+        return;
+    }
+    let (project, data) = (folder("db", "stop"), folder("db", "stop-data"));
+    std::fs::write(project.join("big.sqlite"), "").unwrap();
+    // A hundred thousand short statements. Each is over long before it could be interrupted:
+    // Stop has to end the file between two of them.
+    let many = project.join("many.sql");
+    let mut text = String::from("CREATE TABLE t (n INTEGER);\n");
+    for n in 0..100_000 {
+        text.push_str(&format!("INSERT INTO t VALUES ({n});\n"));
+    }
+    std::fs::write(&many, &text).unwrap();
+    let mut session = Session::start(&plugin_folder(), &project, &data);
+    session.save(&many);
+    session.until_shown("result", "many.sql  on  big.sqlite");
+    session.click("run");
+    session.until_shown("result", "The database is working");
+    // A moment, so that Stop comes while statements are being done and not before the first.
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    session.click("run");
+    session.until_shown("result", "Stopped.");
+    let stopped = shown(&session.said, "result").into_iter().find(|line| line.starts_with("Stopped.")).unwrap();
+    // It says how far it got, and it got nowhere near the end.
+    let done: usize = stopped.trim_start_matches("Stopped. ").split(' ').next().unwrap().replace(',', "").parse().unwrap_or_else(|_| panic!("{stopped}"));
+    assert!(stopped.ends_with("before that were done.") && done > 0 && done < 100_000, "{stopped}");
+    // What ran before Stop counts, and nothing after it ran: one row for each statement done
+    // but the first, which made the table.
+    let count = project.join("count.sql");
+    std::fs::write(&count, "SELECT count(*) AS rows FROM t;\n").unwrap();
+    session.save(&count);
+    session.click("run");
+    session.until_shown("result", "rows");
+    assert_eq!(shown(&session.said, "result").last().unwrap(), &format!("{}", done - 1));
+
+    // A file of more than 5 MB is not begun: its first part would be done and the rest left out.
+    let huge = project.join("huge.sql");
+    std::fs::write(&huge, format!("DROP TABLE t;\n{}", "-- padding\n".repeat(500_000))).unwrap();
+    session.save(&huge);
+    session.click("run");
+    session.until_shown("result", "This file is larger than 5 MB, which is more than is run from here. Nothing was done.");
+    std::fs::write(&count, "SELECT count(*) AS still_there FROM t;\n").unwrap();
+    session.click("q-0");
+    session.click("run");
+    session.until_shown("result", "still_there");
+    session.finish();
+}

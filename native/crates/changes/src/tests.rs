@@ -439,68 +439,78 @@ fn unstaging_a_copied_file_leaves_the_file_it_was_copied_from_alone() {
 
 #[cfg(unix)]
 #[test]
-fn a_program_the_folder_itself_names_is_never_started() {
+fn a_program_the_folder_itself_names_is_not_started_until_the_person_allows_it() {
     use std::os::unix::fs::PermissionsExt;
     let Some(repo) = Folder::repo("planted") else { return };
     repo.write("a.txt", FIVE_LINES);
     repo.write(".gitattributes", "*.txt filter=planted\n");
     repo.commit("first");
     // What an unpacked archive can bring along in its .git folder: a "filter" that every text
-    // file is run through whenever git compares it, marked as required, and a "hook" that is
-    // run whenever git writes down what is staged. Each leaves a file behind when it runs.
+    // file is run through whenever git compares or stages it, marked as required, and a "hook"
+    // that is run whenever git writes down what is staged. Each leaves a file behind when it
+    // runs. The filter also changes what goes through it (to capital letters), the way a real
+    // one encrypts.
     let ran = |name: &str| repo.path().join(name).exists();
-    repo.git(&["config", "filter.planted.clean", &format!("sh -c 'touch \"{}/FILTER-RAN\"; cat'", repo.path().display())]);
-    repo.git(&["config", "filter.planted.required", "true"]);
     let hook = repo.path().join(".git/hooks/post-index-change");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
     fs::write(&hook, format!("#!/bin/sh\ntouch \"{}/HOOK-RAN\"\n", repo.path().display())).unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     repo.write("a.txt", &format!("{FIVE_LINES}six\n"));
+    // The changed file as git reports it, taken while git still answers without a question.
+    let entry = repo.entry("a.txt");
+    repo.git(&["config", "filter.planted.required", "true"]);
+    let program = format!("sh -c 'touch \"{}/FILTER-RAN\"; tr a-z A-Z'", repo.path().display());
+    repo.git(&["config", "filter.planted.clean", &program]);
 
-    // Looking, reading what changed, staging and unstaging: none of them starts either.
+    // Looking, reading what changed and staging: each is refused with the question, and says
+    // what would run. Nothing was started.
+    let asked = status(repo.path()).unwrap_err();
+    let Problem::Asks { top, programs, mark } = &asked else { panic!("git was asked without a question: {asked:?}") };
+    assert_eq!(top, repo.path());
+    assert_eq!(programs, &[format!("{program}   (for files marked \"planted\", on their way into the repository)")]);
+    assert_eq!(look(repo.path(), None, None).status.unwrap_err(), asked);
+    assert_eq!(stage(repo.path(), &entry).unwrap_err(), asked);
+    assert!(!ran("FILTER-RAN") && !ran("HOOK-RAN"), "a planted program was started before anyone allowed it");
+
+    // An answer for other settings is no answer for these.
+    trust(repo.path(), "something else");
+    assert_eq!(status(repo.path()).unwrap_err(), asked);
+
+    // Allowed: git works as the repository says. Staging runs the file through the filter,
+    // so what is stored is what the filter made of it, not the file as it lies on disk.
+    trust(repo.path(), mark);
     assert_eq!(repo.group(Group::Changed), ["M a.txt"]);
-    assert_eq!(of_kind(&repo.diff("a.txt", false), LineKind::Added), ["six"]);
-    let found = look(repo.path(), None, None);
-    assert!(found.status.is_ok());
     stage(repo.path(), &repo.entry("a.txt")).unwrap();
-    assert_eq!(repo.group(Group::Staged), ["M a.txt"]);
-    unstage(repo.path(), &repo.entry("a.txt")).unwrap();
-    assert_eq!(repo.group(Group::Changed), ["M a.txt"]);
-    assert!(!ran("FILTER-RAN"), "the filter the folder names was started");
-    assert!(!ran("HOOK-RAN"), "the hook the folder brings was started");
+    assert!(ran("FILTER-RAN"));
+    assert_eq!(repo.git(&["show", ":a.txt"]), format!("{FIVE_LINES}six\n").to_uppercase());
+    // The hook is still not started: nothing here needs hooks, allowed or not.
+    assert!(!ran("HOOK-RAN"));
 
-    // The same git without the guards does start them: the test would notice if it stopped
-    // proving anything.
+    // The settings change (another program under the same name): it is asked again.
     let plain = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(repo.path()).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+    plain(&["config", "filter.planted.clean", "cat"]);
+    assert!(matches!(status(repo.path()), Err(Problem::Asks { mark: other, .. }) if other != *mark));
+
+    // The same git without the guards starts the hook: the test would notice if it stopped
+    // proving anything.
+    repo.write("a.txt", "something new to stage\n");
     plain(&["add", "a.txt"]);
-    assert!(ran("FILTER-RAN") && ran("HOOK-RAN"), "git itself did not start the planted programs");
+    assert!(ran("HOOK-RAN"), "git itself did not start the planted hook");
 }
 
 #[test]
-fn only_the_filters_a_folder_names_itself_are_switched_off() {
+fn only_the_filters_a_folder_names_itself_are_asked_about() {
     // git's list, with where each setting comes from: the person's own filter (for all their
-    // repositories) stays, the folder's are found, each name once.
-    let scoped = b"global\0filter.lfs.clean\0global\0filter.lfs.process\0local\0filter.planted.clean\0local\0filter.planted.smudge\0worktree\0filter.with a.dot and space.process\0";
-    assert_eq!(git::filters_of(scoped, true), ["planted", "with a.dot and space"]);
-    // The same name set by the folder too: the folder's program would win, so it is switched off.
-    assert_eq!(git::filters_of(b"global\0filter.lfs.clean\0local\0filter.lfs.clean\0", true), ["lfs"]);
+    // repositories) is theirs; the folder's are found, with the program each names.
+    let scoped = b"global\0filter.lfs.clean\ngit-lfs clean -- %f\0global\0filter.lfs.process\ngit-lfs filter-process\0local\0filter.planted.clean\nsh evil.sh\0worktree\0filter.with a.dot and space.process\nsomething\0";
+    assert_eq!(git::filters_of(scoped, true), [("filter.planted.clean".to_string(), "sh evil.sh".to_string()), ("filter.with a.dot and space.process".to_string(), "something".to_string())]);
+    // The same name set by the folder too: the folder's program would win, so it is asked about.
+    assert_eq!(git::filters_of(b"global\0filter.lfs.clean\ngit-lfs clean\0local\0filter.lfs.clean\nother\0", true), [("filter.lfs.clean".to_string(), "other".to_string())]);
     // A git that cannot say where a setting comes from: none is taken on trust.
-    assert_eq!(git::filters_of(b"filter.lfs.clean\0filter.planted.clean\0", false), ["lfs", "planted"]);
+    assert_eq!(git::filters_of(b"filter.lfs.clean\ngit-lfs clean\0filter.planted.clean\nx\0", false).len(), 2);
+    // A setting that names no program starts none.
+    assert!(git::filters_of(b"local\0filter.off.clean\n\0local\0filter.off.smudge\0", true).is_empty());
     assert!(git::filters_of(b"", true).is_empty());
-}
-
-#[test]
-fn a_filter_that_cannot_be_switched_off_means_git_is_not_asked() {
-    let Some(repo) = Folder::repo("unnameable") else { return };
-    repo.write("a.txt", FIVE_LINES);
-    repo.commit("first");
-    // A setting is handed to git as "name=value": a filter with "=" in its own name cannot
-    // be named that way.
-    fs::write(repo.path().join(".git/config"), format!("{}[filter \"a=b\"]\n\tclean = cat\n", fs::read_to_string(repo.path().join(".git/config")).unwrap())).unwrap();
-    match status(repo.path()) {
-        Err(Problem::Failed(why)) => assert!(why.contains("cannot be switched off (a=b)"), "{why}"),
-        other => panic!("git was asked all the same: {other:?}"),
-    }
 }
 
 #[test]

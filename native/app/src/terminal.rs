@@ -219,6 +219,11 @@ impl TerminalArea {
                     "pageup" if key.modifiers.shift && !modes.full_screen => terminal.scroll(page),
                     "pagedown" if key.modifiers.shift && !modes.full_screen => terminal.scroll(-page),
                     name => {
+                        // Option with a key that types something is left to the system's
+                        // text input, which types it.
+                        if option_types(key.modifiers.alt, key.modifiers.control, key.key_char.as_deref()) {
+                            return;
+                        }
                         let mods = Mods { shift: key.modifiers.shift, alt: key.modifiers.alt, ctrl: key.modifiers.control };
                         let Some(bytes) = term::key_bytes(name, mods, modes.app_cursor) else { return };
                         terminal.write(bytes);
@@ -735,9 +740,38 @@ impl InputHandler for TerminalInput {
     }
 }
 
+/// Whether a key pressed with Option is typed, and not sent to the shell as "Meta".
+///
+/// On many keyboards Option is how everyday characters are typed: `@` is Option+L on a German
+/// keyboard, `#` is Option+3 on a British one, and `[ ] { } | \ ~` need it on several. Those
+/// must arrive as what they are. `typed` is what the keyboard layout makes of the key with
+/// Option held; when that is a visible character, the key types it, as in the system's own
+/// terminal. Keys that type nothing keep their meaning for the shell: Option with an arrow
+/// moves by a word, Option with Backspace deletes one.
+fn option_types(option: bool, control: bool, typed: Option<&str>) -> bool {
+    option && !control && typed.is_some_and(|text| !text.is_empty() && text.chars().all(|letter| !letter.is_control() && !letter.is_whitespace()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn option_types_what_the_keyboard_says_and_moves_by_words_with_the_arrows() {
+        // German keyboard, Option+L: an "@". British, Option+3: a "#". They are typed.
+        assert!(option_types(true, false, Some("@")));
+        assert!(option_types(true, false, Some("#")));
+        assert!(option_types(true, false, Some("{")));
+        // Arrows and Backspace type nothing: with Option they go to the shell, which moves
+        // and deletes by words.
+        assert!(!option_types(true, false, None));
+        // Enter and the space bar are not characters to wait for.
+        assert!(!option_types(true, false, Some("\n")));
+        assert!(!option_types(true, false, Some("\u{a0}")));
+        // Without Option nothing changes, and with Control the key is a command.
+        assert!(!option_types(false, false, Some("a")));
+        assert!(!option_types(true, true, Some("@")));
+    }
 
     #[test]
     fn a_point_is_found_in_its_cell_and_its_half() {

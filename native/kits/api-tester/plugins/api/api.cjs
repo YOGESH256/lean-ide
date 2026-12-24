@@ -403,6 +403,8 @@ function main() {
   /** Ends the program, once everything said so far has been written out. */
   const leave = () => process.stdout.write("", () => process.exit(0));
   const keyOf = (pick) => (pick ? `${pick.file}#${pick.number}` : "");
+  /** A file as it is named in the list: from the folder the requests are in, when there is one. */
+  const nameOf = (file) => (home ? path.relative(home, file) : file);
   const tilde = (folder) => (folder.startsWith(os.homedir() + path.sep) ? "~" + folder.slice(os.homedir().length) : folder);
   const real = (file) => {
     try {
@@ -476,7 +478,7 @@ function main() {
         unlisted += entry.requests.length;
         return;
       }
-      items.push({ item: path.relative(home, entry.file), icon: "file", id: `file-${position}` });
+      items.push({ item: nameOf(entry.file), icon: "file", id: `file-${position}` });
       if (!entry.requests.length) items.push({ text: "No request in this file yet.", quiet: true });
       listed.forEach((one, number) => {
         if (one.file !== entry.file) return;

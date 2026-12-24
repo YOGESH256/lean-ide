@@ -33,6 +33,7 @@ LONGEST_VALUE = 8000  # and this much of it at the most
 MOST_FILES = 200  # more databases and queries than this are not listed
 MOST_TABLES = 500  # nor more tables of one database
 MOST_FOLDERS = 2000  # more folders than this are not looked into
+LARGEST_FILE = 5 * 1024 * 1024  # a larger .sql file is not run
 DEEPEST = 5  # folders inside folders, this far down
 SKIPPED = {"node_modules", "target", "dist", "build", "venv", "__pycache__"}
 DATABASE_ENDINGS = (".sqlite", ".sqlite3", ".db")
@@ -306,16 +307,30 @@ def run_file(job, path, file):
     began = time.monotonic()
     title = "%s on %s" % (name_of(file), name_of(path))
     try:
+        # A file is run whole or not at all. Reading only its first part would do the first
+        # statements and leave the rest out without a word: half of a set of data.
+        if os.path.getsize(file) > LARGEST_FILE:
+            return answer(title, problem="This file is larger than %d MB, which is more than is run from here. Nothing was done." % (LARGEST_FILE // (1024 * 1024)))
         with open(file, encoding="utf-8", errors="replace") as source:
-            text = source.read(5 * 1024 * 1024)
+            text = source.read()
     except OSError as problem:
         return answer(title, problem="Could not read the file: %s" % problem)
     done, changed, last, line = 0, 0, None, 0
+
+    def stopped_after():
+        return answer(title, problem="Stopped." + (" %s before that %s done." % (count_of(done, "statement"), "was" if done == 1 else "were") if done else " Nothing was done."))
+
     try:
+        if job["stopped"]:
+            return stopped_after()
         connection = open_database(path, read_only=False)
         job["connection"] = connection
         try:
             for line, statement in statements(text):
+                # Stop means the rest of the file too, not only the statement that happens to
+                # run at that moment (a short one is over before it can be interrupted).
+                if job["stopped"]:
+                    return stopped_after()
                 before = connection.total_changes
                 cursor = connection.execute(statement)
                 if cursor.description:

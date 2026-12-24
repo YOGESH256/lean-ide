@@ -146,6 +146,13 @@ pub fn mark(kit: &Path) -> String {
     hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// A short mark for a text: the same text gives the same mark, any other text another. For
+/// answers that are about something other than a kit (the programs a folder's git settings
+/// name), which are kept in the same notes.
+pub fn mark_of_text(text: &str) -> String {
+    Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Whether the user allowed this choice to run exactly what `mark` stands for.
 pub fn is_allowed(user_dir: Option<&Path>, choice: &str, mark: &str) -> bool {
     let Some(state) = user_dir.and_then(read_state) else { return false };
@@ -197,6 +204,13 @@ mod tests {
         std::fs::write(kit.join("plugins/todo/todo.py"), "print('a to-do list')\n").unwrap();
         std::fs::write(kit.join("template.json"), r#"{ "name": "To do", "layout": { "tabs": ["todo"] } }"#).unwrap();
         kit
+    }
+
+    #[test]
+    fn a_text_has_a_mark_of_its_own() {
+        assert_eq!(mark_of_text("git-crypt clean"), mark_of_text("git-crypt clean"));
+        assert_ne!(mark_of_text("git-crypt clean"), mark_of_text("git-crypt clean "));
+        assert_eq!(mark_of_text("").len(), 64);
     }
 
     #[test]

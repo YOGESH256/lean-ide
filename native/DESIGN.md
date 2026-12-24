@@ -125,6 +125,9 @@ Inside the template the arrangement is a tree of splits and tab groups:
   something inside it was given the keyboard: opening a file from the file tree puts the
   cursor into a floating editor; running a program does not move the keyboard to a floating
   Output.
+- The main window does not come forward by itself over a floating window that lies on it
+  and that the person is working in: a file opened from a floating file tree shows in the
+  main window beside it, and a click there brings the main window forward as always.
 - A floating block that asks to be in front is brought forward only when no part of its
   window can be seen (it is minimised or wholly covered).
 - Closing the main window quits the app, and the floating windows go with it. Choosing
@@ -416,13 +419,15 @@ a tab beside Output.
 - Rows are as high as the font, not as the roomier lines of the editor, so that the lines of
   boxes and tables meet from row to row. The sixteen named colours come from the template's
   look and stay readable on its background.
-- Copy and paste work as everywhere (Cmd+C on marked text, Cmd+V). Option is Meta, as shells
-  expect. Stop (Cmd+.) sends Ctrl+C to a program that runs in it.
+- Copy and paste work as everywhere (Cmd+C on marked text, Cmd+V). Option with a key types
+  what the keyboard says (`@` on a German keyboard, `#` on a British one), as in the system's
+  own terminal; with an arrow it moves by a word and with Backspace it deletes one. Stop
+  (Cmd+.) sends Ctrl+C to a program that runs in it.
 - When the block goes, everything it started goes with it: no program is left running.
 - When the shell ends (`exit`), the block says so; Enter starts a new one.
 - Not built: mouse clicks told to programs (only the wheel is), links to click, a scrollbar,
-  a blinking cursor. On keyboards that need Option for `@ [ ] { } |`, those cannot be typed
-  in it yet.
+  a blinking cursor, and a setting to make Option send "Meta" for letters too (which some
+  people want for Option+B and Option+F in the shell).
 
 ### The Changes block
 
@@ -439,12 +444,18 @@ What has changed in the project's git repository, as a tab beside the file tree.
 - The block asks git itself (the `git` program), never a library: what it shows is what git
   would say in a terminal. It asks only while it is on screen: after a save, after a program
   that was run, when the window comes back to the front, and every few seconds.
-- **Looking at a folder never starts a program that the folder names.** A repository's own
-  settings come along when a folder is unpacked or copied, and they can name programs that
-  git starts by itself: one to ask which files changed, "filters" that files are run through
-  whenever git compares them (a plain look does that), and "hooks". Every git this block
-  starts has all of these switched off. Filters the person set up for all their repositories
-  are theirs and stay. A repository inside the repository is not looked into.
+- **Looking at a folder never starts a program that the folder names, unless the person said
+  yes.** A repository's own settings come along when a folder is unpacked or copied, and they
+  can name programs that git starts by itself. Two kinds are always switched off, because
+  nothing here needs them: the program that tells git which files changed, and "hooks". The
+  third kind cannot simply be switched off: "filters", which every file of some kind is run
+  through when git compares or stages it. People set those up on purpose (one encrypts
+  secret files on their way into the repository; staging without it would store them in the
+  clear). So a folder whose own settings name filters is asked about first: the block shows
+  what would run and a button, "Allow for This Folder", and git is not asked anything until
+  then. The answer is noted for that folder and those very settings; other settings are
+  asked about again. Filters the person set up for all their repositories are theirs and
+  were never in question. A repository inside the repository is not looked into.
 - Limits: 2000 files, 5000 lines of one file's changes. git gets 30 seconds.
 - Not built yet: writing a commit, push and pull, discarding changes.
 

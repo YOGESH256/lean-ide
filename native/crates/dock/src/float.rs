@@ -28,6 +28,11 @@ impl Rect {
         self.y + self.height
     }
 
+    /// Whether any part of this rectangle lies over `other`. Touching edges do not count.
+    pub fn overlaps(&self, other: &Rect) -> bool {
+        self.shared_with(other) > 0.0
+    }
+
     /// How much of this rectangle lies inside `other`, as an area. Nothing in common gives 0.
     fn shared_with(&self, other: &Rect) -> f32 {
         let across = self.right().min(other.right()) - self.x.max(other.x);
@@ -137,6 +142,17 @@ mod tests {
     /// one go (the second one starts where the first ends).
     fn beside() -> Display {
         Display { name: "desk".into(), area: Rect::new(1440.0, 0.0, 1920.0, 1080.0) }
+    }
+
+    #[test]
+    fn rectangles_overlap_when_they_share_any_area_and_not_when_they_only_touch() {
+        let main = Rect::new(100.0, 100.0, 800.0, 600.0);
+        // A window lying on the main window, wholly or with a corner.
+        assert!(Rect::new(200.0, 200.0, 300.0, 200.0).overlaps(&main));
+        assert!(Rect::new(50.0, 50.0, 100.0, 100.0).overlaps(&main));
+        // Beside it, edge to edge, and far away.
+        assert!(!Rect::new(900.0, 100.0, 300.0, 600.0).overlaps(&main));
+        assert!(!Rect::new(1200.0, 900.0, 300.0, 200.0).overlaps(&main));
     }
 
     #[test]

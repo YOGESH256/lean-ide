@@ -287,8 +287,67 @@ impl ChangesArea {
         .detach();
     }
 
+    /// The answer to "may this folder's git settings start their programs?": yes. It is noted
+    /// for this folder and these settings, so that it is asked once and not at every start;
+    /// when the settings name other programs, it is asked again.
+    fn allow_programs(&mut self, cx: &mut Context<Self>) {
+        let Known::Stuck(Problem::Asks { top, mark, .. }) = &self.known else { return };
+        ::changes::trust(top, mark);
+        if let Some(home) = config::user_dir()
+            && let Err(problem) = config::allow(&home, &noted_as(top), &config::mark_of_text(mark))
+        {
+            // It holds for now all the same; it will be asked again at the next start.
+            self.trouble = Some(format!("The answer could not be noted: {problem}"));
+        }
+        self.known = Known::NotYet;
+        self.want_look(true, cx);
+        cx.notify();
+    }
+
+    /// The question, in place of the list: what would run, and the button that allows it.
+    fn draw_question(&self, programs: &[String], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let allow = div()
+            .id("changes-allow")
+            .flex_none()
+            .h(px(theme.row_height + 2.))
+            .px(px(theme.space(3.)))
+            .flex()
+            .items_center()
+            .rounded(px(theme.space(1.)))
+            .border_1()
+            .border_color(theme.line)
+            .text_color(theme.ink_2)
+            .hover(|style| style.bg(theme.hover).text_color(theme.ink))
+            .active(|style| style.bg(theme.active))
+            .on_click(cx.listener(|area, _, _, cx| area.allow_programs(cx)))
+            .child("Allow for This Folder");
+        div()
+            .id("changes-question")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(theme.space(2.)))
+            .p(px(theme.space(3.)))
+            .child(div().text_color(theme.ink).child("This folder's git settings name programs that git starts by itself, whenever it looks at or stages files:"))
+            .children(programs.iter().take(20).map(|program| div().font_family(theme.mono_font.clone()).text_size(px(theme.font_size - 1.)).text_color(theme.ink_2).child(program.clone())))
+            .child(div().text_color(theme.ink_3).child("They run as you and can read your files. Until you allow them, git is not asked about this folder, so no changes are shown. Allow only a folder you trust."))
+            .child(div().flex().child(allow))
+            .into_any_element()
+    }
+
     /// Shows what a look found. `asked` is the row that was picked when the look began.
     fn take_look(&mut self, look: Look, asked: Option<Pick>, cx: &mut Context<Self>) {
+        // A question that was answered before, for this folder and these very settings, is
+        // not asked again: the answer is taken, and git is asked anew.
+        if let Err(Problem::Asks { top, mark, .. }) = &look.status
+            && config::is_allowed(config::user_dir().as_deref(), &noted_as(top), &config::mark_of_text(mark))
+        {
+            ::changes::trust(top, mark);
+            self.want_look(true, cx);
+            return;
+        }
         let known = match look.status {
             Ok(status) => Known::Read(status),
             Err(problem) => Known::Stuck(problem),
@@ -552,6 +611,12 @@ fn tool(id: impl Into<gpui::ElementId>, label: &'static str, theme: &Theme) -> g
 
 /// A few quiet words in the middle of an empty part, or in the error colour when they are bad
 /// news. They may wrap: a narrow column must still show all of them.
+/// The name under which the answer for a folder's git programs is kept in the notes, next to
+/// the answers for kits.
+fn noted_as(top: &std::path::Path) -> String {
+    format!("git:{}", top.display())
+}
+
 fn hint(text: String, bad: bool, theme: &Theme) -> AnyElement {
     div()
         .flex_1()
@@ -617,6 +682,8 @@ impl Render for ChangesArea {
         let list = match (&self.root, &self.known) {
             (None, _) => hint("This window has no folder open, so there are no changes to show".to_string(), false, &theme),
             (_, Known::NotYet) => hint("Looking for changes…".to_string(), false, &theme),
+            // The folder's own git settings name programs: asked about before git is.
+            (_, Known::Stuck(Problem::Asks { programs, .. })) => self.draw_question(programs, &theme, cx),
             // Not being a repository, or having no git, is no fault of anyone's: quiet words.
             (_, Known::Stuck(problem)) => hint(problem.to_string(), matches!(problem, Problem::Failed(_)), &theme),
             (_, Known::Read(status)) if status.is_clean() => hint("Nothing has changed".to_string(), false, &theme),
