@@ -1,0 +1,4 @@
+{
+  "name": "SQL with lazysql",
+  "about": "Tables, rows and queries of a database in a panel. Needs lazysql (brew install lazysql)"
+}

@@ -171,7 +171,8 @@ Floating blocks are part of the template, next to the layout:
   },
   "layout": { "...": "the tree above" },
   "keys": { "cmd-r": "run", "cmd-shift-f": "format" },
-  "on": { "save": ["format"] }
+  "on": { "save": ["format"] },
+  "programs": [ { "block": "git", "title": "Git", "run": "lazygit" } ]
 }
 ```
 
@@ -203,6 +204,54 @@ Floating blocks are part of the template, next to the layout:
 - A change to the file, or a drag in the window, takes effect at once, with no restart.
 - A template with a mistake is not applied: the last working one stays and the status bar says
   what is wrong.
+
+### Programs: a block that is a tool
+
+There are three ways to get a block. The shell brings some (editor, files, changes, terminal).
+A plugin is a small program that says what to show. And the third takes no code at all: any
+tool that lives in a terminal can be a block. A git client, a database client, an API client,
+a monitor, an AI assistant that runs in a terminal: the template names it, and it is a block
+like any other.
+
+```json
+"programs": [
+  { "block": "git", "title": "Git", "run": "lazygit" },
+  { "block": "db",  "title": "Database", "run": "harlequin -a sqlite \"{project}/shop.db\"" }
+]
+```
+
+- `block` is the name the layout uses for it; `title` is what it is called on screen (the
+  name with a capital letter, if left out); `run` is the program and what it is started with,
+  as one line. `{project}` is the folder that is open. The line is split into words as for
+  commands: no shell reads it, so nothing in it is a `$`, a `*` or a pipe.
+- The program runs in a terminal of its own, in the project's folder, from the moment its
+  block is first on screen until the window closes. A program named by its name alone is the
+  one the user installed: it is found where the user's shell would find it, and never among
+  the tools a project brings along (a folder cannot answer to "lazygit" with a program of its
+  own). A program written with its folder (`{project}/tools/x`) is taken as written. When it ends, the block says so, and Enter starts it again. A program that is not
+  installed is named in its block: tools are not brought along, they are installed as usual.
+- The block can be a tab, float in a window of its own, or be taken off the screen, like any
+  block. Its colours follow the look, because the terminal's do.
+- The tool keeps its own keys and its own ways. The window's own keys (those with Cmd, and
+  any the template sets) are the window's.
+- A mistake costs only its entry and is named in the status bar. A name that a block of the
+  shell or of a plugin has already is left out. A `run` is one line of 120 letters at most
+  and a `title` 30: the question that asks about a program shows its whole line, first, so
+  nothing of it can be pushed out of sight.
+- Programs are asked about before they run, like a kit's: see Safety. A window is built with
+  the programs its template had when it was chosen; a template that names others later is
+  not followed in that until it is chosen again. That holds for every template, the default
+  one too: programs that were not allowed as they are now are not started at the start
+  either, and the status bar says how to get to the question.
+
+Kits that are nothing but such lines and a layout come along: `kits/lazygit` (git),
+`kits/lazysql` (databases), `kits/atac` (API requests), and `kits/workbench`, which has all
+three and a monitor as tabs beside the editor. Each needs its tools installed; they are small
+single programs (about 60 MB together).
+
+Seen with these tools: they draw as in any terminal, take keys and mouse clicks, and their
+colours follow the look. A tool says so itself when its block is too small for it (the
+monitor wants 80 letters across).
 
 ## Pack file (one language)
 
@@ -425,8 +474,11 @@ a tab beside Output.
   (Cmd+.) sends Ctrl+C to a program that runs in it.
 - When the block goes, everything it started goes with it: no program is left running.
 - When the shell ends (`exit`), the block says so; Enter starts a new one.
-- Not built: mouse clicks told to programs (only the wheel is), links to click, a scrollbar,
-  a blinking cursor, and a setting to make Option send "Meta" for letters too (which some
+- A program that asks for the mouse (a tool with lists and buttons to click) is told of
+  clicks and of the wheel. At the shell's prompt the mouse marks text; while a program has
+  the mouse, holding Shift marks text all the same.
+- Not built: the right and middle mouse buttons for programs, links to click, a scrollbar, a
+  blinking cursor, and a setting to make Option send "Meta" for letters too (which some
   people want for Option+B and Option+F in the shell).
 
 ### The Changes block
@@ -478,12 +530,15 @@ What has changed in the project's git repository, as a tab beside the file tree.
 - So nothing new runs silently. The first time a plugin, or anything from a project's `.lean/`
   folder, wants to run, the shell shows exactly which programs and commands it will start and
   asks. Saying no leaves the block empty with a note; nothing else breaks.
-- What you put into `~/.lean/` yourself is trusted.
+- What you put into `~/.lean/` yourself is trusted, with one exception: a template that
+  starts programs in blocks (`programs`). A template is one file and files get passed on, so
+  its programs are shown and asked about like a kit's, once, and again when they change.
 
 How it works today, for kits:
 
-- Choosing a kit that would run anything shows the list: its plugins' programs, the language
-  servers and commands of its packs, and the commands its template runs by itself (`on`).
+- Choosing a kit that would run anything shows the list: the programs its template starts in
+  blocks, its plugins' programs, the language servers and commands of its packs, and the
+  commands its template runs by itself (`on`).
 - The question has three answers. "Not now" changes nothing, and is what Escape answers.
   "Show the Kit's Folder" opens the folder to look inside. "Allow" takes a click: no key says
   yes by accident.

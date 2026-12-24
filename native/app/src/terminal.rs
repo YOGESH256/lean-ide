@@ -18,7 +18,7 @@ use gpui::{
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
-use term::{Colour, CursorShape, Event, Events, Launch, Look, Marking, Mods, Palette, Terminal};
+use term::{Colour, CursorShape, Event, Events, Launch, Look, Marking, Mods, Palette, Press, Terminal};
 
 /// A breath between two looks at what the shell has printed. A program that prints without end
 /// then costs one drawing per breath, not one per piece of output; a shell that is quiet costs
@@ -53,6 +53,8 @@ struct Drawn {
 }
 
 pub struct TerminalArea {
+    /// The one program this block runs in place of the shell; None for the Terminal itself.
+    tool: Option<Tool>,
     /// The folder the shell starts in: the project.
     dir: Option<PathBuf>,
     /// The shell and its screen. Dropping it stops the shell and everything it started. It is
@@ -73,6 +75,9 @@ pub struct TerminalArea {
     wheel_rest: f32,
     /// The mouse is held down and marks text.
     marking: bool,
+    /// The program in the terminal was told that the mouse button went down, over this cell
+    /// (or the cell the pointer was last reported at): it is owed the news that it came up.
+    told_of_press: Option<(usize, usize)>,
     drawn: Option<Drawn>,
     /// How many cells fitted when the block was drawn last.
     fits: Option<term::Size>,
@@ -84,12 +89,22 @@ pub struct TerminalArea {
 
 impl TerminalArea {
     pub fn new(dir: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        Self::build(dir, None, cx)
+    }
+
+    /// A terminal that runs one program and not the shell: `name` is what the block is
+    /// called, `run` the program's line as the template has it.
+    pub fn running(dir: Option<PathBuf>, name: String, run: String, cx: &mut Context<Self>) -> Self {
+        Self::build(dir, Some(Tool { name, run }), cx)
+    }
+
+    fn build(dir: Option<PathBuf>, tool: Option<Tool>, cx: &mut Context<Self>) -> Self {
         // Quitting must not leave the shell running, nor anything it started.
         let subscription = cx.on_app_quit(|area, _| {
             area.terminal = None;
             async {}
         });
-        Self { dir, terminal: None, state: State::Asleep, woken: false, run: 0, composing: String::new(), wheel_rest: 0.0, marking: false, drawn: None, fits: None, told: None, focus: cx.focus_handle(), _subscription: subscription }
+        Self { tool, dir, terminal: None, state: State::Asleep, woken: false, run: 0, composing: String::new(), wheel_rest: 0.0, marking: false, told_of_press: None, drawn: None, fits: None, told: None, focus: cx.focus_handle(), _subscription: subscription }
     }
 
     /// The block is on screen: its shell may run from now on.
@@ -134,7 +149,29 @@ impl TerminalArea {
         self.run += 1;
         self.composing.clear();
         self.marking = false;
-        let mut launch = Launch::user_shell(self.dir.as_deref());
+        // A tool is looked for where the user's shell finds programs. Started from the Dock,
+        // the app learns that a moment after it opens: until then a tool that is installed
+        // would be "not found". So the start waits for that moment.
+        if self.tool.is_some() && !commands::path_is_settled() {
+            self.run -= 1;
+            cx.spawn(async move |area, cx| {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let _ = area.update(cx, |area, cx| area.start_if_asleep(cx));
+            })
+            .detach();
+            return;
+        }
+        let mut launch = match &self.tool {
+            None => Launch::user_shell(self.dir.as_deref()),
+            Some(tool) => match tool_launch(tool, self.dir.as_deref()) {
+                Ok(launch) => launch,
+                Err(why) => {
+                    self.state = State::Failed(why);
+                    cx.notify();
+                    return;
+                }
+            },
+        };
         // Shells and their start files look at this name. Left as it was, a shell started
         // from another terminal program would believe it still runs inside that one.
         launch.env.push(("TERM_PROGRAM".to_string(), "lean".to_string()));
@@ -281,9 +318,18 @@ impl TerminalArea {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let (Some(terminal), Some((column, row, right_half))) = (&self.terminal, self.cell_at(event.position)) else { return };
-        if event.modifiers.shift {
+        // A program that asked for the mouse (a tool with buttons and lists to click) is told
+        // of the click. Shift keeps the click for the terminal, to mark text all the same.
+        if !event.modifiers.shift && terminal.mouse(Press::Down, mods_of(&event.modifiers), column, row) {
+            self.told_of_press = Some((column, row));
+            return;
+        }
+        if event.modifiers.shift && !terminal.modes().mouse {
+            // At the prompt, Shift stretches what is marked already.
             terminal.mark_to(column, row, right_half);
         } else {
+            // A new mark begins here. Also with Shift while a program has the mouse: there
+            // Shift is what makes the click the terminal's own, and nothing is marked yet.
             let marking = match event.click_count {
                 0 | 1 => Marking::Characters,
                 2 => Marking::Words,
@@ -296,6 +342,15 @@ impl TerminalArea {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The program was told of the press: it is told where the pointer goes with the
+        // button held, cell by cell, if it asked for that too.
+        if let (Some(at), Some(terminal), Some((column, row, _))) = (self.told_of_press, &self.terminal, self.cell_at(event.position)) {
+            if event.pressed_button == Some(MouseButton::Left) && at != (column, row) {
+                terminal.mouse(Press::Drag, mods_of(&event.modifiers), column, row);
+                self.told_of_press = Some((column, row));
+            }
+            return;
+        }
         if !self.marking || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -305,8 +360,15 @@ impl TerminalArea {
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.marking = false;
+        // A program that heard the button go down hears it come up, wherever that is.
+        if let Some(at) = self.told_of_press.take()
+            && let Some(terminal) = &self.terminal
+        {
+            let (column, row, _) = self.cell_at(event.position).unwrap_or((at.0, at.1, false));
+            terminal.mouse(Press::Up, mods_of(&event.modifiers), column, row);
+        }
     }
 
     /// The wheel. What it does is for the program in the terminal to say: see `term::wheel`.
@@ -346,11 +408,46 @@ fn whole_lines(rest: f32, moved: f32) -> (i32, f32) {
     (lines as i32, all - lines)
 }
 
-/// What to say under the screen of a shell that has ended.
-fn ended_words(code: Option<i32>) -> String {
+/// The keys held with a click, as a terminal program is told them.
+fn mods_of(held: &gpui::Modifiers) -> Mods {
+    Mods { shift: held.shift, alt: held.alt, ctrl: held.control }
+}
+
+/// The one program a terminal block runs in place of the shell.
+struct Tool {
+    /// What the block is called: "Git".
+    name: String,
+    /// The program's line as the template has it: "lazygit".
+    run: String,
+}
+
+/// Works out how to start a block's program: its line is split into words (`{project}` is the
+/// folder that is open), and the program is looked for where the user's shell would find it.
+fn tool_launch(tool: &Tool, dir: Option<&std::path::Path>) -> Result<Launch, String> {
+    let words = commands::build(&tool.run, &commands::Places { file: None, project: dir }).map_err(|why| format!("The line for {} cannot be read: {why}", tool.name))?;
+    // A program named by its name alone is the one the user has installed: it is looked for
+    // where their shell looks, and not among the tools a project brings (its .venv, its
+    // node_modules). The block was allowed for the name; the folder that happens to be open
+    // must not be able to answer to that name with a program of its own. A program written
+    // with its folder ("{project}/tools/x") is taken as written: that was what was allowed.
+    let named = std::path::Path::new(&words[0]);
+    let program = if named.components().count() > 1 { dir.map(|dir| dir.join(named)).filter(|path| path.is_file()) } else { commands::find_on_path(&words[0]) };
+    let Some(program) = program else {
+        return Err(format!("{} was not found on this computer. It has to be installed before this block can show it", words[0]));
+    };
+    let path = commands::search_path().map(|path| path.to_string_lossy().into_owned());
+    Ok(Launch::program(program.to_string_lossy().into_owned(), words[1..].to_vec(), dir, path))
+}
+
+/// What to say under the screen of a shell, or of a block's program, that has ended.
+fn ended_words(tool: Option<&str>, code: Option<i32>) -> String {
+    let (what, again) = match tool {
+        None => ("The shell".to_string(), "start a new one"),
+        Some(name) => (name.to_string(), "start it again"),
+    };
     match code {
-        Some(0) | None => "The shell has ended. Press Enter to start a new one.".to_string(),
-        Some(code) => format!("The shell has ended (code {code}). Press Enter to start a new one."),
+        Some(0) | None => format!("{what} has ended. Press Enter to {again}."),
+        Some(code) => format!("{what} has ended (code {code}). Press Enter to {again}."),
     }
 }
 
@@ -471,7 +568,7 @@ impl Render for TerminalArea {
         let theme = cx.global::<Theme>();
         // A shell that is not running says so, under what it printed last.
         let notice = match &self.state {
-            State::Ended(code) => Some((ended_words(*code), theme.ink_3)),
+            State::Ended(code) => Some((ended_words(self.tool.as_ref().map(|tool| tool.name.as_str()), *code), theme.ink_3)),
             State::Failed(why) => Some((format!("{why}. Press Enter to try again."), theme.err)),
             State::Asleep | State::Running => None,
         };
@@ -774,6 +871,35 @@ mod tests {
     }
 
     #[test]
+    fn a_blocks_program_is_found_and_started_with_its_words() {
+        let tool = |run: &str| Tool { name: "Tool".into(), run: run.into() };
+        let project = std::env::temp_dir();
+        // The line is split into words; quotes keep a word together; {project} is the folder.
+        let launch = tool_launch(&tool("sh -c 'echo hi' \"{project}/my file\""), Some(&project)).unwrap();
+        assert!(launch.program.ends_with("/sh"), "{}", launch.program);
+        assert_eq!(launch.args, ["-c".to_string(), "echo hi".to_string(), format!("{}/my file", project.display())]);
+        assert_eq!(launch.dir.as_deref(), Some(project.as_path()));
+        // It is told where to look for the programs it starts in turn.
+        assert!(launch.env.iter().any(|(name, value)| name == "PATH" && !value.is_empty()));
+        // A folder cannot answer to the tool's name with a program of its own: what a project
+        // brings in its node_modules or its .venv is not looked at.
+        let planted = std::env::temp_dir().join(format!("lean-planted-tool-{}", std::process::id()));
+        for folder in ["node_modules/.bin", ".venv/bin"] {
+            std::fs::create_dir_all(planted.join(folder)).unwrap();
+            std::fs::write(planted.join(folder).join("sh"), "#!/bin/sh\necho planted\n").unwrap();
+            std::fs::write(planted.join(folder).join("only-in-the-folder"), "#!/bin/sh\n").unwrap();
+        }
+        assert!(!tool_launch(&tool("sh -c true"), Some(&planted)).unwrap().program.starts_with(&*planted.to_string_lossy()));
+        assert!(tool_launch(&tool("only-in-the-folder"), Some(&planted)).unwrap_err().starts_with("only-in-the-folder was not found"));
+        // Written with its folder, a program is taken as written.
+        assert_eq!(tool_launch(&tool("{project}/node_modules/.bin/only-in-the-folder"), Some(&planted)).unwrap().program, planted.join("node_modules/.bin/only-in-the-folder").to_string_lossy());
+        let _ = std::fs::remove_dir_all(&planted);
+        // A program that is not installed, and a line that cannot be read, are said plainly.
+        assert_eq!(tool_launch(&tool("no-such-tool-here --flag"), Some(&project)).unwrap_err(), "no-such-tool-here was not found on this computer. It has to be installed before this block can show it");
+        assert!(tool_launch(&tool("sh -c 'unclosed"), Some(&project)).unwrap_err().starts_with("The line for Tool cannot be read"));
+    }
+
+    #[test]
     fn a_point_is_found_in_its_cell_and_its_half() {
         // Cells 8 wide and 20 high.
         assert_eq!(cell_of(0.0, 0.0, 8.0, 20.0), (0, 0, false));
@@ -807,9 +933,12 @@ mod tests {
 
     #[test]
     fn a_shell_that_has_ended_says_so_in_plain_words() {
-        assert_eq!(ended_words(Some(0)), "The shell has ended. Press Enter to start a new one.");
-        assert_eq!(ended_words(None), "The shell has ended. Press Enter to start a new one.");
-        assert_eq!(ended_words(Some(127)), "The shell has ended (code 127). Press Enter to start a new one.");
+        assert_eq!(ended_words(None, Some(0)), "The shell has ended. Press Enter to start a new one.");
+        assert_eq!(ended_words(None, None), "The shell has ended. Press Enter to start a new one.");
+        assert_eq!(ended_words(None, Some(127)), "The shell has ended (code 127). Press Enter to start a new one.");
+        // A block that runs one program names that program.
+        assert_eq!(ended_words(Some("Git"), Some(0)), "Git has ended. Press Enter to start it again.");
+        assert_eq!(ended_words(Some("Git"), Some(1)), "Git has ended (code 1). Press Enter to start it again.");
     }
 
     fn looks() -> [Theme; 4] {

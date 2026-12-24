@@ -156,6 +156,42 @@ pub enum Wheel {
     Send(Vec<u8>),
 }
 
+/// What the mouse did, for a program that wants to hear about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// The button went down.
+    Down,
+    /// It came up again.
+    Up,
+    /// The pointer moved to another cell while the button was held.
+    Drag,
+}
+
+/// The bytes that tell a program about the left mouse button over the cell at `column` and
+/// `row` (both counted from 0). Empty when the program did not ask for the mouse, when it did
+/// not ask to hear of moves and this is one, or when the cell cannot be named in the form it
+/// asked for.
+pub fn mouse_bytes(press: Press, mods: Mods, modes: Modes, column: usize, row: usize) -> Vec<u8> {
+    if !modes.mouse || (press == Press::Drag && !modes.mouse_drag) {
+        return Vec::new();
+    }
+    // The left button is 0. The keys held with it and "it is a move" are added on top.
+    let held = if mods.shift { 4 } else { 0 } + if mods.alt { 8 } else { 0 } + if mods.ctrl { 16 } else { 0 } + if press == Press::Drag { 32 } else { 0 };
+    // Cells are counted from 1.
+    let (x, y) = (column + 1, row + 1);
+    if modes.mouse_sgr {
+        // The newer form: the same words for down and up, ending in "M" or "m".
+        return format!("\x1b[<{held};{x};{y}{}", if press == Press::Up { 'm' } else { 'M' }).into_bytes();
+    }
+    // The old form has one byte per number, which ends at 255, and says "some button came
+    // up" (3) without saying which.
+    if x > 223 || y > 223 {
+        return Vec::new();
+    }
+    let button = if press == Press::Up { 3 + (held & !32) } else { held };
+    vec![ESC, b'[', b'M', 32 + button as u8, 32 + x as u8, 32 + y as u8]
+}
+
 /// What turning the wheel by `lines` does (more than 0: away from the newest line), with the
 /// pointer over the cell at `column` and `row`, both counted from 0.
 ///
@@ -194,6 +230,26 @@ pub fn wheel(lines: i32, modes: Modes, column: usize, row: usize) -> Wheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_is_told_to_a_program_that_asked_and_to_no_other() {
+        let asked = Modes { mouse: true, mouse_sgr: true, ..Modes::default() };
+        // Down and up on the third cell of the second row, in the newer form.
+        assert_eq!(mouse_bytes(Press::Down, Mods::default(), asked, 2, 1), b"\x1b[<0;3;2M");
+        assert_eq!(mouse_bytes(Press::Up, Mods::default(), asked, 2, 1), b"\x1b[<0;3;2m");
+        // The keys held with the click are told with it.
+        assert_eq!(mouse_bytes(Press::Down, Mods { shift: false, alt: true, ctrl: true }, asked, 0, 0), b"\x1b[<24;1;1M");
+        // Moves only for a program that asked for moves.
+        assert!(mouse_bytes(Press::Drag, Mods::default(), asked, 5, 5).is_empty());
+        assert_eq!(mouse_bytes(Press::Drag, Mods::default(), Modes { mouse_drag: true, ..asked }, 5, 5), b"\x1b[<32;6;6M");
+        // The old form: one byte per number; "up" does not say which button.
+        let old = Modes { mouse: true, ..Modes::default() };
+        assert_eq!(mouse_bytes(Press::Down, Mods::default(), old, 2, 1), [0x1b, b'[', b'M', 32, 35, 34]);
+        assert_eq!(mouse_bytes(Press::Up, Mods::default(), old, 2, 1), [0x1b, b'[', b'M', 35, 35, 34]);
+        assert!(mouse_bytes(Press::Down, Mods::default(), old, 300, 1).is_empty());
+        // A program that did not ask hears nothing: at the shell's prompt a click marks text.
+        assert!(mouse_bytes(Press::Down, Mods::default(), Modes::default(), 2, 1).is_empty());
+    }
 
     const NONE: Mods = Mods { shift: false, alt: false, ctrl: false };
     const SHIFT: Mods = Mods { shift: true, alt: false, ctrl: false };
