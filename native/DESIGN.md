@@ -1,0 +1,280 @@
+# Design: a shell that becomes anything
+
+Agreed on 2026-12-24. This replaces the "Rules" in PLAN.md; the code built in rounds 1 and 2 stays
+and is reshaped step by step (see "From today's code to this design").
+
+## In one sentence
+
+A small native program that opens as an empty window and becomes a working app (a code editor
+first) from parts that anyone can add and a template that anyone can make.
+
+## Who it is for
+
+Everyone. It runs on Mac, Windows and Linux. It is native: it draws its own window through GPUI
+and contains no browser.
+
+## The four pieces
+
+| Piece | Lego picture | What it is | Who makes it |
+|---|---|---|---|
+| Block | a brick | A part of the window that does something: editor, file tree, terminal | We build the first ones |
+| Plugin | a brick someone else made | Adds a block we did not build | Anyone |
+| Pack | a sticker set for the editor brick | Teaches the editor block one language | Anyone |
+| Template | the building instructions | Which blocks, where, how they look, which keys, what runs on which event | Anyone, by dragging and clicking |
+
+A template contains nothing itself; it points at blocks and packs. The same block can be used by
+many templates. Open the program with one template and it is a code editor; with another, a
+writing app. Same program, different instructions.
+
+## The core (the shell)
+
+The core knows nothing about code, the same way it knows nothing about Python. It only:
+
+1. opens the window and lets blocks be arranged in it,
+2. loads templates, packs and plugins,
+3. runs commands when events happen,
+4. passes clicks, keys and messages to the right block.
+
+The code editor is a block like any other and gets no special treatment.
+
+## Layout: drag anything anywhere
+
+- Any block can be dragged to any edge of any other block (which splits that area), dropped onto
+  another block (they become tabs), or pulled out as its own floating window.
+- The title bar and the status bar are part of the window frame and do not move.
+- The shell saves the arrangement into the template. Nobody has to write it by hand.
+
+Inside the template the arrangement is a tree of splits and tab groups:
+
+```json
+"layout": {
+  "split": "row",
+  "parts": [
+    { "tabs": ["files"], "size": 240 },
+    { "split": "column", "parts": [
+        { "tabs": ["editor"] },
+        { "tabs": ["terminal", "output"], "size": 200 }
+    ] }
+  ]
+}
+```
+
+## Template file
+
+```json
+{
+  "name": "Python IDE",
+  "look": { "theme": "system", "background": "solid", "accent": "#3b6bff", "font": "Menlo", "size": 13 },
+  "layout": { "...": "the tree above" },
+  "keys": { "cmd-r": "run", "cmd-shift-f": "format" },
+  "on": { "save": ["format"] }
+}
+```
+
+- `look`: colours, background (solid or frosted glass), fonts, sizes. Every block, including
+  plugin blocks, is drawn with it.
+- `keys`: a key runs a command by name.
+- `on`: when an event happens (`save`, `open file`, `open project`), run these commands.
+- A change to the file, or a drag in the window, takes effect at once, with no restart.
+- A template with a mistake is not applied: the last working one stays and the status bar says
+  what is wrong.
+
+## Pack file (one language)
+
+```json
+{
+  "name": "Python",
+  "files": [".py"],
+  "comment": "#",
+  "strings": ["\"", "'"],
+  "multiline_strings": ["\"\"\"", "'''"],
+  "keywords": ["def", "class", "return", "if", "for"],
+  "builtins": ["print", "len", "range"],
+  "defines": ["def", "class"],
+  "indent": 4,
+  "indent_after": [":"],
+  "server": "pyright-langserver --stdio",
+  "commands": { "run": "python3 {file}", "format": "ruff format {file}" }
+}
+```
+
+- The editor block picks the pack whose `files` matches the file's ending. No match means plain
+  text.
+- Colouring comes from simple word lists and marks. One scanner in the editor reads any pack.
+- `server` is the program that reports errors for this language (optional).
+- `commands` are the language's own actions; `{file}`, `{dir}` and `{project}` are filled in.
+
+Every field except `name` and `files` may be left out:
+
+| Field | Meaning |
+|---|---|
+| `name` | Shown to people |
+| `id` | What the language server calls the language; the name in small letters if left out |
+| `files` | File name endings the pack covers |
+| `comment` | Mark that starts a comment to the end of the line |
+| `block_comment` | Two marks that open and close a comment over several lines: `["/*", "*/"]` |
+| `strings` | Quotes of strings that end with the line |
+| `multiline_strings` | Quotes of strings that may run over several lines |
+| `string_prefixes` | Letters allowed directly before a quote, as in `f"..."` |
+| `decorator` | Mark that starts a decorator at the beginning of a line |
+| `keywords`, `builtins` | Words coloured as such |
+| `defines` | Words after which the next name is a definition |
+| `indent` | Spaces for one level (4 if left out) |
+| `indent_after` | A line ending in one of these makes the next line one level deeper |
+| `server` | Program and arguments that report errors |
+| `commands` | The language's commands by name |
+
+A misspelled field name, or a wrong kind of value, is reported by name; the pack is then not
+used and everything else keeps working.
+
+## Plugin (a block from someone else)
+
+A plugin is a folder:
+
+```
+todo/
+  plugin.json     { "name": "todo", "blocks": [{ "id": "todo", "title": "To do" }],
+                    "start": ["python3", "todo.py"] }
+  todo.py         the program, in any language
+```
+
+- The shell starts the program and talks to it in small JSON messages, one per line, over the
+  program's input and output. It is the same plumbing already built for pyright.
+- A plugin never draws. It says what to show; the shell draws it natively in the template's look.
+
+Plugin to shell:
+
+```json
+{ "show": [ { "checkbox": "Buy milk", "id": 1, "done": false }, { "input": "Add a task...", "id": "new" } ] }
+{ "open": "calc.py", "line": 12 }
+{ "status": "3 tasks left" }
+```
+
+Shell to plugin:
+
+```json
+{ "event": "start", "block": "todo", "project": "/path/to/project" }
+{ "event": "click", "id": 1 }
+{ "event": "input", "id": "new", "text": "Call Ravi" }
+{ "event": "save", "file": "/path/to/project/calc.py" }
+```
+
+Shapes a plugin can ask for:
+
+- First: text, row (with an icon), button, checkbox, input, list, table, and groups that lay these
+  out in a row or a column.
+- Later: a drawing surface ("line from here to there, box here, text there") for charts, diagrams
+  and anything unusual. Still native.
+- No web pages inside blocks.
+
+A crashing or slow plugin cannot freeze the window: it is a separate program.
+
+## Built-in blocks
+
+| Block | State today |
+|---|---|
+| editor (open files as tabs) | built, to be turned into a block |
+| file tree | built, to be turned into a block |
+| output (results of commands) | to build |
+| terminal | to build |
+| changes (version control) | to build |
+
+## Where things live
+
+- Yours: `~/.lean/templates/`, `~/.lean/packs/`, `~/.lean/plugins/`.
+- A project can carry its own in `<project>/.lean/`. Open the folder and the shell becomes what
+  that project asks for.
+- The program ships with a default template and a few packs built in; a file of the same name in
+  `~/.lean/` replaces the built-in one.
+
+## Safety
+
+- A plugin, a pack's `server` and every command are ordinary programs running as you. They can
+  read your files. The shell does not pretend otherwise.
+- So nothing new runs silently. The first time a plugin, or anything from a project's `.lean/`
+  folder, wants to run, the shell shows exactly which programs and commands it will start and
+  asks. Saying no leaves the block empty with a note; nothing else breaks.
+- What you put into `~/.lean/` yourself is trusted.
+
+## How we know it works
+
+The design is proven when the same program, with no change to its code, does both of these:
+
+1. **Two more languages through packs alone.** JavaScript and TypeScript each get colouring,
+   comment mark, indent, errors from the language's server, run and format from a pack file.
+   Python, which is what the editor was first built around, moves into a pack as well, so three
+   languages from two families go through the same path.
+2. **Three real pieces of software besides the code editor.** Each is a template plus a plugin,
+   and each is something people use a separate program for today:
+   - **API tester** (like Postman): write a request, send it, read the reply, keep saved requests.
+   - **Database explorer** (like pgAdmin): list tables, write SQL in the editor block, see the
+     result in a table.
+   - **Music by code**: type a few lines, hear them played, see the sound wave move.
+
+The code editor itself is the fourth: file tree, editor, terminal, output, changes.
+
+If any of these needs a change inside the core, the core is not generic yet.
+
+Each of the three gets its own short design when its turn comes. They are built last, after the
+plugin system, and music by code after the drawing surface, which it needs.
+
+## Not in this design
+
+- Tickets and agents. They come later and need only what is already here: a terminal block,
+  commands a template can start, and the changes block.
+- The one unique feature. Decided later.
+- AI features of our own, lessons, web pages inside blocks.
+
+## From today's code to this design
+
+What exists (rounds 1 and 2): text storage with undo, cursor movement, Python colouring, file
+tree, tabs, pyright errors underlined, a Linear-style look. 98 tests.
+
+What has to change:
+
+| Today | Becomes |
+|---|---|
+| Python colouring built into the editor | A scanner driven by pack files |
+| pyright started by fixed code | The `server` line of a pack |
+| Window layout written in code (`shell.rs`) | A layout tree that can be dragged and is saved in the template |
+| Colours and sizes fixed in `theme.rs` | Filled from the template's `look` |
+| Editor and file tree wired in directly | Blocks behind one small interface |
+
+New parts, each without screen code where possible so it can be tested alone:
+
+- `config`: reads and checks pack, template and plugin files; gives clear error messages.
+- `dock`: the layout tree: split, move, tab, remove, float.
+- `commands`: fills in `{file}` and friends, runs commands, collects output.
+- `plugin`: starts plugin programs and passes messages.
+
+## Build order
+
+Small steps. Each one leaves a working program, is explained in plain words with the few lines
+that matter, and is tried by hand before the next begins.
+
+1. Packs: colouring and the language server come from pack files. Files without a pack are plain.
+   **Done** (the Python pack is `packs/python.json`; yours go in `~/.lean/packs/`).
+2. Block interface: editor and file tree become blocks. Nothing looks different.
+3. Layout: drag blocks between areas, tabs, splits; the arrangement is saved in the template.
+4. Look: colours, fonts and background from the template; changes apply at once; switch templates
+   from a menu.
+5. Commands: `run` and `format`, keys, `on save`; the output block.
+6. Plugins: plugin folder, messages, the first shapes; a sample to-do plugin written in Python.
+7. Terminal block.
+8. Changes block.
+9. Floating windows; the drawing surface for plugins.
+10. Windows and Linux builds checked automatically.
+11. JavaScript and TypeScript packs.
+12. API tester: template and plugin.
+13. Database explorer: template and plugin.
+14. Music by code: template and plugin.
+
+Missing basics are fitted in beside steps 1 to 5: scrollbar, find in file, new/rename/delete in
+the file tree, noticing files changed outside the editor.
+
+## How it is checked
+
+- Every part without screen code has unit tests (pack reading, the layout tree, command filling,
+  plugin messages).
+- Screen parts are looked at in the running window, in dark and in light.
+- Each step is committed on its own.

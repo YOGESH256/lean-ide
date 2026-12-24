@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/text", "crates/motion", "crates/syntax", "crates/files", "crates/lsp", "crates/config", "app"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[workspace.dependencies]
+# The toolkit is pinned to an exact version: nothing changes until we choose to upgrade.
+# runtime_shaders: shaders are compiled when the app starts, so building needs no full Xcode.
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit", "runtime_shaders"] }
