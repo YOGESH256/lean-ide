@@ -1,0 +1,4 @@
+{
+  "name": "API with atac",
+  "about": "An API client: collections, requests, replies. Keeps its files in the folder that is open. Needs atac (brew install atac)"
+}

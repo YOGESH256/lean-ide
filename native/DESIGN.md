@@ -238,8 +238,14 @@ like any other.
   the programs its template had when it was chosen; a template that names others later is
   not followed in that until it is chosen again.
 
-Three kits that are nothing but such a line and a layout come along: `kits/lazygit` (git),
-`kits/harlequin` (SQL) and `kits/posting` (API requests). Each needs its tool installed.
+Kits that are nothing but such lines and a layout come along: `kits/lazygit` (git),
+`kits/lazysql` (databases), `kits/atac` (API requests), and `kits/workbench`, which has all
+three and a monitor as tabs beside the editor. Each needs its tools installed; they are small
+single programs (about 60 MB together).
+
+Seen with these tools: they draw as in any terminal, take keys and mouse clicks, and their
+colours follow the look. A tool says so itself when its block is too small for it (the
+monitor wants 80 letters across).
 
 ## Pack file (one language)
 

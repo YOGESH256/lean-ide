@@ -1,0 +1,16 @@
+{
+  "name": "Workbench",
+  "programs": [
+    { "block": "git", "title": "Git", "run": "lazygit" },
+    { "block": "sql", "title": "SQL", "run": "lazysql" },
+    { "block": "api", "title": "API", "run": "atac -d {project}" },
+    { "block": "monitor", "title": "Monitor", "run": "btop" }
+  ],
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["files", "changes"], "size": 200 },
+      { "tabs": ["editor", "git", "sql", "api", "monitor"] }
+    ]
+  }
+}
