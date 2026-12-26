@@ -6,6 +6,7 @@
 //!
 //! - `pacing.rs` decides which frame is shown at which moment. It knows nothing of files or
 //!   of macOS, only of times.
+//! - `patience.rs` decides whether a film that failed is tried again.
 //! - `player.rs` is the thread and the queue between it and the window.
 //! - `mac.rs` is the only part that talks to macOS: it takes the frames out of a file.
 //!   `elsewhere.rs` stands in its place on other systems, where no film is played yet.
@@ -15,6 +16,7 @@ mod elsewhere;
 #[cfg(target_os = "macos")]
 mod mac;
 mod pacing;
+mod patience;
 mod player;
 
 #[cfg(not(target_os = "macos"))]
