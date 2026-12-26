@@ -504,6 +504,17 @@ Every field except `name` and `files` may be left out:
 A misspelled field name, or a wrong kind of value, is reported by name; the pack is then not
 used and everything else keeps working.
 
+**Where packs come from, and when.** The packs built into the program (Python, JavaScript,
+TypeScript, each with its JSX variant) are read first, then every `*.json` in the user's
+`~/.lean/packs/`, then those a kit brings in its own `packs/`. A pack with the name of one
+read before takes its place. The folders are followed while the app runs, as a template is:
+a pack file that is put there, changed or taken away takes effect within half a second,
+without a restart. Files that are open pick their pack again, so a file that was plain text
+gets its colours, its indentation and its commands at once. A pack with a mistake is left
+out and named in the status bar until it is put right. One thing waits: a language helper
+(`server`) that is running already keeps running as it was started; the new one is used for
+files opened from then on.
+
 ## Plugin (a block from someone else)
 
 A plugin is a folder:

@@ -139,6 +139,11 @@ pub struct Shell {
     /// What the status bar says about the picture right now, if anything. It is taken back as
     /// soon as it is no longer true.
     picture_problem: Option<String>,
+    /// The folders packs are read from (the user's, then the kit's), which pack files were in
+    /// them at the last look, and what the status bar says about a pack that cannot be used.
+    pack_dirs: Vec<PathBuf>,
+    pack_files: Vec<(PathBuf, Option<SystemTime>, u64)>,
+    pack_problem: Option<String>,
     /// The template file as the shell last read it: when it was changed and how long it is.
     /// Something else on disk means someone edited the file: it is read again and applied.
     template_stamp: Option<(SystemTime, u64)>,
@@ -276,6 +281,7 @@ impl Shell {
 
         // Languages: the built-in packs, then the user's own, then those the kit brings.
         let pack_dirs: Vec<PathBuf> = [user_dir.as_ref().map(|dir| dir.join("packs")), kit_dir.as_ref().map(|dir| dir.join("packs"))].into_iter().flatten().collect();
+        let pack_files = config::Packs::files_in(&pack_dirs);
         let (packs, pack_problems) = config::Packs::load_from(&pack_dirs);
         cx.set_global(PackStore(packs));
 
@@ -460,7 +466,7 @@ impl Shell {
         });
         // A shell that goes away (another kit takes the window) takes its floating windows along.
         cx.on_release(|shell, cx| shell.close_floats(cx)).detach();
-        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, block_picture_stamps: Vec::new(), picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, block_picture_stamps: Vec::new(), picture_problem: None, pack_problem: pack_problems.first().cloned(), pack_dirs, pack_files, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
         if config::kit_of(&shell.choice).is_some() {
             shell.on_allowed = Some(shell.template.on.clone());
         }
@@ -664,6 +670,7 @@ impl Shell {
             self.save_what_waits(cx);
         }
         self.follow_picture(window, cx);
+        self.follow_packs(cx);
         // A film that turned out not to be playable is taken out of the look, and said.
         if cx.global::<films::Films>().new_problem() {
             self.apply_look(window, cx);
@@ -671,6 +678,32 @@ impl Shell {
         // The person may switch "Reduce motion" on or off while the app runs.
         cx.set_reduce_motion(films::wants_less_motion());
         self.refresh_choices(cx);
+    }
+
+    /// Follows the pack files while the app runs: a pack that is put into the folder, changed
+    /// or taken away takes effect without a restart, as a template does. Open files pick
+    /// their pack again; a pack with a mistake is left out and named in the status bar.
+    fn follow_packs(&mut self, cx: &mut Context<Self>) {
+        let files = config::Packs::files_in(&self.pack_dirs);
+        if files == self.pack_files {
+            return;
+        }
+        self.pack_files = files;
+        let (packs, problems) = config::Packs::load_from(&self.pack_dirs);
+        cx.set_global(PackStore(packs));
+        hub::post(Note::PacksChanged, cx);
+        // What the status bar said about a pack last time may no longer be true: it is taken
+        // out, and said again if it still holds.
+        if let Some(old) = self.pack_problem.take()
+            && self.message.as_ref().is_some_and(|message| message.text == old)
+        {
+            self.message = None;
+        }
+        if let Some(problem) = problems.into_iter().next() {
+            self.show(problem.clone(), true, cx);
+            self.pack_problem = Some(problem);
+        }
+        cx.notify();
     }
 
     /// The folder that is open in the window, if one is.
