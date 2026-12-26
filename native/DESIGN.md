@@ -929,8 +929,12 @@ that matter, and is tried by hand before the next begins.
    **Done** (`app/src/blocks.rs` is the list of questions the shell asks a block; `app/src/hub.rs`
    is the board where blocks leave notes for each other).
 3. Layout: drag blocks between areas, tabs, splits; the arrangement is saved in the template.
-   **Done**, except: the lines between blocks cannot be dragged to resize yet (sizes come from
-   the template), and floating windows are step 9. Drag a block by its name; while dragging,
+   **Done** (floating windows are step 9). The line between two blocks can be dragged to
+   make one larger and the other smaller: only those two change, neither goes below 80
+   pixels, and the new sizes are written into the template when the pointer lets go. Between
+   pieces the room itself is the line; around a hairline a few pixels to either side catch
+   the pointer. (Lines cannot be dragged while a block the template names is missing, since
+   the arrangement drawn is then not the one in the file.) Drag a block by its name; while dragging,
    each group lights up where the block would land (left, right, top, bottom, or the middle
    for "become a tab here"). The arrangement is kept in `~/.lean/templates/default.json`.
 4. Look: colours, fonts and background from the template; changes apply at once; switch templates
