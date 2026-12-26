@@ -33,6 +33,11 @@ actions!(
     ]
 );
 
+// What other blocks and effects need from the text view, each in a file of its own (see there).
+mod for_language;
+mod for_minimap;
+mod for_motion;
+
 /// Sent when the text or the cursor changes, so the window around the editor can update.
 /// A problem reported for a stretch of text, for example by the language server.
 #[derive(Clone, Debug, PartialEq)]

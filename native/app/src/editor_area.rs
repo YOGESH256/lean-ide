@@ -17,6 +17,11 @@ use gpui::{App, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOpt
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+// What other blocks may ask the editor block (see there).
+mod for_blocks;
+#[allow(unused_imports)]
+pub use for_blocks::{FrontFile, OpenTab};
+
 /// One open file: its editor and the last text version the language server was told about.
 pub struct Tab {
     pub editor: Entity<EditorView>,

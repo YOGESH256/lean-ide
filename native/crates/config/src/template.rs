@@ -1464,7 +1464,8 @@ mod tests {
             let blocks = template.layout.blocks();
             assert!(!blocks.is_empty(), "{} arranges nothing", built_in.file);
             for block in &blocks {
-                assert!(["editor", "files", "changes", "output", "terminal"].contains(block), "{} names the block {block}", built_in.file);
+                let own = ["editor", "files", "changes", "output", "terminal", "search", "outline", "problems", "minimap", "preview", "docs", "history", "notes", "open", "look"];
+                assert!(own.contains(block), "{} names the block {block}", built_in.file);
             }
             assert!(template.programs.is_empty() && template.on.is_empty(), "{} runs something", built_in.file);
             // Nothing in it belongs to one computer: no block in a window of its own (which
