@@ -100,6 +100,12 @@ impl<F: Clone + Send + 'static> Player<F> {
         showing
     }
 
+    /// How many seconds after `now` the next frame is due, on the clock that `look` is given.
+    /// None while the next frame is not decoded yet.
+    pub fn next_in(&self, now: f64) -> Option<f64> {
+        self.shared.state().queue.next_in(now)
+    }
+
     /// Whether a frame can be shown now that the film has got one.
     pub fn has_picture(&self) -> bool {
         let state = self.shared.state();
