@@ -1117,6 +1117,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "lsp",
+ "minimap",
  "motion",
  "plugin",
  "search",
@@ -2814,6 +2815,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "minimap"
+version = "0.1.0"
+dependencies = [
+ "syntax",
 ]
 
 [[package]]
