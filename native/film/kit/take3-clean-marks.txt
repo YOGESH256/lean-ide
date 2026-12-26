@@ -1,0 +1,72 @@
+DEMO 2.50 start
+DEMO 2.50 title: Lean
+DEMO 6.42 blocks appear
+DEMO 6.42 say: This file is the whole editor. So far it has one Block: the editor.
+DEMO 9.42 say: Write a Block's name ...
+DEMO 10.60 say: ... save. It is there.
+DEMO 12.61 say: A terminal under it all
+DEMO 15.73 say: An outline beside the code
+DEMO 18.83 say: A minimap
+DEMO 21.89 say: More names in one place become tabs
+DEMO 30.76 say: Fifteen Blocks. Nothing was installed.
+DEMO 32.96 look
+DEMO 32.96 say: The look is in the same file
+DEMO 34.59 say: A night sky
+DEMO 37.61 say: Blocks become floating panes
+DEMO 41.78 say: Stars that drift
+DEMO 44.84 say: A ghost for company, sparks while you type
+DEMO 49.15 say: A film inside one Block. No sound, it only plays.
+DEMO 54.36 say: Your fonts, your cursor
+DEMO 59.00 blocks work
+DEMO 59.00 title: Every Block works
+DEMO 62.44 say: Outline: click a name, the code jumps there
+DEMO 66.51 say: Minimap: the whole file, small
+DEMO 71.07 say: Typing throws sparks, the cursor leaves a trail
+DEMO 76.32 say: Output: Cmd+R runs the file
+DEMO 80.71 say: Problems: mistakes show while you type
+DEMO 88.04 say: Docs: help for the word under the cursor
+DEMO 93.39 say: Terminal: a real shell, with the film behind it
+DEMO 98.95 say: Changes: what you touched since the last commit
+DEMO 102.09 say: Search: every file of the project
+DEMO 106.14 say: History: the past of the project
+DEMO 111.00 say: Files, and Preview: Markdown drawn natively, no browser inside
+DEMO 119.69 say: Notes: a scratchpad that belongs to the project
+DEMO 124.86 say: Open files: everything that is open
+DEMO 127.36 say: Find and replace
+DEMO 132.97 drag
+DEMO 132.97 say: Or use the mouse: drag a line to resize ...
+DEMO 135.61 say: ... drag a Block by its name to move it. The file is rewritten for you.
+DEMO 139.86 say: Look: every setting has a control. Or shuffle.
+DEMO 147.91 ready looks
+DEMO 147.91 title: Ten looks come with it
+DEMO 150.15 say: Blueprint
+DEMO 151.88 say: Greenbar
+DEMO 153.63 say: Matrix
+DEMO 155.36 say: Lava
+DEMO 157.09 say: Sea Glass
+DEMO 158.81 say: Console
+DEMO 160.53 look Code editor
+DEMO 164.77 look Amber
+DEMO 169.03 look Blueprint
+DEMO 173.26 look Console
+DEMO 177.49 look Greenbar
+DEMO 181.75 look Lava
+DEMO 185.98 look Matrix
+DEMO 190.22 look Midnight
+DEMO 194.44 look Sea Glass
+DEMO 198.70 look Studio
+DEMO 202.96 plain start
+DEMO 206.64 plain terminal
+DEMO 212.01 plain output
+DEMO 214.78 plain problems
+DEMO 218.06 plain docs
+DEMO 221.39 plain changes
+DEMO 224.13 plain notes
+DEMO 228.46 plain open
+DEMO 231.01 plain history
+DEMO 234.59 plain search
+DEMO 237.36 plain files
+DEMO 239.69 plain preview
+DEMO 242.65 plain look
+DEMO 245.61 plain outline
+DEMO 247.63 plain minimap

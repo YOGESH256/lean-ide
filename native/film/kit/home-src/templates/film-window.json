@@ -1,0 +1,68 @@
+{
+  "name": "Film behind the window",
+  "layout": {
+    "split": "column",
+    "parts": [
+      {
+        "split": "row",
+        "parts": [
+          {
+            "tabs": [
+              "files",
+              "search",
+              "history"
+            ],
+            "size": 200
+          },
+          {
+            "tabs": [
+              "editor"
+            ]
+          },
+          {
+            "tabs": [
+              "outline",
+              "preview",
+              "look"
+            ],
+            "size": 250
+          },
+          {
+            "tabs": [
+              "minimap"
+            ],
+            "size": 84
+          }
+        ]
+      },
+      {
+        "tabs": [
+          "terminal",
+          "output",
+          "problems",
+          "docs",
+          "changes",
+          "notes",
+          "open"
+        ],
+        "size": 190
+      }
+    ]
+  },
+  "look": {
+    "accent": "#3b6bff",
+    "image": "waves.mp4",
+    "image_opacity": 0.85,
+    "gap": 12,
+    "radius": 14,
+    "block_opacity": 0.5,
+    "tabs": "pill",
+    "font": "Monaco",
+    "ui_font": "Avenir Next",
+    "colors": {
+      "background": "#0b1026",
+      "text": "#e8ecff",
+      "line": "#2a3560"
+    }
+  }
+}

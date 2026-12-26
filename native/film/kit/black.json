@@ -1,0 +1,8 @@
+{
+  "name": "Black",
+  "look": {
+    "title_bar": false, "status_bar": false, "headers": "never", "line_numbers": false, "current_line": false,
+    "colors": { "background": "#000000", "window": "#000000", "panel": "#000000", "text": "#000000", "line": "#000000" }
+  },
+  "layout": { "tabs": ["editor"] }
+}

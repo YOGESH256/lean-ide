@@ -1,0 +1,8 @@
+{
+  "name": "SQL",
+  "files": [".sql"],
+  "comment": "--",
+  "strings": ["'"],
+  "keywords": ["select", "from", "where", "group", "by", "having", "order", "as", "desc", "and", "or"],
+  "builtins": ["sum", "count", "avg", "min", "max"]
+}

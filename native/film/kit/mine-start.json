@@ -1,0 +1,11 @@
+{
+  "name": "Mine",
+  "layout": { "split": "column", "parts": [
+    { "split": "row", "parts": [
+      { "tabs": ["editor"] }
+    ] }
+  ] },
+  "look": {
+    "accent": "#3b6bff"
+  }
+}
