@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/text", "crates/motion", "crates/syntax", "crates/files", "crates/lsp", "crates/config", "crates/dock", "crates/commands", "crates/plugin", "crates/changes", "crates/term", "app"]
+members = ["crates/text", "crates/motion", "crates/syntax", "crates/files", "crates/lsp", "crates/config", "crates/dock", "crates/commands", "crates/plugin", "crates/changes", "crates/term", "crates/minimap", "app"]
 
 [workspace.package]
 edition = "2024"
