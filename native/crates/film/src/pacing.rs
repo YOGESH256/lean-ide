@@ -8,8 +8,9 @@ use std::collections::VecDeque;
 pub const MOST_WAITING: usize = 4;
 
 /// When the film was last looked at longer ago than this, it stood still in between (its
-/// window was not drawn). It goes on where it was instead of jumping ahead.
-const LONGEST_STEP: f64 = 0.25;
+/// window was not drawn). It goes on where it was instead of jumping ahead. So whoever plays
+/// a film looks at it more often than this, also when its next frame is further away.
+pub const LONGEST_STEP: f64 = 0.25;
 
 /// How long a frame is taken to last when the file does not say and nothing else tells.
 const USUAL_FRAME: f64 = 1.0 / 30.0;
@@ -118,6 +119,18 @@ impl<F> Queue<F> {
         }
     }
 
+    /// How many seconds after `now` the next frame is due; 0 when it is due already. None when
+    /// that cannot be said, because no frame waits: the decoder has not brought one yet.
+    pub fn next_in(&self, now: f64) -> Option<f64> {
+        let (at, _) = self.waiting.front()?;
+        if self.showing.is_none() {
+            return Some(0.0);
+        }
+        // The film has been played to `moment`, and that was when it was looked at last.
+        let since = self.looked.map_or(0.0, |looked| now - looked);
+        Some((at - self.moment - since).max(0.0))
+    }
+
     fn show(&mut self, frame: F) {
         self.showing = Some(frame);
         self.number += 1;
@@ -212,6 +225,34 @@ mod tests {
         queue.add(0.55, 5);
         queue.play_to(102.36, true);
         assert_eq!(shown(&queue), Some(4));
+    }
+
+    #[test]
+    fn it_is_known_how_long_the_next_frame_is_away() {
+        // Nothing decoded yet: nobody knows.
+        let mut queue = Queue::default();
+        assert_eq!(queue.next_in(100.0), None);
+        // The first frame is due as soon as it is there.
+        queue.add(0.0, 0);
+        assert_eq!(queue.next_in(100.0), Some(0.0));
+        let queue = started();
+        let is_away = |now: f64, seconds: f64| (queue.next_in(now).unwrap() - seconds).abs() < 1e-9;
+        assert!(is_away(100.0, 0.1) && is_away(100.04, 0.06));
+        // Its time has passed: at once, not at some time in the past.
+        assert_eq!(queue.next_in(100.5), Some(0.0));
+    }
+
+    #[test]
+    fn a_film_looked_at_only_when_a_frame_is_due_shows_every_frame() {
+        let mut queue = started();
+        let (mut now, mut seen) = (100.0, vec![0]);
+        while let Some(pause) = queue.next_in(now) {
+            now += pause + 1e-6;
+            queue.play_to(now, true);
+            seen.extend(shown(&queue));
+        }
+        assert_eq!(seen, [0, 1, 2, 3]);
+        assert!((now - 100.3).abs() < 0.001, "{now}");
     }
 
     #[test]
