@@ -234,7 +234,7 @@ fn colour(colour: Colour, theme: &Theme) -> Hsla {
         Tone::Good => rgb(if theme.is_dark { 0x34d399 } else { 0x0f9d6a }).into(),
         // The colour the block is filled with, solid also where the window is see-through:
         // it is asked for to cover what was drawn before.
-        Tone::Background => Hsla { a: 1., ..theme.window },
+        Tone::Background => theme.sheet,
         Tone::Panel => theme.panel,
         Tone::Rgb(r, g, b) => rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into(),
     };

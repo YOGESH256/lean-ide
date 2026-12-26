@@ -29,11 +29,11 @@ use crate::run::{self, Lookup};
 use crate::sidebar::Sidebar;
 use crate::terminal::TerminalArea;
 use crate::theme::Theme;
-use crate::Quit;
-use config::{Choice, DEFAULT_FILE, Template};
+use crate::{Quit, backdrop};
+use config::{Choice, DEFAULT_FILE, Headers, TabStyle, Template};
 use dock::{Axis, Kind, Node, Side};
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, PromptButton, PromptLevel, Focusable, FontWeight, ImgResourceLoader, ObjectFit, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, img, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, PromptButton, PromptLevel, Focusable, FontWeight, ImgResourceLoader, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, prelude::*, px,
     relative,
 };
 use std::path::PathBuf;
@@ -201,13 +201,15 @@ impl Shell {
 
         // What the window is: the choice of an earlier run when it is still there, else the
         // code editor with the default template. A choice is a template of the code editor
-        // (by its file name) or an installed kit (`kits/<folder>`).
+        // (by its file name) or an installed kit (`kits/<folder>`). A template that comes
+        // inside the program is always there, with or without a file.
         let user_dir = config::user_dir();
         let is_there = |choice: &String| {
-            user_dir.as_ref().is_some_and(|dir| {
-                let (folder, file) = config::template_place(dir, choice);
-                folder.join(file).is_file()
-            })
+            config::built_in_template(choice).is_some()
+                || user_dir.as_ref().is_some_and(|dir| {
+                    let (folder, file) = config::template_place(dir, choice);
+                    folder.join(file).is_file()
+                })
         };
         let mut choice = config::remembered(user_dir.as_deref()).filter(is_there).unwrap_or_else(|| DEFAULT_FILE.to_string());
         // Reads the template of a choice: where it is, the template itself (made usable), and
@@ -415,6 +417,13 @@ impl Shell {
 
     /// Makes the template's `look` the look of the window: colours, fonts, sizes, glass, picture.
     fn apply_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A template that comes inside the program may bring a picture. It is put into the
+        // templates folder the first time it is needed, and is a file like any other from
+        // then on. (Not being able to write it only means the picture is missing, which is
+        // said below like for any other picture.)
+        if let Some(dir) = &self.templates_dir {
+            let _ = config::bring_files(dir, &self.template_file);
+        }
         let (picture, problem) = match self.picture() {
             Some(Ok(path)) => (Some(path), None),
             Some(Err(why)) => (None, Some(format!("Template: {why}"))),
@@ -523,9 +532,10 @@ impl Shell {
             self.show(format!("{problem} (keeping what was there; changes are not saved)"), true, cx);
             return;
         }
-        // The file of what was chosen is gone for good. Only the default template can do
-        // without a file (the built-in one stands in), so the default takes over.
-        if stamp.is_none() && self.choice != DEFAULT_FILE {
+        // The file of what was chosen is gone for good. Only a template that comes inside the
+        // program can do without a file (the built-in one stands in again, and was read just
+        // now); for anything else the default takes over.
+        if stamp.is_none() && config::built_in_template(&self.choice).is_none() {
             let gone = self.choice.clone();
             // A kit that was taken away: the window is built anew as the code editor, now or
             // as soon as nothing stands in the way.
@@ -677,8 +687,8 @@ impl Shell {
         }
         let Some(user_dir) = self.user_dir.clone() else { return };
         let (dir, file) = config::template_place(&user_dir, choice);
-        // Only the default template may be without a file.
-        if !dir.join(&file).is_file() && choice != DEFAULT_FILE {
+        // Only a template that comes inside the program may be without a file.
+        if !dir.join(&file).is_file() && config::built_in_template(choice).is_none() {
             self.show(format!("{choice} is not there any more"), true, cx);
             self.refresh_choices(cx);
             return;
@@ -887,10 +897,12 @@ impl Shell {
                 let row = *axis == Axis::Row;
                 // If every part has a fixed size, the last one takes what is left over.
                 let any_flexible = parts.iter().any(|p| p.size.is_none());
-                let mut split = div().size_full().flex();
+                // Between the parts: a hairline, or room when the template makes pieces of
+                // the blocks (what is behind them shows in it).
+                let mut split = div().size_full().flex().gap(px(theme.gap));
                 split = if row { split.flex_row() } else { split.flex_col() };
                 for (i, part) in parts.iter().enumerate() {
-                    if i > 0 {
+                    if i > 0 && theme.gap <= 0.0 {
                         let line = div().flex_none().bg(theme.line);
                         split = split.child(if row { line.w(px(1.)).h_full() } else { line.h(px(1.)).w_full() });
                     }
@@ -912,6 +924,7 @@ impl Shell {
     /// One group: a header with the name of each block in it (drag a name to move that block,
     /// click it to bring it to the front), then the block that is in front.
     fn draw_group(&self, ids: &[String], active: usize, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        let many = ids.len() > 1;
         let names = ids.iter().enumerate().filter_map(|(i, id)| {
             let block = self.block(id)?;
             let (id, title) = (id.clone(), SharedString::from(block.title().to_string()));
@@ -920,19 +933,38 @@ impl Shell {
             // pointer is over the name.
             let name = SharedString::from(format!("block-name-{id}"));
             let float_mark = self.float_mark(&id, name.clone(), theme, cx);
+            // The tab in front is plain to see, in the way the template chose. (Only where
+            // there is more than one tab; a lone name is a heading, not a choice.)
+            let chosen = i == active;
+            let marked = chosen && many;
+            let on_accent = marked && theme.tabs == TabStyle::Block;
+            let ink = if on_accent { theme.sheet } else if chosen { theme.ink } else { theme.ink_3 };
+            let tab = div()
+                .id(name.clone())
+                .group(name)
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(px(theme.space(1.)))
+                .pl(px(theme.space(3.)))
+                .pr(px(theme.space(if float_mark.is_some() { 1. } else { 3. })))
+                .text_color(ink)
+                .hover(|s| s.text_color(if on_accent { theme.sheet } else { theme.ink }));
+            let tab = match theme.tabs {
+                // A line in the accent colour under the name.
+                TabStyle::Underline => tab.border_b_2().border_color(if marked { theme.accent } else { gpui::transparent_black() }),
+                // A rounded patch behind the name, a little smaller than the row.
+                TabStyle::Pill => {
+                    let height = theme.row_height - 6.;
+                    let round = if theme.radius >= 8.0 { height / 2. } else { theme.control_radius };
+                    tab.h(px(height)).rounded(px(round)).when(marked, |tab| tab.bg(theme.active))
+                }
+                // Filled with the accent colour, the name in the colour of the background.
+                TabStyle::Block => tab.when(marked, |tab| tab.bg(theme.accent)),
+                TabStyle::Plain => tab,
+            };
             Some(
-                div()
-                    .id(name.clone())
-                    .group(name)
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(theme.space(1.)))
-                    .pl(px(theme.space(3.)))
-                    .pr(px(theme.space(if float_mark.is_some() { 1. } else { 3. })))
-                    .text_color(if i == active { theme.ink_2 } else { theme.ink_3 })
-                    .hover(|s| s.text_color(theme.ink))
-                    .on_click(cx.listener(move |shell, _, window, cx| shell.bring_forward(&id, window, cx)))
+                tab.on_click(cx.listener(move |shell, _, window, cx| shell.bring_forward(&id, window, cx)))
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| DragChip { title: dragged.title.clone() }))
                     .child(title)
                     .children(float_mark),
@@ -943,12 +975,22 @@ impl Shell {
             .flex_none()
             .flex()
             .flex_row()
+            .items_center()
+            .when(theme.tabs == TabStyle::Pill, |header| header.px(px(theme.space(1.))).gap(px(theme.space(0.5))))
             .bg(theme.panel)
             .border_b_1()
             .border_color(theme.line)
             .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size - 1.))
             .children(names.collect::<Vec<_>>());
+        // The row of names can be left out: always, or where there is nothing to choose.
+        // (Without it a block cannot be dragged by its name; the template's file still
+        // arranges it.)
+        let with_header = match theme.headers {
+            Headers::Always => true,
+            Headers::Tabs => many,
+            Headers::Never => false,
+        };
 
         let front = ids.get(active).and_then(|id| self.block(id));
         let target = ids.first().cloned().unwrap_or_default();
@@ -962,7 +1004,15 @@ impl Shell {
                 content.children([Side::Left, Side::Right, Side::Top, Side::Bottom, Side::Center].map(|side| self.drop_area(&target, side, theme, cx)))
             });
         // Where the group is drawn is noted: a block pulled out of it gets its window there.
-        div().size_full().relative().flex().flex_col().child(header).child(content).child(self.floats.measure(ids)).into_any_element()
+        backdrop::piece(theme)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .when(with_header, |group| group.child(header))
+            .child(content)
+            .child(self.floats.measure(ids))
+            .into_any_element()
     }
 
     /// One of the five areas of a group where a dragged block can be let go. It lights up
@@ -1065,8 +1115,13 @@ impl Shell {
     }
 
     /// Title bar: a name in ink, a detail in ink_3, an accent dot when work is unsaved.
-    fn title_bar(&self, theme: &Theme, cx: &Context<Self>) -> impl IntoElement {
+    fn title_bar(&self, theme: &Theme, cx: &Context<Self>) -> gpui::Div {
         let (name, detail, unsaved) = self.heading(cx);
+        // A template can do without the bar. The room stays: the window's three buttons sit
+        // there, and the window is moved by it.
+        if !theme.title_bar {
+            return div().h(px(theme.bar_height)).flex_none();
+        }
         div()
             .h(px(theme.bar_height))
             .flex_none()
@@ -1075,7 +1130,7 @@ impl Shell {
             .gap(px(theme.space(2.)))
             .pl(px(theme.traffic_width))
             .pr(px(theme.space(3.)))
-            .bg(theme.panel)
+            .bg(theme.bar)
             .border_b_1()
             .border_color(theme.line)
             .font_family(theme.ui_font.clone())
@@ -1119,7 +1174,7 @@ impl Shell {
             .items_center()
             .gap(px(theme.space(4.)))
             .px(px(theme.space(3.)))
-            .bg(theme.panel)
+            .bg(theme.bar)
             .border_t_1()
             .border_color(theme.line)
             .font_family(theme.ui_font.clone())
@@ -1151,21 +1206,28 @@ impl Render for Shell {
         let mut visible = self.template.layout.clone();
         visible.retain(|id| self.block(id).is_some());
         let arrangement = visible.root.as_ref().map(|root| self.draw_node(root, theme, cx));
-        // The template's picture fills the window, cropped to fit. It is the first thing drawn
-        // on the window's own colour, so every block and bar lies on top of it.
-        let picture = theme.image.clone().map(|path| img(path).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(theme.image_opacity));
+        // The blocks keep the template's room around them as well as between them, and sit
+        // in the middle when it says how wide they may be together (a page on a desk).
+        let blocks = div().h_full().flex_1().min_w_0().p(px(theme.gap)).when_some(theme.max_width, |blocks, width| blocks.max_w(px(width))).children(arrangement);
+        // From the back: the window's own colour, what the template puts behind the blocks
+        // (a gradient, a picture, a pattern), the bars and blocks, and last what it puts in
+        // front of everything.
         div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
             .bg(theme.window)
-            .children(picture)
+            .children(backdrop::behind(theme))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::quit))
             .child(self.title_bar(theme, cx))
-            .child(div().flex_1().min_h_0().children(arrangement))
-            .child(self.status_bar(theme, cx))
+            .child(div().flex_1().min_h_0().flex().flex_row().justify_center().child(blocks))
+            // A template can do without the bar at the bottom. It comes back for as long as
+            // the shell has something to say there (a mistake in the template's own file, a
+            // command that failed): that must never go unseen.
+            .when(theme.status_bar || self.message.is_some(), |window| window.child(self.status_bar(theme, cx)))
+            .children(backdrop::in_front(theme))
     }
 }
 

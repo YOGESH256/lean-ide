@@ -1,0 +1,218 @@
+//! What is behind the blocks, and the pieces the blocks lie on.
+//!
+//! A window is painted in layers, from the back: its own colour (or the blurred desktop, for
+//! glass), a gradient, a picture, a pattern of lines or dots; then the bars and the groups of
+//! blocks, each on a coat of its own (`Theme::surface`); and last, when the template says so,
+//! the pattern again in front of everything. The main window and a block's own window paint
+//! the same layers, so they are made here once.
+
+use crate::theme::Theme;
+use config::{Pattern, PatternKind};
+use gpui::{AnyElement, BoxShadow, Div, Hsla, ObjectFit, canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px, size};
+
+/// The most lines or dots one pattern is drawn with. A pattern that would need more (dots two
+/// pixels apart on a large screen) is drawn wider apart instead: nobody could tell them apart
+/// anyway, and the window must not slow down for a background.
+const MOST_MARKS: usize = 12_000;
+
+/// The layers behind the bars and blocks, in the order they are painted. They fill the
+/// element they are put into, which must be `relative`.
+pub fn behind(theme: &Theme) -> Vec<AnyElement> {
+    let mut layers = Vec::new();
+    if let Some((from, to, angle)) = theme.gradient {
+        let gradient = linear_gradient(angle, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0));
+        layers.push(div().absolute().inset_0().size_full().bg(gradient).into_any_element());
+    }
+    // The picture is cropped to fill the window.
+    if let Some(path) = theme.image.clone() {
+        layers.push(img(path).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(theme.image_opacity).into_any_element());
+    }
+    if let Some((pattern, colour)) = theme.pattern.clone().filter(|(pattern, _)| !pattern.front) {
+        layers.push(draw_pattern(pattern, colour));
+    }
+    layers
+}
+
+/// The layer in front of everything, when the template asks for one: the lines of an old
+/// screen lie over the text too. It takes no clicks; they go to what is under it.
+pub fn in_front(theme: &Theme) -> Option<AnyElement> {
+    let (pattern, colour) = theme.pattern.clone().filter(|(pattern, _)| pattern.front)?;
+    Some(draw_pattern(pattern, colour))
+}
+
+/// A piece: what a group of blocks lies on. One coat of the blocks' background, as solid as
+/// the template says; round corners, a line around it and a shadow under it when it asks for
+/// them. Nothing here cuts what is inside to the round corners (the toolkit can only cut to
+/// straight edges), so the piece keeps what it holds a little away from its edge instead: far
+/// enough that a square thing inside never reaches past the curve.
+pub fn piece(theme: &Theme) -> Div {
+    let mut piece = div().bg(theme.surface);
+    if theme.radius > 0.0 {
+        piece = piece.rounded(px(theme.radius)).p(px(inset(theme.radius)));
+    }
+    if theme.border > 0.0 {
+        piece = piece.border(px(theme.border)).border_color(theme.line);
+    }
+    // A shadow is painted under the whole piece, not only around it. Under a piece that is
+    // see-through it would show as a grey cast on everything the piece holds, so only a solid
+    // piece throws one.
+    if theme.shadow && theme.surface.a >= 0.99 {
+        piece = piece.shadow(shadow(theme.is_dark));
+    }
+    piece
+}
+
+/// How far from the edge of a piece with round corners a square thing must stay to lie inside
+/// the curve: a corner of radius r cuts r × (1 − 1/√2), about three tenths of r, off the
+/// square corner.
+pub fn inset(radius: f32) -> f32 {
+    (radius * (1.0 - std::f32::consts::FRAC_1_SQRT_2)).ceil()
+}
+
+/// A soft shadow in two parts, as a thing a little above a table throws: a tight dark one
+/// right under it and a wide faint one around it. Darker on a dark window, where a faint
+/// shadow would not be seen at all.
+fn shadow(is_dark: bool) -> Vec<BoxShadow> {
+    let black = gpui::black();
+    let (near, far) = if is_dark { (0.5, 0.35) } else { (0.14, 0.1) };
+    vec![
+        BoxShadow { color: black.opacity(near), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false },
+        BoxShadow { color: black.opacity(far), offset: point(px(0.), px(8.)), blur_radius: px(24.), spread_radius: px(-4.), inset: false },
+    ]
+}
+
+/// One line or dot of a pattern: where it is in the window, how large, and whether it is one
+/// of the stronger ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub strong: bool,
+}
+
+/// Every line or dot of a pattern in an area of the given size, from its top left corner.
+pub fn marks(pattern: &Pattern, width: f32, height: f32) -> Vec<Mark> {
+    if width <= 0.0 || height <= 0.0 {
+        return Vec::new();
+    }
+    // How many there would be at a given distance, and the distance at which it is few enough.
+    let count = |step: f32| {
+        let (across, down) = ((width / step).floor() as usize + 1, (height / step).floor() as usize + 1);
+        match pattern.kind {
+            PatternKind::Grid => across + down,
+            PatternKind::Dots => across * down,
+            PatternKind::Lines => down,
+        }
+    };
+    let mut step = pattern.size.max(2.0);
+    while count(step) > MOST_MARKS {
+        step *= 2.0;
+    }
+    let is_strong = |index: usize| pattern.major > 1 && index % pattern.major as usize == 0;
+    let places = |length: f32| (0..).map(move |index| (index, index as f32 * step)).take_while(move |(_, at)| *at < length);
+    let mut marks = Vec::new();
+    match pattern.kind {
+        PatternKind::Grid | PatternKind::Lines => {
+            for (index, y) in places(height) {
+                marks.push(Mark { x: 0.0, y, width, height: 1.0, strong: is_strong(index) });
+            }
+            if pattern.kind == PatternKind::Grid {
+                for (index, x) in places(width) {
+                    marks.push(Mark { x, y: 0.0, width: 1.0, height, strong: is_strong(index) });
+                }
+            }
+        }
+        PatternKind::Dots => {
+            for (row, y) in places(height) {
+                for (column, x) in places(width) {
+                    // A dot sits where two lines of a grid would cross; a strong one where two
+                    // strong lines would.
+                    let strong = is_strong(row) && is_strong(column);
+                    let dot = if strong { 3.0 } else { 2.0 };
+                    marks.push(Mark { x: x - dot / 2.0, y: y - dot / 2.0, width: dot, height: dot, strong });
+                }
+            }
+        }
+    }
+    marks
+}
+
+/// The pattern as something to draw: it fills the element it is put into.
+fn draw_pattern(pattern: Pattern, colour: Hsla) -> AnyElement {
+    // The stronger lines show about twice as much, but never more than fully.
+    let strong = Hsla { a: (colour.a * 2.2).min(1.0), ..colour };
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            for mark in marks(&pattern, f32::from(bounds.size.width), f32::from(bounds.size.height)) {
+                let place = gpui::Bounds { origin: bounds.origin + point(px(mark.x), px(mark.y)), size: size(px(mark.width), px(mark.height)) };
+                window.paint_quad(fill(place, if mark.strong { strong } else { colour }));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pattern(kind: PatternKind, size: f32, major: u32) -> Pattern {
+        Pattern { kind, size, major, color: None, opacity: 0.1, front: false }
+    }
+
+    #[test]
+    fn a_grid_has_lines_both_ways_and_every_few_are_stronger() {
+        let lines = marks(&pattern(PatternKind::Grid, 10.0, 5), 100.0, 50.0);
+        let across: Vec<&Mark> = lines.iter().filter(|line| line.height == 1.0).collect();
+        let down: Vec<&Mark> = lines.iter().filter(|line| line.width == 1.0).collect();
+        // Lines from left to right at 0, 10, 20, 30, 40; from top to bottom at 0, 10 … 90.
+        assert_eq!(across.iter().map(|line| line.y).collect::<Vec<_>>(), [0.0, 10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(down.len(), 10);
+        assert!(across.iter().all(|line| line.width == 100.0) && down.iter().all(|line| line.height == 50.0));
+        // Every fifth is strong: the first, the sixth.
+        assert_eq!(down.iter().map(|line| line.strong).collect::<Vec<_>>(), [true, false, false, false, false, true, false, false, false, false]);
+        // Without "major" none is.
+        assert!(marks(&pattern(PatternKind::Grid, 10.0, 0), 100.0, 50.0).iter().all(|line| !line.strong));
+    }
+
+    #[test]
+    fn lines_run_from_left_to_right_only() {
+        let lines = marks(&pattern(PatternKind::Lines, 3.0, 0), 200.0, 10.0);
+        assert_eq!(lines.iter().map(|line| line.y).collect::<Vec<_>>(), [0.0, 3.0, 6.0, 9.0]);
+        assert!(lines.iter().all(|line| line.x == 0.0 && line.width == 200.0 && line.height == 1.0));
+    }
+
+    #[test]
+    fn a_dot_sits_where_the_lines_of_a_grid_would_cross() {
+        let dots = marks(&pattern(PatternKind::Dots, 20.0, 2), 50.0, 50.0);
+        // Three across and three down; the middle of each dot is on the crossing.
+        assert_eq!(dots.len(), 9);
+        assert!(dots.iter().all(|dot| (dot.x + dot.width / 2.0) % 20.0 == 0.0 && (dot.y + dot.height / 2.0) % 20.0 == 0.0));
+        // Strong where two strong lines would cross: the four corners of the nine (rows and
+        // columns 0 and 2).
+        assert_eq!(dots.iter().filter(|dot| dot.strong).count(), 4);
+    }
+
+    #[test]
+    fn a_pattern_too_fine_for_a_large_window_is_drawn_wider_apart() {
+        // Dots two pixels apart on a large screen would be four million.
+        let dots = marks(&pattern(PatternKind::Dots, 2.0, 0), 3840.0, 2160.0);
+        assert!(dots.len() <= MOST_MARKS, "{}", dots.len());
+        assert!(!dots.is_empty());
+        // An area with no size has nothing in it.
+        assert!(marks(&pattern(PatternKind::Grid, 10.0, 0), 0.0, 100.0).is_empty());
+    }
+
+    #[test]
+    fn what_a_round_piece_holds_stays_inside_its_corners() {
+        assert_eq!(inset(0.0), 0.0);
+        // Three tenths of the radius, rounded up to whole pixels.
+        assert_eq!((inset(8.0), inset(12.0), inset(16.0)), (3.0, 4.0, 5.0));
+    }
+}

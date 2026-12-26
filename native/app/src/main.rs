@@ -1,5 +1,6 @@
 // Our own editor: a native window, no browser. Usage: editor [folder | file]
 
+mod backdrop;
 mod blocks;
 mod changes;
 mod editor;
@@ -138,6 +139,13 @@ fn main() {
             cx.new(|cx| shell::Shell::new(root, tab, window, cx))
         })
         .detach_and_log_err(cx);
-        cx.activate(true);
+        // The app comes to the front when it starts, as an app does. Not when it was started
+        // only to be looked at from outside (by a test, by a script that takes a picture of
+        // the window): then it must not take the keyboard from whatever the person is typing
+        // into. The system's own "open in the background" tells an app nothing, so the wish
+        // is told in the environment.
+        if std::env::var_os("LEAN_STAY_BEHIND").is_none() {
+            cx.activate(true);
+        }
     });
 }

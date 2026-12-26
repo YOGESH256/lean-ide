@@ -4,6 +4,7 @@
 use crate::editor_area::EditorArea;
 use crate::paths::display_name;
 use crate::theme::Theme;
+use config::TabStyle;
 use gpui::{Context, MouseButton, div, prelude::*, px};
 
 impl EditorArea {
@@ -22,8 +23,10 @@ impl EditorArea {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(theme.space(1.)))
-                .text_color(theme.ink_3)
+                .rounded(px(theme.control_radius))
+                // On a tab that is filled with the accent colour the mark takes the colour of
+                // the background, like the name beside it.
+                .text_color(if is_active && theme.tabs == TabStyle::Block { theme.sheet } else { theme.ink_3 })
                 .hover(|s| s.bg(theme.active).text_color(theme.ink))
                 .when(!is_active, |c| c.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -33,7 +36,10 @@ impl EditorArea {
                 }))
                 .child("×");
 
-            div()
+            // The tab in front is told from the others in the way the template chose, the
+            // same way as the names of blocks are.
+            let on_accent = is_active && theme.tabs == TabStyle::Block;
+            let tab = div()
                 .id(("tab", id.as_u64()))
                 .group(group.clone())
                 .flex_none()
@@ -43,17 +49,32 @@ impl EditorArea {
                 .gap(px(theme.space(1.5)))
                 .pl(px(theme.space(3.)))
                 .pr(px(theme.space(1.5)))
-                .border_r_1()
-                .border_color(theme.line)
-                // The tab in front looks like the editor below it. On glass or over a picture
-                // the editor has no coat of its own, so the tab is marked with the thin "chosen"
-                // tint instead.
-                .when(is_active, |t| t.bg(if theme.see_through() { theme.active } else { theme.bg }).text_color(theme.ink))
-                .when(!is_active, |t| t.text_color(theme.ink_3).hover(|s| s.bg(theme.hover)))
-                .on_click(cx.listener(move |area, _, window, cx| area.activate_by_id(id, window, cx)))
+                .text_color(if on_accent { theme.sheet } else if is_active { theme.ink } else { theme.ink_3 });
+            let tab = match theme.tabs {
+                // The built-in way: tabs side by side with a line between them, and the one in
+                // front looks like the editor below it. Where the editor has no coat of its
+                // own (on glass, over a picture, on a piece) the tab is marked with the thin
+                // "chosen" tint instead.
+                TabStyle::Underline => tab
+                    .border_r_1()
+                    .border_color(theme.line)
+                    .when(is_active, |t| t.bg(if theme.bg.a < 1.0 { theme.active } else { theme.bg }))
+                    .when(!is_active, |t| t.hover(|s| s.bg(theme.hover))),
+                // A rounded patch behind the name, a little smaller than the bar.
+                TabStyle::Pill => {
+                    let height = theme.tab_height - 10.;
+                    let round = if theme.radius >= 8.0 { height / 2. } else { theme.control_radius };
+                    tab.h(px(height)).rounded(px(round)).when(is_active, |t| t.bg(theme.active)).when(!is_active, |t| t.hover(|s| s.bg(theme.hover)))
+                }
+                // Filled with the accent colour, the name in the colour of the background.
+                TabStyle::Block => tab.when(is_active, |t| t.bg(theme.accent)).when(!is_active, |t| t.hover(|s| s.bg(theme.hover))),
+                TabStyle::Plain => tab.when(!is_active, |t| t.hover(|s| s.text_color(theme.ink_2))),
+            };
+            tab.on_click(cx.listener(move |area, _, window, cx| area.activate_by_id(id, window, cx)))
                 .child(name)
-                // Unsaved changes: a small accent dot.
-                .when(editor.is_dirty(), |t| t.child(div().size(px(theme.space(1.5))).rounded_full().bg(theme.accent)))
+                // Unsaved changes: a small dot in the accent colour (in the colour of the
+                // background where the tab itself is filled with the accent).
+                .when(editor.is_dirty(), |t| t.child(div().size(px(theme.space(1.5))).rounded_full().bg(if on_accent { theme.sheet } else { theme.accent })))
                 .child(close)
         });
 
@@ -63,6 +84,8 @@ impl EditorArea {
             .flex_none()
             .flex()
             .flex_row()
+            .items_center()
+            .when(theme.tabs == TabStyle::Pill, |bar| bar.px(px(theme.space(1.))).gap(px(theme.space(0.5))))
             .overflow_x_scroll()
             .bg(theme.panel)
             .border_b_1()
