@@ -1,6 +1,6 @@
 //! Changes: what has changed in a project's git repository.
 //!
-//! Two jobs, and no screen code:
+//! Three jobs, and no screen code:
 //!
 //! 1. Asking git. `git` is run as a program, with its arguments as a list (see `git.rs`), in
 //!    the folder that was asked about. No library stands in for it: what this shows is what
@@ -8,16 +8,19 @@
 //! 2. Reading the answers into a small model: `Status` is the branch and the changed files,
 //!    in groups; `Diff` is the changes of one file, as lines tagged added, removed or
 //!    unchanged.
+//! 3. The past of one file: the commits that changed it, and what each changed (`history.rs`).
 //!
 //! Every function here waits for git and can take a while in a large repository. Whoever
 //! draws a window calls them from a thread that does not draw.
 
 mod diff;
 mod git;
+mod history;
 mod pieces;
 mod status;
 
 pub use diff::{Diff, KEEP_LINES, Line, LineKind};
+pub use history::{Commit, Did, History, KEEP_COMMITS, ago, commit_diff, history, instead_of_commit, instead_of_uncommitted, uncommitted_diff};
 pub use status::{Change, Entry, Group, Head, KEEP_ENTRIES, Pick, Row, Status};
 
 use std::ffi::OsStr;
@@ -56,6 +59,12 @@ impl std::fmt::Display for Problem {
 /// longer if it should last.
 pub fn trust(top: &Path, mark: &str) {
     git::trust(top, mark);
+}
+
+/// Whether the repository at `top` was allowed to run the programs of exactly these settings.
+/// This only looks into the memory; git is not asked.
+pub fn is_trusted(top: &Path, mark: &str) -> bool {
+    git::is_trusted(top, mark)
 }
 
 /// What has changed in the repository that `folder` is in: the branch, and the changed files.

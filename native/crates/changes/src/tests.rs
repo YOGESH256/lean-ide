@@ -748,3 +748,311 @@ fn a_picked_file_that_is_no_longer_changed_is_gone() {
     assert_eq!(found.picked, Picked::Gone);
     assert!(found.status.unwrap().is_clean());
 }
+
+// ---- the past of a file ----
+
+impl Folder {
+    fn history(&self, name: &str) -> History {
+        history(&self.0.join(name)).expect("the history could not be read")
+    }
+
+    /// The first lines of the messages in a file's history, newest first.
+    fn subjects(&self, name: &str) -> Vec<String> {
+        self.history(name).commits.into_iter().map(|commit| commit.subject).collect()
+    }
+}
+
+#[test]
+fn the_history_of_a_file_has_the_commits_that_changed_it_newest_first() {
+    let Some(repo) = Folder::repo("history") else { return };
+    repo.write("a.txt", FIVE_LINES);
+    repo.commit("Write a\n\nMore words about it.");
+    repo.write("b.txt", FIVE_LINES);
+    repo.commit("Write b");
+    repo.write("a.txt", "one\nTWO\nthree\nfour\nfive\n");
+    repo.commit("Shout");
+
+    let found = repo.history("a.txt");
+    assert_eq!(repo.subjects("a.txt"), ["Shout", "Write a"]);
+    assert_eq!((found.top.as_path(), found.more, &found.uncommitted), (repo.path(), false, &None));
+    let newest = &found.commits[0];
+    assert_eq!(newest.id, repo.git(&["rev-parse", "HEAD"]).trim());
+    assert!(newest.id.starts_with(&newest.short) && newest.short.len() >= 4);
+    assert_eq!((newest.author.as_str(), newest.did, found.commits[1].did), ("Test Person", Did::Changed, Did::Added));
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64;
+    assert!((now - newest.when).abs() < 600, "{} is not now", newest.when);
+    // "26 December 2026, 17:09"
+    assert!(newest.date.contains(" 20") && newest.date.contains(", ") && newest.date.contains(':'), "{}", newest.date);
+
+    let diff = commit_diff(&found.top, newest).unwrap();
+    assert_eq!((of_kind(&diff, LineKind::Removed), of_kind(&diff, LineKind::Added)), (vec!["two"], vec!["TWO"]));
+    // The very first commit: all of the file is added.
+    let diff = commit_diff(&found.top, &found.commits[1]).unwrap();
+    assert_eq!(of_kind(&diff, LineKind::Added), ["one", "two", "three", "four", "five"]);
+}
+
+#[test]
+fn a_file_is_followed_back_through_its_renames() {
+    let Some(repo) = Folder::repo("history-renamed") else { return };
+    repo.write("old name.txt", FIVE_LINES);
+    repo.commit("first");
+    fs::create_dir_all(repo.path().join("ünï")).unwrap();
+    repo.git(&["mv", "old name.txt", "ünï/new.txt"]);
+    repo.commit("only renamed");
+    repo.git(&["mv", "ünï/new.txt", "last.txt"]);
+    repo.write("last.txt", &format!("{FIVE_LINES}six\n"));
+    repo.commit("renamed and changed");
+    repo.write("last.txt", &format!("{FIVE_LINES}six\nseven\n"));
+    repo.commit("changed");
+
+    let found = repo.history("last.txt");
+    let steps: Vec<_> = found.commits.iter().map(|commit| (commit.subject.as_str(), commit.did, commit.path.to_str().unwrap(), commit.was.as_ref().and_then(|was| was.to_str()))).collect();
+    assert_eq!(
+        steps,
+        [
+            ("changed", Did::Changed, "last.txt", None),
+            ("renamed and changed", Did::Renamed, "last.txt", Some("ünï/new.txt")),
+            ("only renamed", Did::Renamed, "ünï/new.txt", Some("old name.txt")),
+            ("first", Did::Added, "old name.txt", None)
+        ]
+    );
+    // A rename shows what changed in the text, not the whole file as new.
+    let diff = commit_diff(&found.top, &found.commits[1]).unwrap();
+    assert_eq!((of_kind(&diff, LineKind::Added), of_kind(&diff, LineKind::Removed).len()), (vec!["six"], 0));
+    let diff = commit_diff(&found.top, &found.commits[2]).unwrap();
+    assert_eq!(instead_of_commit(&diff, &found.commits[2]), Some("Renamed; the text is the same"));
+}
+
+#[test]
+fn a_file_renamed_but_not_committed_yet_keeps_its_history() {
+    let Some(repo) = Folder::repo("history-renaming") else { return };
+    repo.write("old.txt", FIVE_LINES);
+    repo.commit("first");
+    repo.git(&["mv", "old.txt", "new.txt"]);
+    let found = repo.history("new.txt");
+    assert_eq!(repo.subjects("new.txt"), ["first"]);
+    let entry = found.uncommitted.expect("the rename is not committed");
+    assert_eq!(entry.was.as_deref(), Some(Path::new("old.txt")));
+    let diff = uncommitted_diff(&found.top, &entry).unwrap();
+    assert_eq!(instead_of_uncommitted(&diff, &entry), Some("Renamed; the text is the same"));
+}
+
+#[test]
+fn what_is_not_committed_is_shown_whole_whether_it_is_staged_or_not() {
+    let Some(repo) = Folder::repo("history-uncommitted") else { return };
+    repo.write("a.txt", FIVE_LINES);
+    repo.write("b.txt", FIVE_LINES);
+    repo.commit("first");
+    repo.write("a.txt", "ONE\ntwo\nthree\nfour\nfive\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "ONE\ntwo\nthree\nfour\nFIVE\n");
+    let found = repo.history("a.txt");
+    let diff = uncommitted_diff(&found.top, &found.uncommitted.unwrap()).unwrap();
+    assert_eq!((of_kind(&diff, LineKind::Removed), of_kind(&diff, LineKind::Added)), (vec!["one", "five"], vec!["ONE", "FIVE"]));
+    // The changes of another file are not this one's.
+    assert_eq!(repo.history("b.txt").uncommitted, None);
+}
+
+#[test]
+fn a_file_that_was_never_committed_has_no_commits() {
+    let Some(repo) = Folder::repo("history-new") else { return };
+    // In a repository without any commit, staged or not.
+    repo.write("a.txt", FIVE_LINES);
+    assert!(repo.history("a.txt").commits.is_empty());
+    repo.git(&["add", "a.txt"]);
+    assert!(repo.history("a.txt").commits.is_empty());
+    repo.commit("first");
+    // Next to commits of other files; and one that git is told to ignore.
+    repo.write("new.txt", "something else entirely\n");
+    repo.write("ignored.log", "x\n");
+    repo.write(".gitignore", "*.log\n");
+    assert!(repo.history("new.txt").commits.is_empty() && repo.history("ignored.log").commits.is_empty());
+}
+
+#[test]
+fn a_file_in_a_folder_that_is_no_repository_has_no_history_and_says_so() {
+    let Some(folder) = Folder::new("history-no-repository") else { return };
+    folder.write("a.txt", FIVE_LINES);
+    assert_eq!(history(&folder.path().join("a.txt")), Err(Problem::NotARepository));
+}
+
+#[test]
+fn a_file_deep_inside_is_found_by_its_way_from_the_top() {
+    let Some(repo) = Folder::repo("history-deep") else { return };
+    repo.write("a.txt", FIVE_LINES);
+    repo.write("deep/down/a.txt", "another\n");
+    repo.commit("both");
+    repo.write("deep/down/a.txt", "another\nline\n");
+    repo.commit("the deep one");
+    assert_eq!(repo.subjects("deep/down/a.txt"), ["the deep one", "both"]);
+    assert_eq!(repo.subjects("a.txt"), ["both"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_history_of_a_file_with_a_star_in_its_name_is_that_one_files() {
+    let Some(repo) = Folder::repo("history-star") else { return };
+    repo.write("*.txt", "star\n");
+    repo.commit("the star");
+    repo.write("plain.txt", "plain\n");
+    repo.commit("the plain one");
+    assert_eq!(repo.subjects("*.txt"), ["the star"]);
+}
+
+#[test]
+fn only_so_many_commits_are_listed_and_it_says_that_there_are_more() {
+    let Some(repo) = Folder::repo("history-long") else { return };
+    // Written in one go: three hundred times `git commit` would take a while.
+    let write = |count: usize| {
+        let mut stream = String::new();
+        for number in 1..=count {
+            let text = format!("version {number}\n");
+            let subject = format!("commit {number}");
+            stream.push_str(&format!("commit refs/heads/main\ncommitter Test Person <test@example.invalid> {} +0000\ndata {}\n{subject}\n", 1_600_000_000 + number, subject.len()));
+            stream.push_str(&format!("M 644 inline a.txt\ndata {}\n{text}\n", text.len()));
+        }
+        repo.write("stream", &stream);
+        let input = fs::File::open(repo.path().join("stream")).unwrap();
+        let done = std::process::Command::new("git").args(["fast-import", "--quiet", "--force"]).current_dir(repo.path()).stdin(input).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    };
+    write(KEEP_COMMITS);
+    let found = repo.history("a.txt");
+    assert_eq!((found.commits.len(), found.more), (KEEP_COMMITS, false));
+    write(KEEP_COMMITS + 1);
+    let found = repo.history("a.txt");
+    assert_eq!((found.commits.len(), found.more), (KEEP_COMMITS, true));
+    assert_eq!(found.commits[0].subject, format!("commit {}", KEEP_COMMITS + 1));
+}
+
+#[test]
+fn reading_the_history_does_not_write_to_the_repository() {
+    let Some(repo) = Folder::repo("history-no-lock") else { return };
+    repo.write("a.txt", FIVE_LINES);
+    repo.commit("first");
+    let file = fs::File::options().write(true).open(repo.path().join("a.txt")).unwrap();
+    file.set_modified(SystemTime::now() - std::time::Duration::from_secs(1000)).unwrap();
+    drop(file);
+    let index = repo.path().join(".git").join("index");
+    let before = fs::read(&index).unwrap();
+    let found = repo.history("a.txt");
+    commit_diff(&found.top, &found.commits[0]).unwrap();
+    assert_eq!(fs::read(&index).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn reading_the_history_starts_no_program_that_the_folder_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = Folder::repo("history-planted") else { return };
+    repo.write("a.txt", FIVE_LINES);
+    repo.write(".gitattributes", "*.txt diff=planted filter=planted\n");
+    repo.commit("first");
+    repo.write("a.txt", &format!("{FIVE_LINES}six\n"));
+    repo.commit("second");
+    // A commit that says it is signed: git checks a signature with a program the settings name.
+    // It changes the file too, or it would not be in the file's history.
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("a.txt", &format!("{FIVE_LINES}six\nseven\n"));
+    repo.git(&["add", "a.txt"]);
+    let tree = repo.git(&["write-tree"]);
+    let person = "Test Person <test@example.invalid> 1700000000 +0000";
+    repo.write("signed", &format!("tree {}\nparent {}\nauthor {person}\ncommitter {person}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n nothing\n -----END PGP SIGNATURE-----\n\nsigned\n", tree.trim(), parent.trim()));
+    let signed = repo.git(&["hash-object", "-t", "commit", "-w", "signed"]);
+    repo.git(&["update-ref", "refs/heads/main", signed.trim()]);
+    fs::remove_file(repo.path().join("signed")).unwrap();
+    // And a change that is not committed.
+    repo.write("a.txt", &format!("{FIVE_LINES}six\nseven\neight\n"));
+
+    // One program for everything git can be told to start; it notes down what it was started as.
+    let plant = |name: &str| {
+        let path = repo.path().join(".git").join(format!("planted-{name}"));
+        fs::write(&path, format!("#!/bin/sh\ntouch \"{}/.git/RAN-{name}\"\ncat 2>/dev/null </dev/null\n", repo.path().display())).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let ran = || {
+        let mut ran: Vec<String> = fs::read_dir(repo.path().join(".git")).unwrap().filter_map(|file| file.unwrap().file_name().into_string().ok()?.strip_prefix("RAN-").map(String::from)).collect();
+        ran.sort();
+        ran
+    };
+    let hooks = repo.path().join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in ["post-index-change", "pre-commit", "post-checkout", "reference-transaction"] {
+        fs::rename(plant(hook), hooks.join(hook)).unwrap();
+    }
+    for (setting, name) in [("core.pager", "pager"), ("pager.log", "pager"), ("core.editor", "editor"), ("core.fsmonitor", "fsmonitor"), ("gpg.program", "signature"), ("diff.external", "compare"), ("diff.planted.command", "compare-one"), ("diff.planted.textconv", "textconv")] {
+        repo.git(&["config", setting, &plant(name)]);
+    }
+    repo.git(&["config", "log.showSignature", "true"]);
+
+    // Everything the history asks, for the file as it is and for every commit.
+    let read_all = || {
+        let found = repo.history("a.txt");
+        assert_eq!(found.commits.iter().map(|commit| commit.subject.as_str()).collect::<Vec<_>>(), ["signed", "second", "first"]);
+        assert_eq!(of_kind(&uncommitted_diff(&found.top, found.uncommitted.as_ref().unwrap()).unwrap(), LineKind::Added), ["eight"]);
+        for (commit, line) in found.commits.iter().zip(["seven", "six", "five"]) {
+            assert_eq!(of_kind(&commit_diff(&found.top, commit).unwrap(), LineKind::Added).last(), Some(&line));
+        }
+        found
+    };
+    let found = read_all();
+    assert_eq!(ran(), [""; 0], "a planted program was started");
+
+    // A filter cannot be switched off, so it is asked about: until then git is asked nothing.
+    repo.git(&["config", "filter.planted.clean", &plant("filter")]);
+    let asked = history(&repo.path().join("a.txt")).unwrap_err();
+    let Problem::Asks { top, mark, .. } = &asked else { panic!("git was asked without a question: {asked:?}") };
+    assert_eq!(top, repo.path());
+    assert_eq!(commit_diff(&found.top, &found.commits[0]).unwrap_err(), asked);
+    assert_eq!(uncommitted_diff(&found.top, found.uncommitted.as_ref().unwrap()).unwrap_err(), asked);
+    assert_eq!(ran(), [""; 0], "a planted program was started before anyone allowed it");
+
+    // The answer that is given for the Changes block counts here too. The filter may run then,
+    // and still nothing else does.
+    assert!(!is_trusted(top, mark));
+    trust(top, mark);
+    assert!(is_trusted(top, mark) && !is_trusted(top, "something else"));
+    let found = history(&repo.path().join("a.txt")).unwrap();
+    uncommitted_diff(&found.top, found.uncommitted.as_ref().unwrap()).unwrap();
+    commit_diff(&found.top, &found.commits[0]).unwrap();
+    assert_eq!(ran(), ["filter"]);
+
+    // The same git without the guards starts them: the test would notice if it stopped
+    // proving anything.
+    let plain = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(repo.path()).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+    plain(&["log", "-p", "--", "a.txt"]);
+    plain(&["log", "-p", "--ext-diff", "--", "a.txt"]);
+    plain(&["add", "a.txt"]);
+    let ran = ran();
+    for name in ["signature", "textconv", "compare-one", "fsmonitor", "post-index-change"] {
+        assert!(ran.iter().any(|ran| ran == name), "git itself did not start the planted {name}: {ran:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_history_with_missing_pieces_fetches_nothing() {
+    let Some(repo) = Folder::repo("history-fetches") else { return };
+    repo.write("a.txt", FIVE_LINES);
+    repo.commit("first");
+    let piece = repo.git(&["rev-parse", "HEAD:a.txt"]).trim().to_string();
+    repo.write("a.txt", &format!("{FIVE_LINES}six\n"));
+    repo.commit("second");
+    let found = repo.history("a.txt");
+    // The text of the first commit is gone, and the settings name a program to fetch it with.
+    fs::remove_file(repo.path().join(".git/objects").join(&piece[..2]).join(&piece[2..])).unwrap();
+    repo.git(&["config", "core.repositoryformatversion", "1"]);
+    repo.git(&["config", "extensions.partialClone", "origin"]);
+    repo.git(&["config", "remote.origin.url", &repo.path().join("elsewhere").to_string_lossy()]);
+    repo.git(&["config", "remote.origin.promisor", "true"]);
+    repo.git(&["config", "remote.origin.uploadpack", &format!("touch \"{}/FETCH-RAN\"; false", repo.path().display())]);
+    let ran = || repo.path().join("FETCH-RAN").exists();
+    let _ = history(&repo.path().join("a.txt"));
+    // The piece is missing, and that is said; nothing is fetched.
+    assert!(matches!(commit_diff(&found.top, &found.commits[0]), Err(Problem::Failed(_))));
+    assert!(!ran(), "the program the folder names for fetching was started");
+
+    let _ = std::process::Command::new("git").args(["log", "-p", "--", "a.txt"]).current_dir(repo.path()).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+    assert!(ran(), "git itself did not start the planted program");
+}
