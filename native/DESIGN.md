@@ -91,6 +91,7 @@ The code editor is a block like any other and gets no special treatment.
 - Any block can be dragged to any edge of any other block (which splits that area), dropped onto
   another block (they become tabs), or pulled out as its own floating window.
 - The title bar and the status bar are part of the window frame and do not move.
+  The folder in the title bar is written with `~` for the home folder, as a terminal does.
 - The shell saves the arrangement into the template. Nobody has to write it by hand.
 
 Inside the template the arrangement is a tree of splits and tab groups:
@@ -310,8 +311,39 @@ front of everything:
   then with its eyes shut, blinks, and looks where it is going. A blob hops and squashes as
   it lands; a ghost floats and bobs. It takes no clicks and changes nothing: it is company.
   Its colour is the accent colour unless it names one.
-- Not built: pictures that move (a GIF or a film behind the blocks), sound, a setting for how
-  often the picture is drawn, things that react to what is typed beyond the sparks.
+- Not built: sound, a setting for how often the picture is drawn, things that react to what
+  is typed beyond the sparks.
+
+**Pictures that move, and a picture for a single block.**
+
+- The window's `image` may be a picture that moves: a GIF or an animated WebP. It plays by
+  itself, in a loop, without sound (these kinds of file carry none). Like everything that
+  moves it plays only while the window is the one being worked in, and it stands still when
+  the Mac is set to reduce motion.
+- `blocks` gives single blocks a picture of their own, by the block's name:
+
+  ```json
+  "blocks": {
+    "terminal": { "image": "rain.webp", "image_opacity": 0.4 },
+    "notes":    { "image": "~/Pictures/paper.png" }
+  }
+  ```
+
+  The picture fills the block's piece (its row of names too), follows its round corners, and
+  lies on the piece's coat, under the block. It shows while that block is the one in front
+  of its group, and in the block's own window when it is pulled out. The file is found and
+  followed like the window's picture; one that is missing or too big is said in the status
+  bar with the block's name. A template that gives a block a picture is drawn in layers, so
+  the blocks do not paint over it (as with a picture behind the window); and panels (the
+  file tree, a row of names) thin to a light coat everywhere in that template, since a solid
+  one would cover the picture whole.
+- Every frame of a moving picture is kept ready in memory, so a short loop of a modest size
+  is the right thing: 480 by 300 pixels, six seconds, twelve frames a second is about 40 MB.
+  A long film in full size would take gigabytes.
+- Not built: a film from a video file (`.mp4`, `.mov`). The toolkit can draw the frames
+  macOS decodes, so it can be added without keeping the film in memory; until then a film is
+  turned into a short loop first. Also not built: how a picture is placed (fit, tile, which
+  corner), blurring or dimming it, several pictures in turn.
 
 **More colours by name**, in `colors`: `window` (what is behind the blocks), `line` (the
 thin lines between and around blocks), `selection`, `cursor`, `band`, `error`, `warning`.
@@ -1394,6 +1426,50 @@ that matter, and is tried by hand before the next begins.
 Missing basics are fitted in beside steps 1 to 5: scrollbar, new/rename/delete in the file
 tree, noticing files changed outside the editor. Find in file is built: see "Find and replace
 in the editor" above.
+
+## Demo mode: the app plays a script
+
+Started with `LEAN_DEMO=<file>` in its environment, the window reads a list of steps from
+that file and carries them out by itself, with the timing the file gives. It is for showing
+the app (a film of it can be made again whenever something was added) and for trying by
+machine what otherwise only a hand can try.
+
+```json
+[
+  { "title": "Lean", "sub": "A code editor that is one file." },
+  { "wait": 2 }, { "title": "" },
+  { "template": "matrix.json" },
+  { "open": "src/orders.py", "line": 12 },
+  { "say": "Typing throws sparks" },
+  { "type": "print(order)\n", "every": 0.05 },
+  { "key": "cmd-f" }, { "keys": ["down", "down", "enter"] },
+  { "click": [120, 48] }, { "drag": [240, 300, 340, 300], "in": 0.8 },
+  { "scroll": [600, 300], "by": [0, -400] }, { "move": [600, 300] },
+  { "mark": "end of part one" }, { "quit": true }
+]
+```
+
+- Every step goes the way a person's input goes: the window is handed a key or a mouse event
+  and does with it what it always does. Nothing is faked on screen except the pointer, which
+  is drawn (an arrow, with a ring while the button is held), because the real one stays where
+  the person left it. `say` puts a line of words near the bottom, `title` large words over
+  the whole window; an empty text takes them away. `mark` writes the time and its words to
+  the error stream, to find a place again in a film.
+- Places are in pixels from the window's top left corner, times in seconds. The pointer
+  glides (slowly away, quickly across, slowly in) and tells the window of every place on its
+  way, so that what lies under it reacts.
+- A script with a step that cannot be read is not played at all, and the error stream says
+  which step and why: a film with a step silently left out would be a puzzle.
+- The window has to be on screen for the steps that go by place: a window that is not drawn
+  keeps the places of its last picture.
+- The script is started once for the whole run of the app and plays to whatever is in the
+  window at that moment: choosing a kit gives the window a new shell, and the script goes on
+  with that one (it does not start again from the top).
+- `quit` first writes what was still waiting to be written (sizes dragged a moment ago, where
+  the floating windows are), as Cmd+Q does; it does not ask about unsaved text.
+- A question the app asks in a dialog (may this kit run its programs?) cannot be answered by
+  a script: it waits for a person. A film that uses a kit is made with the kit allowed
+  beforehand.
 
 ## How it is checked
 

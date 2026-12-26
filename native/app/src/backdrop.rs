@@ -9,7 +9,7 @@
 use crate::moving;
 use crate::theme::Theme;
 use config::{Motion, Pattern, PatternKind, Pet};
-use gpui::{AnyElement, App, BoxShadow, Div, Global, Hsla, ObjectFit, canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px, size};
+use gpui::{AnyElement, App, BoxShadow, Div, Global, Hsla, ObjectFit, SharedString, canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px, size};
 use std::time::Instant;
 
 /// The most lines or dots one pattern is drawn with. A pattern that would need more (dots two
@@ -31,6 +31,18 @@ pub fn seconds(cx: &App) -> f64 {
     cx.try_global::<Clock>().map_or(0.0, |clock| clock.0.elapsed().as_secs_f64())
 }
 
+/// The picture that one block has behind it, when the template gives it one. It fills the
+/// element it is put into, which must be `relative`, is cropped to fill it, and has corners
+/// as round as `radius`. A picture that moves (a GIF, an animated WebP) plays by itself,
+/// without sound.
+pub fn block_picture(theme: &Theme, block: &str, radius: f32) -> Option<AnyElement> {
+    let (path, strength) = theme.block_pictures.get(block)?;
+    // The name is what lets the toolkit remember which frame of a moving picture is showing:
+    // a picture without one stays on its first frame.
+    let name = SharedString::from(format!("block-picture-{block}"));
+    Some(img(path.clone()).id(name).absolute().inset_0().size_full().rounded(px(radius)).object_fit(ObjectFit::Cover).opacity(*strength).into_any_element())
+}
+
 /// The layers behind the bars and blocks, in the order they are painted. They fill the
 /// element they are put into, which must be `relative`. `seconds` is the moment to show of
 /// what moves.
@@ -42,7 +54,8 @@ pub fn behind(theme: &Theme, seconds: f64) -> Vec<AnyElement> {
     }
     // The picture is cropped to fill the window.
     if let Some(path) = theme.image.clone() {
-        layers.push(img(path).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(theme.image_opacity).into_any_element());
+        // Named, so that a picture that moves is played and not held on its first frame.
+        layers.push(img(path).id("window-picture").absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(theme.image_opacity).into_any_element());
     }
     if let Some((pattern, colour)) = theme.pattern.clone().filter(|(pattern, _)| !pattern.front) {
         layers.push(draw_pattern(pattern, colour));

@@ -658,7 +658,8 @@ impl Render for FloatWindow {
             .children(backdrop::behind(theme, backdrop::seconds(cx)))
             .track_focus(&self.focus)
             .child(bar)
-            .child(div().flex_1().min_h_0().bg(theme.surface).child(self.block.view()))
+            // A picture of the block's own lies under it, as in the main window.
+            .child(div().flex_1().min_h_0().relative().bg(theme.surface).children(backdrop::block_picture(theme, self.block.id(), 0.0)).child(self.block.view()))
             .children(backdrop::in_front(theme, backdrop::seconds(cx), None))
     }
 }
