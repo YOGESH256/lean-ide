@@ -727,11 +727,16 @@ What has changed in the project's git repository, as a tab beside the file tree.
 
 ### More blocks of the shell's own
 
-Ten more blocks have their names and their places in the Blocks menu. None is on screen unless
-a template names it or the menu puts it there. Each is one view in a file of its own
-(`app/src/search.rs` and so on) that says what it adds to being a block through `BlockView`
-(`app/src/blocks.rs`); what they may ask the editor block is in
-`app/src/editor_area/for_blocks.rs`.
+Ten more blocks are in the Blocks menu. None is on screen unless a template names it or the
+menu puts it there. Each is one view in a file of its own (`app/src/search.rs` and so on) that
+says what it adds to being a block through `BlockView` (`app/src/blocks.rs`); what they may
+ask the editor block is in `app/src/editor_area/for_blocks.rs`.
+
+The names of the shell's own blocks are taken: `editor`, `files`, `changes`, `output`,
+`terminal`, `terminal-2` to `terminal-4`, `search`, `outline`, `problems`, `minimap`,
+`preview`, `docs`, `history`, `notes`, `open` and `look`. A plugin or a template's program
+cannot use one of them for a block of its own: the plugin is not loaded (the program is left
+out) and the status bar says which name was in the way. Choose another name for it.
 
 #### The Search block (`search`)
 

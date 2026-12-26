@@ -210,20 +210,6 @@ impl<V: BlockView> Block for ViewBlock<V> {
     }
 }
 
-/// What a block shows while it is not built yet: its name and that, quietly, in the middle.
-pub fn not_built(theme: &crate::theme::Theme, title: &str) -> gpui::Div {
-    use gpui::{div, prelude::*, px};
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_family(theme.ui_font.clone())
-        .text_size(px(theme.ui_size))
-        .text_color(theme.ink_3)
-        .child(format!("{title} is not built yet"))
-}
-
 /// The file tree.
 pub struct FilesBlock(pub Entity<Sidebar>);
 

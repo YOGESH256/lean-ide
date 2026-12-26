@@ -82,6 +82,12 @@ pub struct Floats {
 }
 
 impl Floats {
+    /// Whether one of the windows that blocks have of their own is the window being worked
+    /// in right now.
+    pub fn any_active(&self, cx: &mut App) -> bool {
+        self.open.iter().filter_map(|float| float.window).any(|window| window.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false))
+    }
+
     fn window_of(&self, id: &str) -> Option<AnyWindowHandle> {
         self.open.iter().find(|float| float.id == id).and_then(|float| float.window)
     }

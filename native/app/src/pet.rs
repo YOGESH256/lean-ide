@@ -43,15 +43,19 @@ const EDGE: f32 = 3.0;
 
 /// How long it has walked in all at `seconds`, and whether it is resting right now. While it
 /// rests the walked time stands still, which is what makes it go on from where it stopped.
-fn walked(seconds: f32) -> (f32, bool) {
-    let round = WALKS + RESTS;
+fn walked(seconds: f64) -> (f64, bool) {
+    let round = (WALKS + RESTS) as f64;
     let (rounds, into) = ((seconds / round).floor(), seconds.rem_euclid(round));
-    (rounds * WALKS + into.min(WALKS), into >= WALKS)
+    (rounds * WALKS as f64 + into.min(WALKS as f64), into >= WALKS as f64)
 }
 
 /// The pet at `seconds`, in a window `width` wide, standing on the line `ground` pixels from
 /// the top. Empty when the window is too narrow for it to go anywhere.
-pub fn parts(pet: &Pet, width: f32, ground: f32, seconds: f32) -> Vec<Part> {
+///
+/// The time has many digits (`f64`), like everywhere that things move: the app may be open
+/// for days. Everything that repeats is cut down to within one of its rounds first (one hop,
+/// one walk to and fro, one blink) and is a short number from there on.
+pub fn parts(pet: &Pet, width: f32, ground: f32, seconds: f64) -> Vec<Part> {
     let unit = UNIT * pet.size;
     let (body_w, body_h) = match pet.kind {
         PetKind::Blob => (6.0 * unit, 5.0 * unit),
@@ -63,23 +67,27 @@ pub fn parts(pet: &Pet, width: f32, ground: f32, seconds: f32) -> Vec<Part> {
     }
     let (walked, resting) = walked(seconds);
     // To and fro: the way there, then the way back.
-    let along = (walked * PACE * pet.size).rem_euclid(2.0 * room);
+    let along = (walked * (PACE * pet.size) as f64).rem_euclid(2.0 * room as f64) as f32;
     let (at, heading_right) = if along <= room { (along, true) } else { (2.0 * room - along, false) };
     let left = EDGE * unit + at;
     // Eyes closed while resting, and for a moment every few seconds.
-    let eyes_shut = resting || seconds.rem_euclid(BLINK_EVERY) < BLINK_LASTS;
+    let eyes_shut = resting || seconds.rem_euclid(BLINK_EVERY as f64) < BLINK_LASTS as f64;
+    // How far into the hop it is, from 0 to 1, and the time within one slow round of the
+    // things that sway (two pi seconds times a hundred is a whole number of every sway).
+    let hop = (walked.rem_euclid(HOP as f64) / HOP as f64) as f32;
+    let sway = seconds.rem_euclid(200.0 * std::f64::consts::PI) as f32;
     match pet.kind {
-        PetKind::Blob => blob(left, ground, unit, body_w, body_h, walked, seconds, resting, heading_right, eyes_shut),
-        PetKind::Ghost => ghost(left, ground, unit, body_w, body_h, seconds, resting, heading_right, eyes_shut),
+        PetKind::Blob => blob(left, ground, unit, body_w, body_h, hop, sway, resting, heading_right, eyes_shut),
+        PetKind::Ghost => ghost(left, ground, unit, body_w, body_h, sway, resting, heading_right, eyes_shut),
     }
 }
 
 /// A round soft one. Walking, it hops: up and down once per hop, flat and wide as it lands,
 /// tall and narrow at the top. Resting, it sits and breathes.
 #[allow(clippy::too_many_arguments)]
-fn blob(left: f32, ground: f32, unit: f32, body_w: f32, body_h: f32, walked: f32, seconds: f32, resting: bool, heading_right: bool, eyes_shut: bool) -> Vec<Part> {
+fn blob(left: f32, ground: f32, unit: f32, body_w: f32, body_h: f32, hop: f32, seconds: f32, resting: bool, heading_right: bool, eyes_shut: bool) -> Vec<Part> {
     // How high it is in its hop, from 0 (on the ground) to 1 (at the top).
-    let up = if resting { 0.0 } else { (std::f32::consts::PI * walked / HOP).sin().abs() };
+    let up = if resting { 0.0 } else { (std::f32::consts::PI * hop).sin().abs() };
     let breath = if resting { 0.04 * (seconds * 1.6).sin() } else { 0.0 };
     // Squashed on the ground, stretched in the air; what it loses in height it gains in width.
     let tall = 0.84 + 0.22 * up + breath;
@@ -145,7 +153,7 @@ mod tests {
     fn it_has_a_body_two_eyes_and_a_shadow_and_stays_inside_the_window() {
         for kind in [PetKind::Blob, PetKind::Ghost] {
             for step in 0..400 {
-                let seconds = step as f32 * 0.37;
+                let seconds = step as f64 * 0.37;
                 let parts = parts(&pet(kind), 900.0, 600.0, seconds);
                 assert_eq!(parts.iter().filter(|part| part.tone == Tone::Eye).count(), 2, "{kind:?}");
                 assert_eq!(parts.iter().filter(|part| part.tone == Tone::Shadow).count(), 1, "{kind:?}");
@@ -161,7 +169,7 @@ mod tests {
 
     #[test]
     fn it_walks_then_rests_then_walks_on_from_where_it_stopped() {
-        let at = |seconds: f32| body(&parts(&pet(PetKind::Blob), 900.0, 600.0, seconds)).x + body(&parts(&pet(PetKind::Blob), 900.0, 600.0, seconds)).width / 2.0;
+        let at = |seconds: f64| body(&parts(&pet(PetKind::Blob), 900.0, 600.0, seconds)).x + body(&parts(&pet(PetKind::Blob), 900.0, 600.0, seconds)).width / 2.0;
         // Walking: further along a second later.
         assert!(at(3.0) > at(2.0) + 10.0);
         // Resting (from 14 to 20 seconds): it stays put, and its eyes are shut.
@@ -176,7 +184,7 @@ mod tests {
 
     #[test]
     fn it_turns_round_at_the_edges_and_looks_where_it_goes() {
-        let eyes_at = |seconds: f32| {
+        let eyes_at = |seconds: f64| {
             let parts = parts(&pet(PetKind::Ghost), 300.0, 400.0, seconds);
             let middle = body(&parts).x + body(&parts).width / 2.0;
             let eyes: f32 = parts.iter().filter(|part| part.tone == Tone::Eye).map(|part| part.x + part.width / 2.0).sum::<f32>() / 2.0;
@@ -184,24 +192,35 @@ mod tests {
         };
         // A narrow window: it gets to the far edge and comes back within its first walk.
         let (start, looks_first) = eyes_at(0.5);
-        let positions: Vec<f32> = (0..130).map(|step| eyes_at(step as f32 * 0.1).0).collect();
+        let positions: Vec<f32> = (0..130).map(|step| eyes_at(step as f64 * 0.1).0).collect();
         let furthest = positions.iter().cloned().fold(0.0, f32::max);
         assert!(furthest > start + 100.0);
         assert!(positions.last().unwrap() < &furthest);
         // Heading right its eyes are right of its middle; heading back, left of it.
         assert!(looks_first > 0.0);
-        let turned = (0..130).map(|step| eyes_at(step as f32 * 0.1)).find(|(_, looks)| *looks < 0.0);
+        let turned = (0..130).map(|step| eyes_at(step as f64 * 0.1)).find(|(_, looks)| *looks < 0.0);
         assert!(turned.is_some());
     }
 
     #[test]
     fn a_blob_hops_and_is_flat_when_it_lands() {
-        let blob = |seconds: f32| body(&parts(&pet(PetKind::Blob), 900.0, 600.0, seconds));
+        let blob = |seconds: f64| body(&parts(&pet(PetKind::Blob), 900.0, 600.0, seconds));
         // Over one hop it leaves the ground and comes back.
-        let heights: Vec<f32> = (0..=22).map(|step| 600.0 - (blob(step as f32 * HOP / 22.0).y + blob(step as f32 * HOP / 22.0).height)).collect();
+        let heights: Vec<f32> = (0..=22).map(|step| 600.0 - (blob(step as f64 * HOP as f64 / 22.0).y + blob(step as f64 * HOP as f64 / 22.0).height)).collect();
         assert!(heights[0] < 0.5 && heights[11] > 4.0 && heights[22] < 0.5, "{heights:?}");
         // On the ground it is wider and flatter than at the top of the hop.
-        assert!(blob(0.0).width > blob(HOP / 2.0).width && blob(0.0).height < blob(HOP / 2.0).height);
+        assert!(blob(0.0).width > blob(HOP as f64 / 2.0).width && blob(0.0).height < blob(HOP as f64 / 2.0).height);
+    }
+
+    #[test]
+    fn after_days_of_running_it_still_hops_smoothly() {
+        // Eleven days in, over one hop in steps of a sixtieth of a second: it rises and comes
+        // down without standing still or jumping.
+        let days = 11.0 * 24.0 * 3600.0;
+        let heights: Vec<f32> = (0..40).map(|step| body(&parts(&pet(PetKind::Blob), 900.0, 600.0, days + step as f64 / 60.0)).y).collect();
+        let steps: Vec<f32> = heights.windows(2).map(|pair| (pair[1] - pair[0]).abs()).collect();
+        assert!(steps.iter().filter(|step| **step > 0.0).count() >= 34, "{steps:?}");
+        assert!(steps.iter().all(|step| *step < 3.0), "{steps:?}");
     }
 
     #[test]
