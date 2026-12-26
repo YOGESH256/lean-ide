@@ -1122,6 +1122,7 @@ dependencies = [
  "plugin",
  "preview",
  "search",
+ "serde_json",
  "syntax",
  "term",
  "text",

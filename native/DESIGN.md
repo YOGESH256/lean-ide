@@ -1395,6 +1395,42 @@ Missing basics are fitted in beside steps 1 to 5: scrollbar, new/rename/delete i
 tree, noticing files changed outside the editor. Find in file is built: see "Find and replace
 in the editor" above.
 
+## Demo mode: the app plays a script
+
+Started with `LEAN_DEMO=<file>` in its environment, the window reads a list of steps from
+that file and carries them out by itself, with the timing the file gives. It is for showing
+the app (a film of it can be made again whenever something was added) and for trying by
+machine what otherwise only a hand can try.
+
+```json
+[
+  { "title": "Lean", "sub": "A code editor that is one file." },
+  { "wait": 2 }, { "title": "" },
+  { "template": "matrix.json" },
+  { "open": "src/orders.py", "line": 12 },
+  { "say": "Typing throws sparks" },
+  { "type": "print(order)\n", "every": 0.05 },
+  { "key": "cmd-f" }, { "keys": ["down", "down", "enter"] },
+  { "click": [120, 48] }, { "drag": [240, 300, 340, 300], "in": 0.8 },
+  { "scroll": [600, 300], "by": [0, -400] }, { "move": [600, 300] },
+  { "mark": "end of part one" }, { "quit": true }
+]
+```
+
+- Every step goes the way a person's input goes: the window is handed a key or a mouse event
+  and does with it what it always does. Nothing is faked on screen except the pointer, which
+  is drawn (an arrow, with a ring while the button is held), because the real one stays where
+  the person left it. `say` puts a line of words near the bottom, `title` large words over
+  the whole window; an empty text takes them away. `mark` writes the time and its words to
+  the error stream, to find a place again in a film.
+- Places are in pixels from the window's top left corner, times in seconds. The pointer
+  glides (slowly away, quickly across, slowly in) and tells the window of every place on its
+  way, so that what lies under it reacts.
+- A script with a step that cannot be read is not played at all, and the error stream says
+  which step and why: a film with a step silently left out would be a puzzle.
+- The window has to be on screen for the steps that go by place: a window that is not drawn
+  keeps the places of its last picture.
+
 ## How it is checked
 
 - Every part without screen code has unit tests (pack reading, the layout tree, command filling,
