@@ -1462,6 +1462,8 @@ machine what otherwise only a hand can try.
   which step and why: a film with a step silently left out would be a puzzle.
 - The window has to be on screen for the steps that go by place: a window that is not drawn
   keeps the places of its last picture.
+- `LEAN_WINDOW=1240x760` opens the window in that size (in points), for a film that is cut
+  to the window.
 - The script is started once for the whole run of the app and plays to whatever is in the
   window at that moment: choosing a kit gives the window a new shell, and the script goes on
   with that one (it does not start again from the top).
