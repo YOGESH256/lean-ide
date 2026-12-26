@@ -3,6 +3,7 @@
 mod backdrop;
 mod blocks;
 mod changes;
+mod controls;
 mod docs;
 mod editor;
 mod editor_area;

@@ -145,8 +145,9 @@ pub struct Shell {
     message: Option<Message>,
     /// Quit was refused once because of unsaved work; asking again soon goes through.
     quit_armed: Option<Instant>,
-    /// A line between two blocks was dragged and the new sizes are not in the template's
-    /// file yet. They are written once the drag is over, not at every step of it.
+    /// A line between two blocks was dragged, or the look was changed by hand, and that is
+    /// not in the template's file yet. It is written once the drag is over, not at every step
+    /// of it.
     resized: bool,
     /// Holds the keyboard when no block wants it.
     focus: FocusHandle,
@@ -193,6 +194,12 @@ impl Shell {
                 }
                 Note::CommandDone => cx.defer(|cx| crate::menus::with_shell(cx, |shell, window, cx| shell.hand_on(Command::ProgramEnded, window, cx))),
                 _ => {}
+            }),
+            // A block asks for a change to the look. Afterwards, for the same reason: the block
+            // can be in a window of its own, and the look is applied to the main one.
+            cx.subscribe(&hub::hub(cx), |_, _, hub::ChangeLook(change): &hub::ChangeLook, cx| {
+                let change = change.clone();
+                cx.defer(move |cx| crate::menus::with_shell(cx, move |shell, window, cx| shell.change_look(&change, window, cx)));
             }),
         ];
         let quiet = cx.new(Quiet::new);
@@ -306,7 +313,7 @@ impl Shell {
         blocks.push(Rc::new(ViewBlock { id: HISTORY, title: "History", homes: &[(CHANGES, Side::Center, None), (FILES, Side::Center, None), (EDITOR, Side::Left, Some(280.0))], view: cx.new(|cx| crate::history::HistoryArea::new(root.clone(), cx)) }));
         blocks.push(Rc::new(ViewBlock { id: NOTES, title: "Notes", homes: &[(EDITOR, Side::Right, Some(300.0))], view: cx.new(|cx| crate::notes::NotesArea::new(root.clone(), cx)) }));
         blocks.push(Rc::new(ViewBlock { id: OPEN_FILES, title: "Open files", homes: &[(FILES, Side::Top, Some(160.0)), (EDITOR, Side::Left, Some(220.0))], view: cx.new(|cx| crate::open_files::OpenFilesArea::new(area.clone(), cx)) }));
-        blocks.push(Rc::new(ViewBlock { id: LOOK, title: "Look", homes: &[(EDITOR, Side::Right, Some(300.0))], view: cx.new(|cx| crate::look_block::LookArea::new(cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: LOOK, title: "Look", homes: &[(EDITOR, Side::Right, Some(300.0))], view: { let shell = cx.weak_entity(); cx.new(|cx| crate::look_block::LookArea::new(shell, cx)) } }));
 
         // Blocks from plugins: the user's own (~/.lean/plugins), then those the kit brings.
         // Each plugin has one program; it is started when one of its blocks is on screen.
@@ -481,6 +488,43 @@ impl Shell {
         cx.set_global(theme);
         cx.refresh_windows();
         cx.notify();
+    }
+
+    /// Changes the template's look the way a block asks for it (see `hub::ChangeLook`). It
+    /// shows at once and is written into the file a moment later, like sizes that were
+    /// dragged, so that a slider on its way does not write the file at every step.
+    fn change_look(&mut self, change: &config::LookChange, window: &mut Window, cx: &mut Context<Self>) {
+        // As in `dropped`: read an edit to the file first, then change and save. But a file
+        // that looked broken or gone a moment ago is left to the look twice a second: a slider
+        // asks again within milliseconds, too soon to tell a mistake from a file that is
+        // being saved right now.
+        if !self.template_in_doubt && !self.kit_gone {
+            self.reload_template_if_changed(window, cx);
+        }
+        // The file is the truth. What could not be written into it is not shown either.
+        if self.template_file_is_broken || self.template_in_doubt || self.kit_gone {
+            self.show("Look not changed: the template file has a mistake or is being changed; fix the file first", true, cx);
+            return;
+        }
+        // Whatever stood in the way of an earlier change is gone.
+        if self.message.as_ref().is_some_and(|message| message.text.starts_with("Look not changed")) {
+            self.message = None;
+            cx.notify();
+        }
+        let said = skipped_settings(&self.template);
+        match self.template.change_look(change) {
+            Ok(true) => {
+                // The change may have put right a setting the status bar complains about.
+                let to_say = skipped_settings(&self.template);
+                if to_say != said {
+                    self.message = to_say.map(|text| Message { text, is_error: true });
+                }
+                self.resized = true;
+                self.apply_look(window, cx);
+            }
+            Ok(false) => {}
+            Err(why) => self.show(format!("Look not changed: {why}"), true, cx),
+        }
     }
 
     /// The template's picture as a file that can be shown, or the reason it cannot be. None

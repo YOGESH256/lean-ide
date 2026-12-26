@@ -45,6 +45,13 @@ pub struct Hub;
 
 impl EventEmitter<Note> for Hub {}
 
+/// Someone asks for a change to the look of the template in use: a setting put in or taken
+/// out, or a whole new look. It is a note of a kind of its own, because only the shell answers
+/// it: the blocks that listen for a `Note` never have to hear of it.
+pub struct ChangeLook(pub config::LookChange);
+
+impl EventEmitter<ChangeLook> for Hub {}
+
 struct HubHandle(Entity<Hub>);
 
 impl Global for HubHandle {}
@@ -63,4 +70,9 @@ pub fn hub(cx: &App) -> Entity<Hub> {
 /// Posts a note to every listener.
 pub fn post(note: Note, cx: &mut App) {
     hub(cx).update(cx, |_, cx| cx.emit(note));
+}
+
+/// Asks for a change to the look of the template in use. The shell makes it.
+pub fn change_look(change: config::LookChange, cx: &mut App) {
+    hub(cx).update(cx, |_, cx| cx.emit(ChangeLook(change)));
 }
