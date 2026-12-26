@@ -348,7 +348,8 @@ front of everything:
   are needed and keeps at most four waiting. So a film may be long and its file of any size:
   the 40 MB limit is for pictures, which are loaded whole. A film with a side longer than 2560
   pixels is made smaller while it is decoded.
-- The window is drawn when the film has a new frame, not as often as the screen could. While
+- The window is drawn when the film has a new frame, not as often as the screen could, and not
+  at all for a film of a single frame or one that has failed. While
   no window of the app is being worked in the film stands still, and as nobody takes a frame
   nothing is decoded; it goes on where it was. With the Mac set to reduce motion only the
   first frame shows.
@@ -361,6 +362,10 @@ front of everything:
 - A film is followed like a picture: put there later, changed or taken away. One that cannot
   be played is said in the status bar, with the block's name where it belongs to one. That
   comes a moment later than for a picture, because the film is opened on its own thread.
+- A film that fails while it plays (the Mac slept, say) is started again from its beginning,
+  after one, two and four seconds. When the third try fails too it is given up and said. One
+  that is broken in the middle therefore plays its good part four times first. A film that
+  comes further than where it failed has all its tries again.
 - What macOS can decode can be played (H.264, HEVC, ProRes; not WebM or VP9). A film taken with
   the phone held upright is turned the right way up. A very bright (HDR) film is brought down
   to ordinary colours.

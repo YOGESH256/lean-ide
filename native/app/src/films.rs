@@ -10,7 +10,7 @@
 
 use crate::backdrop;
 use film::{Frame, Player};
-use gpui::{AnyElement, App, Background, Bounds, EntityId, Global, Pixels, Window, WindowId, canvas, fill, point, prelude::*, px, size};
+use gpui::{AnyElement, App, Background, Bounds, Global, Pixels, Window, WindowId, canvas, fill, point, prelude::*, px, size};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -92,6 +92,11 @@ impl Films {
         is_new
     }
 
+    /// Whether another frame may still come from a film; never from one that is not open.
+    fn has_more(&self, path: &Path) -> bool {
+        self.open.get(path).is_some_and(|film| film.player.has_more())
+    }
+
     /// The frame of a film to show at a moment of the clock, and its number.
     fn look(&self, path: &Path, seconds: f64) -> Option<(u64, Frame)> {
         self.open.get(path)?.player.look(seconds, self.playing.get())
@@ -133,29 +138,63 @@ pub fn layer(path: PathBuf, radius: f32, coat: Background) -> AnyElement {
     .into_any_element()
 }
 
-/// Has the view that is being drawn drawn again as soon as the film has another frame than
-/// `number`. Nothing happens while films stand still; the shell draws the windows when they
-/// begin to play.
-fn draw_again_when_due(path: PathBuf, number: Option<u64>, window: &Window, cx: &App) {
+/// What is to be done about a film each time the display is about to show something new.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Next {
+    /// Another frame is due than the one that was drawn: draw the window.
+    Draw,
+    /// Another frame will come: look again the next time.
+    Wait,
+    /// Nothing will change by itself, so there is no need to look again. Whatever changes it
+    /// (films begin to play, a film is opened) draws the window, and that begins anew.
+    Stop,
+}
+
+/// Decides it from the number of the frame that was `drawn` last, the number that is `due`
+/// now (each None while there is no frame), and whether the film has more frames to come.
+fn what_next(playing: bool, has_more: bool, drawn: Option<u64>, due: Option<u64>) -> Next {
+    if !playing {
+        Next::Stop
+    } else if due != drawn {
+        Next::Draw
+    } else if has_more {
+        Next::Wait
+    } else {
+        Next::Stop
+    }
+}
+
+/// Has the window drawn again as soon as the film has another frame than the one that was
+/// `drawn`. Nothing happens for a film that stands still or has no more frames.
+fn draw_again_when_due(path: PathBuf, drawn: Option<u64>, window: &Window, cx: &App) {
     let films = cx.global::<Films>();
     let place = (window.window_handle().window_id(), path);
-    if films.playing.get() && films.waiting.borrow_mut().insert(place.clone()) {
-        wait_for_another(place, number, window.current_view(), window);
+    let will_change = what_next(films.playing.get(), films.has_more(&place.1), drawn, drawn) == Next::Wait;
+    if will_change && films.waiting.borrow_mut().insert(place.clone()) {
+        wait_for_another(place, drawn, window);
     }
 }
 
 /// Looks at a film each time the display is about to show something new, until another frame
 /// is due. So the window is drawn as often as the film has frames, not as often as the
 /// display could show them.
-fn wait_for_another(place: (WindowId, PathBuf), number: Option<u64>, view: EntityId, window: &Window) {
+///
+/// The window as a whole is drawn then, not the part the film was drawn in: when another kit
+/// takes the window in the meantime, that part is gone, and the new one shows the film.
+fn wait_for_another(place: (WindowId, PathBuf), drawn: Option<u64>, window: &Window) {
     window.on_next_frame(move |window, cx| {
         let films = cx.global::<Films>();
-        let now = films.look(&place.1, backdrop::seconds(cx)).map(|(number, _)| number);
-        if films.playing.get() && now == number {
-            return wait_for_another(place, number, view, window);
+        let due = films.look(&place.1, backdrop::seconds(cx)).map(|(number, _)| number);
+        match what_next(films.playing.get(), films.has_more(&place.1), drawn, due) {
+            Next::Wait => wait_for_another(place, drawn, window),
+            Next::Draw => {
+                films.waiting.borrow_mut().remove(&place);
+                window.refresh();
+            }
+            Next::Stop => {
+                films.waiting.borrow_mut().remove(&place);
+            }
         }
-        films.waiting.borrow_mut().remove(&place);
-        cx.notify(view);
     });
 }
 
@@ -329,6 +368,39 @@ mod tests {
         assert_eq!(films.look(&small_film(), moment).map(|(number, _)| number), Some(1));
         films.keep(&HashSet::new());
         assert!(!films.any() && films.look(&small_film(), moment).is_none());
+    }
+
+    #[test]
+    fn a_window_waits_only_for_a_film_that_will_change() {
+        // An ordinary film: wait while its frame is the one that was drawn, then draw.
+        assert_eq!(what_next(true, true, Some(4), Some(4)), Next::Wait);
+        assert_eq!(what_next(true, true, Some(4), Some(5)), Next::Draw);
+        // One that is being opened: wait for its first frame.
+        assert_eq!(what_next(true, true, None, None), Next::Wait);
+        assert_eq!(what_next(true, true, None, Some(1)), Next::Draw);
+        // The last frame of a film that ended or failed is still drawn; then it is over.
+        assert_eq!(what_next(true, false, Some(4), Some(5)), Next::Draw);
+        assert_eq!(what_next(true, false, Some(5), Some(5)), Next::Stop);
+        // One that cannot be played, or is not open any more.
+        assert_eq!(what_next(true, false, None, None), Next::Stop);
+        // It was opened anew (its file changed): the old frame is not left standing.
+        assert_eq!(what_next(true, true, Some(5), None), Next::Draw);
+        // Nothing plays.
+        assert_eq!(what_next(false, true, Some(4), Some(5)), Next::Stop);
+    }
+
+    #[test]
+    fn a_film_that_is_not_open_or_cannot_be_played_has_no_more_frames() {
+        let mut films = Films::default();
+        let words = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/films.rs");
+        assert!(!films.has_more(&words));
+        films.keep(&HashSet::from([words.clone()]));
+        wait_until("the end of the film", || !films.has_more(&words));
+        #[cfg(target_os = "macos")]
+        {
+            films.keep(&HashSet::from([small_film()]));
+            assert!(films.has_more(&small_film()));
+        }
     }
 
     #[test]
