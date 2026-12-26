@@ -1,0 +1,19 @@
+{
+  "name": "Amber",
+  "look": {
+    "font": "Monaco", "size": 13, "line_height": 1.5, "ui_font": "Monaco", "ui_size": 11,
+    "gradient": ["#1c1104", "#0a0600"],
+    "pattern": { "kind": "lines", "size": 3, "color": "#000000", "opacity": 0.3, "front": true },
+    "block_opacity": 0, "tabs": "block", "cursor": "block",
+    "accent": "#ffb000",
+    "colors": {
+      "background": "#140c02", "text": "#ffb000", "line": "#6b4700", "selection": "#5c3d00",
+      "keyword": "#ffd98a", "string": "#d18f00", "comment": "#8f6200", "number": "#ffc94d",
+      "definition": "#ffe9bd", "call": "#ffb000", "builtin": "#e6a100", "error": "#ff5a36", "warning": "#ffd98a"
+    }
+  },
+  "layout": { "split": "row", "parts": [
+    { "tabs": ["terminal"], "size": 430 },
+    { "split": "column", "parts": [ { "tabs": ["editor"] }, { "tabs": ["files", "changes"], "size": 190 } ] }
+  ] }
+}

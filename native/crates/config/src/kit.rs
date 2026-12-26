@@ -162,9 +162,19 @@ mod tests {
         kit(&dir, "todo", r#"{ "name": "To do" }"#, true);
         let (all, problems) = all_choices(Some(&dir));
         assert!(problems.is_empty());
-        assert_eq!(all.iter().map(|c| (c.file.as_str(), c.name.as_str())).collect::<Vec<_>>(), [("default.json", "Code editor"), ("night.json", "Night"), ("kits/todo", "To do")]);
-        // With nothing installed there is still the code editor.
-        assert_eq!(all_choices(None).0.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Code editor"]);
+        // The looks that come inside the program are listed among the templates; this test is
+        // about what the person put there, so they are left out of what it compares.
+        let own = |all: &[Choice]| -> Vec<(String, String)> {
+            all.iter().filter(|c| c.file == "default.json" || crate::template::built_in_template(&c.file).is_none()).map(|c| (c.file.clone(), c.name.clone())).collect()
+        };
+        let expect = |file: &str, name: &str| (file.to_string(), name.to_string());
+        assert_eq!(own(&all), [expect("default.json", "Code editor"), expect("night.json", "Night"), expect("kits/todo", "To do")]);
+        // Every kit comes after every template.
+        let first_kit = all.iter().position(|c| kit_of(&c.file).is_some()).unwrap();
+        assert!(all[first_kit..].iter().all(|c| kit_of(&c.file).is_some()));
+        // With nothing installed there is still the code editor, first.
+        assert_eq!(own(&all_choices(None).0), [expect("default.json", "Code editor")]);
+        assert_eq!(all_choices(None).0[0].name, "Code editor");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

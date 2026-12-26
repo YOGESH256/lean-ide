@@ -20,6 +20,47 @@ const DEFAULT: &str = include_str!("../../../templates/default.json");
 /// such file, the built-in template stands in for it.
 pub const DEFAULT_FILE: &str = "default.json";
 
+/// A template that comes inside the program: the name of its file, its text, and the files it
+/// brings along (a picture).
+pub struct BuiltInTemplate {
+    pub file: &'static str,
+    pub json: &'static str,
+    pub files: &'static [(&'static str, &'static [u8])],
+}
+
+/// The templates that come inside the program: the default one, and a few that show how far
+/// one file can take the window. Each is used as long as the user's folder has no file of its
+/// name; one that is there is the user's own and wins.
+pub const BUILT_IN_TEMPLATES: &[BuiltInTemplate] = &[
+    BuiltInTemplate { file: DEFAULT_FILE, json: DEFAULT, files: &[] },
+    BuiltInTemplate { file: "amber.json", json: include_str!("../../../templates/amber.json"), files: &[] },
+    BuiltInTemplate { file: "blueprint.json", json: include_str!("../../../templates/blueprint.json"), files: &[] },
+    BuiltInTemplate { file: "greenbar.json", json: include_str!("../../../templates/greenbar.json"), files: &[] },
+    BuiltInTemplate { file: "sea-glass.json", json: include_str!("../../../templates/sea-glass.json"), files: &[("sea-glass.svg", include_bytes!("../../../templates/sea-glass.svg"))] },
+];
+
+/// The built-in template of that file name, if there is one.
+pub fn built_in_template(file: &str) -> Option<&'static BuiltInTemplate> {
+    BUILT_IN_TEMPLATES.iter().find(|built_in| built_in.file == file)
+}
+
+/// Puts the files a built-in template brings along (its picture) into the user's templates
+/// folder, next to where the template's own file would be. From then on they are files like
+/// any other: to look at, to change, to replace. Nothing is done when the user has a template
+/// file of that name (it is theirs, and so is what it shows), and a file that is there already
+/// is never written over.
+pub fn bring_files(dir: &Path, file: &str) -> std::io::Result<()> {
+    let Some(built_in) = built_in_template(file).filter(|_| !dir.join(file).is_file()) else { return Ok(()) };
+    for (name, content) in built_in.files {
+        let place = dir.join(name);
+        if !place.exists() {
+            std::fs::create_dir_all(dir)?;
+            std::fs::write(place, content)?;
+        }
+    }
+    Ok(())
+}
+
 /// One template to choose from: the file it lives in and the name to show for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
@@ -27,10 +68,10 @@ pub struct Choice {
     pub name: String,
 }
 
-/// The templates to choose from: every `*.json` file in `dir`. The default one comes first and
-/// is always listed (without a file, the built-in template stands in for it); the rest follow
-/// by name. A file that cannot be read as a template is listed under its file name, so that
-/// choosing it says what is wrong with it.
+/// The templates to choose from: every `*.json` file in `dir`, and the built-in ones that have
+/// no file there. The default one comes first; the rest follow by name. A file that cannot be
+/// read as a template is listed under its file name, so that choosing it says what is wrong
+/// with it.
 pub fn choices(dir: Option<&Path>) -> Vec<Choice> {
     let mut found: Vec<Choice> = Vec::new();
     let entries = dir.and_then(|dir| std::fs::read_dir(dir).ok());
@@ -43,8 +84,11 @@ pub fn choices(dir: Option<&Path>) -> Vec<Choice> {
         let name = std::fs::read_to_string(&path).ok().and_then(|json| Template::parse(&json).ok()).map(|template| template.name);
         found.push(Choice { name: name.unwrap_or_else(|| file.trim_end_matches(".json").to_string()), file: file.to_string() });
     }
-    if !found.iter().any(|choice| choice.file == DEFAULT_FILE) {
-        found.push(Choice { file: DEFAULT_FILE.to_string(), name: Template::built_in().name });
+    for built_in in BUILT_IN_TEMPLATES {
+        if !found.iter().any(|choice| choice.file == built_in.file) {
+            let name = Template::parse(built_in.json).map(|template| template.name).unwrap_or_else(|_| built_in.file.trim_end_matches(".json").to_string());
+            found.push(Choice { file: built_in.file.to_string(), name });
+        }
     }
     // Two templates with one name could not be told apart in a menu: say which file each is.
     let names: Vec<String> = found.iter().map(|choice| choice.name.clone()).collect();
@@ -110,12 +154,130 @@ pub struct Look {
     pub image_opacity: Option<f32>,
     /// Single colours that replace the theme's, by name: one of `COLOR_NAMES`.
     pub colors: BTreeMap<String, (u8, u8, u8)>,
+    /// The size of the text in bars, tabs and the file tree, in pixels.
+    pub ui_size: Option<f32>,
+
+    // ---- what is behind the blocks ----
+    /// Two colours the window's background runs between, from the first to the second.
+    pub gradient: Option<((u8, u8, u8), (u8, u8, u8))>,
+    /// The direction the gradient runs in, in degrees: 180 is from top to bottom, 90 from left
+    /// to right.
+    pub gradient_angle: Option<f32>,
+    /// Lines or dots drawn over the whole window: a grid, the lines of an old screen.
+    pub pattern: Option<Pattern>,
+
+    // ---- the blocks themselves ----
+    /// Room between the blocks and around them, in pixels. With it, every group of blocks is
+    /// a piece of its own, and what is behind the blocks shows between them.
+    pub gap: Option<f32>,
+    /// How round the corners of those pieces are, in pixels; buttons and inputs follow.
+    pub radius: Option<f32>,
+    /// The width of the line around every group of blocks, in pixels. 0 is none.
+    pub border: Option<f32>,
+    /// A shadow under every group of blocks, as if it lay a little above the window.
+    pub shadow: Option<bool>,
+    /// How solid the blocks are over what is behind them, from 0 (clear: only the text) to 1.
+    pub block_opacity: Option<f32>,
+    /// The blocks together are at most this wide, in pixels, and sit in the middle of the
+    /// window: a page on a desk.
+    pub max_width: Option<f32>,
+    /// How the tab in front is told from the others.
+    pub tabs: Option<TabStyle>,
+    /// When a group of blocks has its row of names.
+    pub headers: Option<Headers>,
+    /// Whether the bar at the top says what is open. Without it only the room for the
+    /// window's three buttons is left.
+    pub title_bar: Option<bool>,
+    /// Whether there is a bar at the bottom.
+    pub status_bar: Option<bool>,
+
+    // ---- the editor ----
+    /// The shape of the cursor in code.
+    pub cursor: Option<CursorShape>,
+    /// Whether lines of code are numbered.
+    pub line_numbers: Option<bool>,
+    /// Whether the line the cursor is on is tinted.
+    pub current_line: Option<bool>,
+    /// Bands across the code, each this many lines high and every other one tinted, like the
+    /// paper that program listings used to be printed on.
+    pub bands: Option<u32>,
+    /// Room to the left and right of the code, in pixels, on top of the usual little.
+    pub margin: Option<f32>,
+}
+
+/// Lines or dots over the whole window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    /// The distance from one line (or dot) to the next, in pixels.
+    pub size: f32,
+    /// In a grid, every how-many-th line is drawn stronger. 0 for none.
+    pub major: u32,
+    /// The colour of the lines; the text colour when left out.
+    pub color: Option<(u8, u8, u8)>,
+    /// How strongly they show, from 0 to 1.
+    pub opacity: f32,
+    /// Drawn in front of everything, text too (the lines of an old screen), instead of behind
+    /// the blocks.
+    pub front: bool,
+}
+
+/// What a pattern is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternKind {
+    /// Lines both ways: squared paper.
+    Grid,
+    /// A dot where the lines of a grid would cross.
+    Dots,
+    /// Lines from left to right only.
+    Lines,
+}
+
+/// How the tab in front is told from the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabStyle {
+    /// A line in the accent colour under its name.
+    #[default]
+    Underline,
+    /// A rounded patch behind its name.
+    Pill,
+    /// Filled with the accent colour, its name in the background colour: as on an old screen.
+    Block,
+    /// Nothing but the colour of its name.
+    Plain,
+}
+
+/// When a group of blocks shows the row with the names of its blocks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Headers {
+    #[default]
+    Always,
+    /// Only where a group holds more than one block, so that there is something to choose.
+    Tabs,
+    Never,
+}
+
+/// The shape of the cursor in code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CursorShape {
+    /// A thin upright line in front of the letter.
+    #[default]
+    Bar,
+    /// A box over the letter.
+    Block,
+    /// A line under the letter.
+    Underline,
 }
 
 /// The names under which a template can set single colours, in `look.colors`. The first three
-/// are the window (`background`, the bars and panels, the text); the rest are the kinds of
-/// words the editor tells apart in code.
-pub const COLOR_NAMES: &[&str] = &["background", "panel", "text", "keyword", "string", "comment", "number", "definition", "call", "builtin"];
+/// are the window (`background`, the bars and panels, the text); then the kinds of words the
+/// editor tells apart in code; then single things: what is behind the blocks (`window`), the
+/// thin lines between and around them (`line`), marked text, the cursor, the tinted bands
+/// across code, and the two colours that say something is wrong.
+pub const COLOR_NAMES: &[&str] = &[
+    "background", "panel", "text", "keyword", "string", "comment", "number", "definition", "call", "builtin", "window", "line", "selection", "cursor", "band",
+    "error", "warning",
+];
 
 /// The largest picture the shell loads. A picture is read into memory whole, so a template must
 /// not be able to point it at a file of any size.
@@ -306,7 +468,9 @@ impl Template {
     /// The second value is the problem with the user's file, if there was one.
     pub fn load(dir: Option<&Path>, file: &str) -> (Template, Option<String>) {
         let Some(path) = dir.map(|d| d.join(file)).filter(|p| p.is_file()) else {
-            return (Template::built_in(), None);
+            // No such file: the built-in template of that name, or the default one.
+            let from_inside = built_in_template(file).and_then(|built_in| Template::parse(built_in.json).ok());
+            return (from_inside.unwrap_or_else(Template::built_in), None);
         };
         let read = std::fs::read_to_string(&path).map_err(|e| e.to_string());
         match read.and_then(|json| Template::parse(&json)) {
@@ -408,6 +572,57 @@ fn look_from(value: &Value) -> (Look, Vec<String>) {
                 }
                 None => Some("\"image_opacity\" in \"look\" must be a number from 0 to 1".into()),
             },
+            ("ui_size", _) => set(&mut look.ui_size, number(9.0, 20.0), "\"ui_size\" in \"look\" must be a number from 9 to 20"),
+            ("gradient", _) => set(&mut look.gradient, gradient_from(value), "\"gradient\" in \"look\" must be two colours: [\"#17458f\", \"#0e2f6e\"]"),
+            ("gradient_angle", _) => set(&mut look.gradient_angle, number(0.0, 360.0), "\"gradient_angle\" in \"look\" must be a number from 0 to 360"),
+            ("pattern", _) => match pattern_from(value) {
+                Ok(pattern) => {
+                    look.pattern = Some(pattern);
+                    None
+                }
+                Err(problem) => Some(problem),
+            },
+            ("gap", _) => set(&mut look.gap, number(0.0, 40.0), "\"gap\" in \"look\" must be a number from 0 to 40"),
+            ("radius", _) => set(&mut look.radius, number(0.0, 30.0), "\"radius\" in \"look\" must be a number from 0 to 30"),
+            ("border", _) => set(&mut look.border, number(0.0, 4.0), "\"border\" in \"look\" must be a number from 0 to 4"),
+            ("block_opacity", _) => set(&mut look.block_opacity, number(0.0, 1.0), "\"block_opacity\" in \"look\" must be a number from 0 to 1"),
+            ("max_width", _) => set(&mut look.max_width, number(320.0, 4000.0), "\"max_width\" in \"look\" must be a number from 320 to 4000"),
+            ("margin", _) => set(&mut look.margin, number(0.0, 200.0), "\"margin\" in \"look\" must be a number from 0 to 200"),
+            // A whole number of lines: 2.5 lines to a band says nothing useful.
+            ("bands", _) => set(&mut look.bands, value.as_u64().filter(|n| (1..=20).contains(n)).map(|n| n as u32), "\"bands\" in \"look\" must be a whole number from 1 to 20"),
+            ("shadow", _) => set(&mut look.shadow, value.as_bool(), "\"shadow\" in \"look\" must be true or false"),
+            ("title_bar", _) => set(&mut look.title_bar, value.as_bool(), "\"title_bar\" in \"look\" must be true or false"),
+            ("status_bar", _) => set(&mut look.status_bar, value.as_bool(), "\"status_bar\" in \"look\" must be true or false"),
+            ("line_numbers", _) => set(&mut look.line_numbers, value.as_bool(), "\"line_numbers\" in \"look\" must be true or false"),
+            ("current_line", _) => set(&mut look.current_line, value.as_bool(), "\"current_line\" in \"look\" must be true or false"),
+            ("tabs", text) => {
+                let style = match text {
+                    Some("underline") => Some(TabStyle::Underline),
+                    Some("pill") => Some(TabStyle::Pill),
+                    Some("block") => Some(TabStyle::Block),
+                    Some("plain") => Some(TabStyle::Plain),
+                    _ => None,
+                };
+                set(&mut look.tabs, style, "\"tabs\" in \"look\" must be \"underline\", \"pill\", \"block\" or \"plain\"")
+            }
+            ("headers", text) => {
+                let headers = match text {
+                    Some("always") => Some(Headers::Always),
+                    Some("tabs") => Some(Headers::Tabs),
+                    Some("never") => Some(Headers::Never),
+                    _ => None,
+                };
+                set(&mut look.headers, headers, "\"headers\" in \"look\" must be \"always\", \"tabs\" or \"never\"")
+            }
+            ("cursor", text) => {
+                let shape = match text {
+                    Some("bar") => Some(CursorShape::Bar),
+                    Some("block") => Some(CursorShape::Block),
+                    Some("underline") => Some(CursorShape::Underline),
+                    _ => None,
+                };
+                set(&mut look.cursor, shape, "\"cursor\" in \"look\" must be \"bar\", \"block\" or \"underline\"")
+            }
             _ => Some(format!("unknown field \"{field}\" in \"look\"")),
         };
         if let Some(problem) = problem {
@@ -415,6 +630,62 @@ fn look_from(value: &Value) -> (Look, Vec<String>) {
         }
     }
     (look, notes)
+}
+
+/// Puts a setting that could be read in its place; one that could not gives the problem to
+/// note down, and the place keeps what it had.
+fn set<T>(place: &mut Option<T>, read: Option<T>, problem: &str) -> Option<String> {
+    match read {
+        Some(value) => {
+            *place = Some(value);
+            None
+        }
+        None => Some(problem.to_string()),
+    }
+}
+
+/// `"gradient": ["#17458f", "#0e2f6e"]`: exactly two colours.
+fn gradient_from(value: &Value) -> Option<((u8, u8, u8), (u8, u8, u8))> {
+    let [from, to] = value.as_array()?.as_slice() else { return None };
+    Some((colour(from.as_str()?.trim())?, colour(to.as_str()?.trim())?))
+}
+
+/// The `pattern` part of `look`: `{ "kind": "grid", "size": 24, "major": 5 }`. Only `kind` has
+/// to be there. A mistake anywhere in it leaves the window without a pattern, and says why:
+/// half a pattern (the right lines in the wrong colour) is worse than none.
+fn pattern_from(value: &Value) -> Result<Pattern, String> {
+    let Some(fields) = value.as_object() else {
+        return Err("\"pattern\" in \"look\" must be an object: { \"kind\": \"grid\", \"size\": 24 }".into());
+    };
+    let mut pattern = Pattern { kind: PatternKind::Grid, size: 24.0, major: 0, color: None, opacity: 0.1, front: false };
+    let mut has_kind = false;
+    for (field, value) in fields {
+        if value.is_null() {
+            continue;
+        }
+        let number = |from: f64, to: f64| value.as_f64().filter(|n| (from..=to).contains(n)).map(|n| n as f32);
+        match field.as_str() {
+            "kind" => {
+                pattern.kind = match value.as_str().map(str::trim) {
+                    Some("grid") => PatternKind::Grid,
+                    Some("dots") => PatternKind::Dots,
+                    Some("lines") => PatternKind::Lines,
+                    _ => return Err("\"kind\" in \"pattern\" must be \"grid\", \"dots\" or \"lines\"".into()),
+                };
+                has_kind = true;
+            }
+            "size" => pattern.size = number(2.0, 400.0).ok_or("\"size\" in \"pattern\" must be a number from 2 to 400")?,
+            "major" => pattern.major = value.as_u64().filter(|n| *n <= 50).ok_or("\"major\" in \"pattern\" must be a whole number from 0 to 50")? as u32,
+            "color" => pattern.color = Some(value.as_str().map(str::trim).and_then(colour).ok_or("\"color\" in \"pattern\" must be a colour like \"#3b6bff\"")?),
+            "opacity" => pattern.opacity = number(0.0, 1.0).ok_or("\"opacity\" in \"pattern\" must be a number from 0 to 1")?,
+            "front" => pattern.front = value.as_bool().ok_or("\"front\" in \"pattern\" must be true or false")?,
+            _ => return Err(format!("unknown field \"{field}\" in \"pattern\"")),
+        }
+    }
+    if !has_kind {
+        return Err("\"pattern\" in \"look\" needs a \"kind\": \"grid\", \"dots\" or \"lines\"".into());
+    }
+    Ok(pattern)
 }
 
 /// The `colors` part of `look`: single colours by name. As everywhere in `look`, an entry that
@@ -788,8 +1059,8 @@ mod tests {
 
     #[test]
     fn a_mistake_in_the_look_is_skipped_and_named_and_the_rest_applies() {
-        // "radius" is a setting this version does not know; "theme" and "size" have bad values.
-        let json = r##"{ "name": "X", "look": { "accent": "#f80", "radius": 6, "theme": "pink", "size": 200 }, "layout": { "tabs": ["editor"] } }"##;
+        // "sparkle" is a setting this version does not know; "theme" and "size" have bad values.
+        let json = r##"{ "name": "X", "look": { "accent": "#f80", "sparkle": 6, "theme": "pink", "size": 200 }, "layout": { "tabs": ["editor"] } }"##;
         let t = Template::parse(json).unwrap();
         assert_eq!(t.look, Look { accent: Some((255, 136, 0)), ..Look::default() });
         assert_eq!(t.layout.blocks(), ["editor"]);
@@ -800,11 +1071,11 @@ mod tests {
             [
                 "\"size\" in \"look\" must be a number from 8 to 40 (ignored)",
                 "\"theme\" must be \"system\", \"dark\" or \"light\" (ignored)",
-                "unknown field \"radius\" in \"look\" (ignored)",
+                "unknown field \"sparkle\" in \"look\" (ignored)",
             ]
         );
         // The setting that was not understood is still in the file after a save.
-        assert!(t.to_json().contains("\"radius\""));
+        assert!(t.to_json().contains("\"sparkle\""));
     }
 
     #[test]
@@ -893,6 +1164,82 @@ mod tests {
         assert_eq!(note(r#"{ "image_opacity": 2 }"#), "\"image_opacity\" in \"look\" must be a number from 0 to 1 (ignored)");
         assert_eq!(note(r#"{ "line_height": "big" }"#), "\"line_height\" in \"look\" must be a number from 1 to 3 (ignored)");
         assert!(note("[]").starts_with("\"look\" must be an object"));
+    }
+
+    #[test]
+    fn the_settings_for_blocks_bars_and_the_editor_are_read() {
+        let json = r##"{ "name": "X", "look": {
+            "ui_size": 11, "gap": 10, "radius": 12, "border": 1, "shadow": true, "block_opacity": 0.6, "max_width": 820,
+            "tabs": "pill", "headers": "tabs", "title_bar": false, "status_bar": false,
+            "cursor": "block", "line_numbers": false, "current_line": false, "bands": 3, "margin": 48,
+            "gradient": ["#17458f", "#0e2f6e"], "gradient_angle": 90,
+            "colors": { "window": "#23423a", "line": "#ffffff", "selection": "#ffd84d", "cursor": "#ff0000", "band": "#d9ebd3", "error": "#ff6b5e", "warning": "#ffb000" }
+        } }"##;
+        let t = Template::parse(json).unwrap();
+        assert_eq!(t.notes, Vec::<String>::new());
+        let look = &t.look;
+        assert_eq!((look.ui_size, look.gap, look.radius, look.border, look.block_opacity, look.max_width, look.margin), (Some(11.0), Some(10.0), Some(12.0), Some(1.0), Some(0.6), Some(820.0), Some(48.0)));
+        assert_eq!((look.shadow, look.title_bar, look.status_bar, look.line_numbers, look.current_line), (Some(true), Some(false), Some(false), Some(false), Some(false)));
+        assert_eq!((look.tabs, look.headers, look.cursor, look.bands), (Some(TabStyle::Pill), Some(Headers::Tabs), Some(CursorShape::Block), Some(3)));
+        assert_eq!((look.gradient, look.gradient_angle), (Some(((0x17, 0x45, 0x8f), (0x0e, 0x2f, 0x6e))), Some(90.0)));
+        assert_eq!(look.colors.len(), 7);
+        assert_eq!(look.colors.get("window"), Some(&(0x23, 0x42, 0x3a)));
+    }
+
+    #[test]
+    fn a_pattern_needs_only_its_kind_and_a_mistake_in_it_leaves_none() {
+        let pattern = |json: &str| {
+            let t = Template::parse(&format!(r##"{{ "name": "X", "look": {{ "pattern": {json} }} }}"##)).unwrap();
+            (t.look.pattern.clone(), t.notes.join("; "))
+        };
+        assert_eq!(pattern(r#"{ "kind": "grid" }"#), (Some(Pattern { kind: PatternKind::Grid, size: 24.0, major: 0, color: None, opacity: 0.1, front: false }), String::new()));
+        assert_eq!(
+            pattern(r##"{ "kind": "lines", "size": 3, "color": "#000", "opacity": 0.2, "front": true }"##),
+            (Some(Pattern { kind: PatternKind::Lines, size: 3.0, major: 0, color: Some((0, 0, 0)), opacity: 0.2, front: true }), String::new())
+        );
+        assert_eq!(pattern(r#"{ "kind": "dots", "size": 16, "major": 4 }"#).0.map(|p| (p.kind, p.size, p.major)), Some((PatternKind::Dots, 16.0, 4)));
+        // Each mistake has its own words, and none of them leaves half a pattern behind.
+        for (json, problem) in [
+            (r#""grid""#, "\"pattern\" in \"look\" must be an object: { \"kind\": \"grid\", \"size\": 24 } (ignored)"),
+            (r#"{ "size": 10 }"#, "\"pattern\" in \"look\" needs a \"kind\": \"grid\", \"dots\" or \"lines\" (ignored)"),
+            (r#"{ "kind": "waves" }"#, "\"kind\" in \"pattern\" must be \"grid\", \"dots\" or \"lines\" (ignored)"),
+            (r#"{ "kind": "grid", "size": 1 }"#, "\"size\" in \"pattern\" must be a number from 2 to 400 (ignored)"),
+            (r#"{ "kind": "grid", "major": -1 }"#, "\"major\" in \"pattern\" must be a whole number from 0 to 50 (ignored)"),
+            (r#"{ "kind": "grid", "color": "white" }"#, "\"color\" in \"pattern\" must be a colour like \"#3b6bff\" (ignored)"),
+            (r#"{ "kind": "grid", "opacity": 3 }"#, "\"opacity\" in \"pattern\" must be a number from 0 to 1 (ignored)"),
+            (r#"{ "kind": "grid", "front": "yes" }"#, "\"front\" in \"pattern\" must be true or false (ignored)"),
+            (r#"{ "kind": "grid", "glow": 2 }"#, "unknown field \"glow\" in \"pattern\" (ignored)"),
+        ] {
+            assert_eq!(pattern(json), (None, problem.to_string()), "{json}");
+        }
+    }
+
+    #[test]
+    fn every_new_setting_says_what_it_wants_when_it_is_wrong() {
+        let note = |look: &str| {
+            let t = Template::parse(&format!(r##"{{ "name": "X", "look": {look} }}"##)).unwrap();
+            assert_eq!(t.look, Look::default(), "{look}");
+            t.notes.join("; ")
+        };
+        assert_eq!(note(r#"{ "ui_size": 40 }"#), "\"ui_size\" in \"look\" must be a number from 9 to 20 (ignored)");
+        assert_eq!(note(r#"{ "gap": -1 }"#), "\"gap\" in \"look\" must be a number from 0 to 40 (ignored)");
+        assert_eq!(note(r#"{ "radius": "round" }"#), "\"radius\" in \"look\" must be a number from 0 to 30 (ignored)");
+        assert_eq!(note(r#"{ "border": 9 }"#), "\"border\" in \"look\" must be a number from 0 to 4 (ignored)");
+        assert_eq!(note(r#"{ "block_opacity": 2 }"#), "\"block_opacity\" in \"look\" must be a number from 0 to 1 (ignored)");
+        assert_eq!(note(r#"{ "max_width": 10 }"#), "\"max_width\" in \"look\" must be a number from 320 to 4000 (ignored)");
+        assert_eq!(note(r#"{ "margin": 900 }"#), "\"margin\" in \"look\" must be a number from 0 to 200 (ignored)");
+        assert_eq!(note(r#"{ "bands": 2.5 }"#), "\"bands\" in \"look\" must be a whole number from 1 to 20 (ignored)");
+        assert_eq!(note(r#"{ "shadow": "yes" }"#), "\"shadow\" in \"look\" must be true or false (ignored)");
+        assert_eq!(note(r#"{ "title_bar": 0 }"#), "\"title_bar\" in \"look\" must be true or false (ignored)");
+        assert_eq!(note(r#"{ "status_bar": "no" }"#), "\"status_bar\" in \"look\" must be true or false (ignored)");
+        assert_eq!(note(r#"{ "line_numbers": 1 }"#), "\"line_numbers\" in \"look\" must be true or false (ignored)");
+        assert_eq!(note(r#"{ "current_line": "off" }"#), "\"current_line\" in \"look\" must be true or false (ignored)");
+        assert_eq!(note(r#"{ "tabs": "round" }"#), "\"tabs\" in \"look\" must be \"underline\", \"pill\", \"block\" or \"plain\" (ignored)");
+        assert_eq!(note(r#"{ "headers": true }"#), "\"headers\" in \"look\" must be \"always\", \"tabs\" or \"never\" (ignored)");
+        assert_eq!(note(r#"{ "cursor": "beam" }"#), "\"cursor\" in \"look\" must be \"bar\", \"block\" or \"underline\" (ignored)");
+        assert_eq!(note(r##"{ "gradient": ["#fff"] }"##), "\"gradient\" in \"look\" must be two colours: [\"#17458f\", \"#0e2f6e\"] (ignored)");
+        assert_eq!(note(r##"{ "gradient": ["#fff", "blue"] }"##), "\"gradient\" in \"look\" must be two colours: [\"#17458f\", \"#0e2f6e\"] (ignored)");
+        assert_eq!(note(r#"{ "gradient_angle": 400 }"#), "\"gradient_angle\" in \"look\" must be a number from 0 to 360 (ignored)");
     }
 
     #[test]
@@ -1052,10 +1399,17 @@ mod tests {
         dir
     }
 
+    /// The choices without the showcase templates that come inside the program (the default
+    /// one stays): what a test about the user's own files wants to see.
+    fn own(choices: Vec<Choice>) -> Vec<Choice> {
+        choices.into_iter().filter(|choice| choice.file == DEFAULT_FILE || built_in_template(&choice.file).is_none()).collect()
+    }
+
     #[test]
     fn the_choices_are_the_template_files_with_the_default_first() {
-        // Without a folder there is still one choice: the built-in template.
-        assert_eq!(choices(None), [Choice { file: "default.json".into(), name: "Code editor".into() }]);
+        // Without a folder there is still the built-in default template, and it comes first.
+        assert_eq!(own(choices(None)), [Choice { file: "default.json".into(), name: "Code editor".into() }]);
+        assert_eq!(choices(None)[0].file, "default.json");
 
         let dir = scratch("choices");
         std::fs::write(dir.join("night.json"), r#"{ "name": "Night" }"#).unwrap();
@@ -1064,7 +1418,7 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), "not a template at all").unwrap();
         std::fs::write(dir.join(".hidden.json"), r#"{ "name": "Hidden" }"#).unwrap();
         std::fs::create_dir(dir.join("folder.json")).unwrap();
-        let shown: Vec<(String, String)> = choices(Some(&dir)).into_iter().map(|c| (c.file, c.name)).collect();
+        let shown: Vec<(String, String)> = own(choices(Some(&dir))).into_iter().map(|c| (c.file, c.name)).collect();
         let expect = |file: &str, name: &str| (file.to_string(), name.to_string());
         assert_eq!(
             shown,
@@ -1088,9 +1442,81 @@ mod tests {
         let dir = scratch("same-name");
         std::fs::write(dir.join("a.json"), r#"{ "name": "Night" }"#).unwrap();
         std::fs::write(dir.join("b.json"), r#"{ "name": "Night" }"#).unwrap();
-        let names: Vec<String> = choices(Some(&dir)).into_iter().map(|c| c.name).collect();
+        let names: Vec<String> = own(choices(Some(&dir))).into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["Code editor", "Night (a.json)", "Night (b.json)"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn every_template_that_comes_inside_the_program_is_right() {
+        let mut names = Vec::new();
+        for built_in in BUILT_IN_TEMPLATES {
+            let template = Template::parse(built_in.json).unwrap_or_else(|why| panic!("{}: {why}", built_in.file));
+            // Not one setting in it that this version does not understand.
+            assert_eq!(template.notes, Vec::<String>::new(), "{}", built_in.file);
+            assert!(is_template_file_name(built_in.file), "{}", built_in.file);
+            // It arranges something, and only blocks the shell itself brings: a template
+            // that comes inside the program must not need anything installed to show itself.
+            let blocks = template.layout.blocks();
+            assert!(!blocks.is_empty(), "{} arranges nothing", built_in.file);
+            for block in &blocks {
+                assert!(["editor", "files", "changes", "output", "terminal"].contains(block), "{} names the block {block}", built_in.file);
+            }
+            assert!(template.programs.is_empty() && template.on.is_empty(), "{} runs something", built_in.file);
+            // The picture it names is one of the files it brings along.
+            if let Some(picture) = &template.look.image {
+                assert!(built_in.files.iter().any(|(name, content)| name == picture && !content.is_empty()), "{} names the picture {picture} but does not bring it", built_in.file);
+            }
+            names.push(template.name);
+        }
+        // Each has a name of its own, so that the menu can tell them apart.
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "{names:?}");
+        assert_eq!(BUILT_IN_TEMPLATES[0].file, DEFAULT_FILE);
+    }
+
+    #[test]
+    fn a_built_in_template_is_listed_and_used_until_the_user_has_a_file_of_its_name() {
+        let dir = scratch("built-in");
+        let other = BUILT_IN_TEMPLATES.iter().find(|built_in| built_in.file != DEFAULT_FILE).expect("there is a second built-in template");
+        let name = Template::parse(other.json).unwrap().name;
+        // Listed without a file, and loaded from inside the program.
+        assert!(choices(Some(&dir)).contains(&Choice { file: other.file.to_string(), name: name.clone() }));
+        let (template, problem) = Template::load(Some(&dir), other.file);
+        assert_eq!((template.name, problem), (name, None));
+        // A name that is nobody's still gives the default template.
+        assert_eq!(Template::load(Some(&dir), "nobody.json").0.name, "Code editor");
+        // The user's own file of that name wins, in the list and when loading.
+        std::fs::write(dir.join(other.file), r#"{ "name": "My own" }"#).unwrap();
+        assert!(choices(Some(&dir)).contains(&Choice { file: other.file.to_string(), name: "My own".into() }));
+        assert_eq!(choices(Some(&dir)).iter().filter(|choice| choice.file == other.file).count(), 1);
+        assert_eq!(Template::load(Some(&dir), other.file).0.name, "My own");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_built_in_templates_picture_is_put_into_the_folder_once_and_never_written_over() {
+        let dir = scratch("bring").join("templates");
+        let with_files = BUILT_IN_TEMPLATES.iter().find(|built_in| !built_in.files.is_empty()).expect("a built-in template brings a file");
+        let (name, content) = with_files.files[0];
+        // The folder need not be there yet.
+        bring_files(&dir, with_files.file).unwrap();
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), content);
+        // The person's own version of the picture stays.
+        std::fs::write(dir.join(name), "mine").unwrap();
+        bring_files(&dir, with_files.file).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), "mine");
+        // With a template file of their own of that name, nothing is brought: it is theirs.
+        std::fs::remove_file(dir.join(name)).unwrap();
+        std::fs::write(dir.join(with_files.file), r#"{ "name": "My own" }"#).unwrap();
+        bring_files(&dir, with_files.file).unwrap();
+        assert!(!dir.join(name).exists());
+        // A template that is not built in, or brings nothing, is no mistake.
+        bring_files(&dir, "nobody.json").unwrap();
+        bring_files(&dir, DEFAULT_FILE).unwrap();
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 
     #[test]
