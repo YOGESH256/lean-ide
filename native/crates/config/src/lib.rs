@@ -16,7 +16,7 @@ pub use kit::{KIT_TEMPLATE, Kit, all_choices, is_choice, kit_folder, kit_of, kit
 pub use wiring::{EVENTS, SHELL_COMMANDS};
 pub use template::{
     Appearance, BUILT_IN_TEMPLATES, BuiltInTemplate, COLOR_NAMES, Choice, CursorShape, DEFAULT_FILE, Floating, Headers, Look, Motion, MotionKind, PICTURE_LIMIT, Pattern, PatternKind,
-    Program, TabStyle,
+    Pet, PetKind, Program, TabStyle,
     Template, bring_files, built_in_template, choices, picture_path, remember, remembered,
 };
 

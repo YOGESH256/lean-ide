@@ -8,7 +8,7 @@
 
 use crate::moving;
 use crate::theme::Theme;
-use config::{Motion, Pattern, PatternKind};
+use config::{Motion, Pattern, PatternKind, Pet};
 use gpui::{AnyElement, App, BoxShadow, Div, Global, Hsla, ObjectFit, canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px, size};
 use std::time::Instant;
 
@@ -53,8 +53,13 @@ pub fn behind(theme: &Theme, seconds: f32) -> Vec<AnyElement> {
 
 /// The layer in front of everything, when the template asks for one: the lines of an old
 /// screen lie over the text too. It takes no clicks; they go to what is under it.
-pub fn in_front(theme: &Theme, seconds: f32) -> Vec<AnyElement> {
+pub fn in_front(theme: &Theme, seconds: f32, pet_ground: Option<f32>) -> Vec<AnyElement> {
     let mut layers = Vec::new();
+    // The pet lives in the main window only, on the line `pet_ground` pixels above the
+    // window's bottom edge (the top of the status bar, when there is one).
+    if let (Some((pet, colour)), Some(above_bottom)) = (theme.pet.clone(), pet_ground) {
+        layers.push(draw_pet(pet, colour, above_bottom, seconds));
+    }
     if let Some((motion, colour)) = theme.motion.clone().filter(|(motion, _)| motion.front) {
         layers.push(draw_motion(motion, colour, seconds));
     }
@@ -192,6 +197,34 @@ fn draw_pattern(pattern: Pattern, colour: Hsla) -> AnyElement {
             for mark in marks(&pattern, f32::from(bounds.size.width), f32::from(bounds.size.height)) {
                 let place = gpui::Bounds { origin: bounds.origin + point(px(mark.x), px(mark.y)), size: size(px(mark.width), px(mark.height)) };
                 window.paint_quad(fill(place, if mark.strong { strong } else { colour }));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// The pet at one moment, as something to draw: it fills the element it is put into and
+/// stands `above_bottom` pixels above its bottom edge. What it is made of at that moment is
+/// worked out in `pet.rs`.
+fn draw_pet(pet: Pet, colour: Hsla, above_bottom: f32, seconds: f32) -> AnyElement {
+    // Eyes that stand out from the body whatever its colour, and a faint shadow.
+    let eye = if colour.l > 0.5 { gpui::black().opacity(0.82) } else { gpui::white().opacity(0.92) };
+    let shadow = gpui::black().opacity(0.22);
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let ground = f32::from(bounds.size.height) - above_bottom;
+            for part in crate::pet::parts(&pet, f32::from(bounds.size.width), ground, seconds) {
+                let place = gpui::Bounds { origin: bounds.origin + point(px(part.x), px(part.y)), size: size(px(part.width), px(part.height)) };
+                let fill_with = match part.tone {
+                    crate::pet::Tone::Body => colour,
+                    crate::pet::Tone::Eye => eye,
+                    crate::pet::Tone::Shadow => shadow,
+                };
+                window.paint_quad(fill(place, fill_with).corner_radii(px(part.radius)));
             }
         },
     )

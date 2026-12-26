@@ -1,7 +1,7 @@
 //! Colours, type and spacing in one place. Every view reads these; none hard-codes its own.
 //! Values are ported from the web app's tokens (src/styles/tokens.css); the comment names the token.
 
-use config::{Appearance, CursorShape, Headers, Look, Motion, Pattern, TabStyle};
+use config::{Appearance, CursorShape, Headers, Look, Motion, Pattern, Pet, TabStyle};
 use gpui::{Global, Hsla, Rgba, SharedString, WindowAppearance, rgb, rgba};
 use std::path::PathBuf;
 
@@ -116,6 +116,8 @@ pub struct Theme {
     /// The cursor leaves a short fading trail, and typing throws sparks.
     pub cursor_trail: bool,
     pub typing_sparks: bool,
+    /// A small creature at the bottom of the window, and its colour.
+    pub pet: Option<(Pet, Hsla)>,
 }
 
 impl Global for Theme {}
@@ -304,6 +306,11 @@ impl Theme {
             let colour = motion.color.map(|(r, g, b)| colour_of(r, g, b)).unwrap_or(Hsla { a: 1.0, ..theme.ink });
             theme.motion = Some((motion.clone(), colour.opacity(motion.opacity)));
         }
+        // The pet takes the accent colour unless it names its own.
+        theme.pet = look.pet.clone().map(|pet| {
+            let colour = pet.color.map(|(r, g, b)| colour_of(r, g, b)).unwrap_or(theme.accent);
+            (pet, colour)
+        });
         theme.cursor_trail = look.cursor_trail.unwrap_or(false);
         theme.typing_sparks = look.typing_sparks.unwrap_or(false);
         theme
@@ -385,6 +392,7 @@ impl Theme {
             motion: None,
             cursor_trail: false,
             typing_sparks: false,
+            pet: None,
         }
     }
 
@@ -454,6 +462,7 @@ impl Theme {
             motion: None,
             cursor_trail: false,
             typing_sparks: false,
+            pet: None,
         }
     }
 }

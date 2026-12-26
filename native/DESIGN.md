@@ -304,6 +304,12 @@ front of everything:
 - `cursor_trail` lets the cursor leave a short fading trail where it came from, and
   `typing_sparks` throws a few sparks from the cursor for every letter typed. Both draw only
   while something is still fading.
+- `"pet": "blob"` (or `"ghost"`, or `{ "kind": "ghost", "color": "#7c5cff", "size": 2 }`)
+  puts a small creature at the bottom of the main window, in front of everything. It walks
+  to and fro on the status bar (on the window's edge when there is no bar), rests now and
+  then with its eyes shut, blinks, and looks where it is going. A blob hops and squashes as
+  it lands; a ghost floats and bobs. It takes no clicks and changes nothing: it is company.
+  Its colour is the accent colour unless it names one.
 - Not built: pictures that move (a GIF or a film behind the blocks), sound, a setting for how
   often the picture is drawn, things that react to what is typed beyond the sparks.
 

@@ -653,7 +653,7 @@ impl Render for FloatWindow {
             .track_focus(&self.focus)
             .child(bar)
             .child(div().flex_1().min_h_0().bg(theme.surface).child(self.block.view()))
-            .children(backdrop::in_front(theme, backdrop::seconds(cx)))
+            .children(backdrop::in_front(theme, backdrop::seconds(cx), None))
     }
 }
 
