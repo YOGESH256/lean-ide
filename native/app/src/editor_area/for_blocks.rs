@@ -64,6 +64,12 @@ impl EditorArea {
         Some(FrontFile { path: editor.path.clone(), language: editor.language_name().to_string(), version: editor.buffer.version(), cursor: editor.cursor(), line_count: editor.buffer.line_count() })
     }
 
+    /// The text that is selected in the file in front, when it is part of one line: what a
+    /// search starts with.
+    pub fn front_selected_line(&self, cx: &App) -> Option<String> {
+        self.active_editor()?.read(cx).selected_line()
+    }
+
     /// The whole text of the file in front. Ask `front_file` first and read the text only when
     /// its `version` has changed: a large file is a lot to copy for every frame.
     pub fn front_text(&self, cx: &App) -> Option<String> {

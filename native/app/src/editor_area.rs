@@ -178,8 +178,9 @@ impl EditorArea {
                 // Not taken: every block is to hear of it.
                 return false;
             }
-            // Not for this block: whoever runs programs stops them.
-            Command::Stop => return false,
+            // Not for this block: whoever runs programs stops them, and the Search block looks
+            // through all files.
+            Command::Stop | Command::FindInFiles => return false,
         }
         true
     }

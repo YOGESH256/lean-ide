@@ -297,7 +297,7 @@ impl Shell {
         // More blocks of the shell's own, one line each: its name for templates, its title,
         // where it goes when the Blocks menu puts it on screen, and its view. None of them
         // is on screen unless the template names it.
-        blocks.push(Rc::new(ViewBlock { id: SEARCH, title: "Search", homes: &[(FILES, Side::Center, None), (EDITOR, Side::Left, Some(280.0))], view: cx.new(|cx| crate::search::SearchArea::new(root.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: SEARCH, title: "Search", homes: &[(FILES, Side::Center, None), (EDITOR, Side::Left, Some(280.0))], view: cx.new(|cx| crate::search::SearchArea::new(root.clone(), area.clone(), cx)) }));
         blocks.push(Rc::new(ViewBlock { id: OUTLINE, title: "Outline", homes: &[(EDITOR, Side::Right, Some(240.0))], view: cx.new(|cx| crate::outline::OutlineArea::new(area.clone(), cx)) }));
         blocks.push(Rc::new(ViewBlock { id: PROBLEMS, title: "Problems", homes: &[(OUTPUT, Side::Center, None), (EDITOR, Side::Bottom, Some(200.0))], view: cx.new(|cx| crate::problems::ProblemsArea::new(area.clone(), cx)) }));
         blocks.push(Rc::new(ViewBlock { id: MINIMAP, title: "Minimap", homes: &[(EDITOR, Side::Right, Some(120.0))], view: cx.new(|cx| crate::minimap::MinimapArea::new(area.clone(), cx)) }));
@@ -1126,6 +1126,11 @@ impl Shell {
         self.message = None;
         self.quit_armed = None;
         let mut taken = false;
+        // Finding in all files brings its block along: there is nothing else it could be asked
+        // of. Only in a window that is about files; a to-do list stays a to-do list.
+        if command == Command::FindInFiles && (self.template.shows(EDITOR) || self.template.shows(FILES)) {
+            self.bring_in(SEARCH, cx);
+        }
         // Only blocks that are on screen are offered a command: a hidden editor must not open
         // a file nobody can see. A block in a window of its own is offered it in that window.
         for block in self.shown().cloned().collect::<Vec<_>>() {

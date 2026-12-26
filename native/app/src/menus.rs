@@ -8,6 +8,7 @@
 use crate::blocks::Command;
 use crate::find::{Find, FindNext, FindPrevious, Replace};
 use crate::floating::Place;
+use crate::search::FindInFiles;
 use crate::shell::Shell;
 use crate::keys::RunNamed;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Run, Save, Stop, editor};
@@ -79,6 +80,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Replace, cx: &mut App| pass(Command::Replace, cx));
     cx.on_action(|_: &FindNext, cx: &mut App| pass(Command::FindNext, cx));
     cx.on_action(|_: &FindPrevious, cx: &mut App| pass(Command::FindPrevious, cx));
+    cx.on_action(|_: &FindInFiles, cx: &mut App| pass(Command::FindInFiles, cx));
     cx.on_action(|_: &Run, cx: &mut App| pass(Command::Pack("run".to_string()), cx));
     // A key from the template that names a command of the pack.
     cx.on_action(|named: &RunNamed, cx: &mut App| pass(Command::Pack(named.name.clone()), cx));
@@ -160,6 +162,7 @@ pub fn set(choices: &[Choice], current: &str, blocks: &[BlockLine], cx: &mut App
             MenuItem::action("Find Next", FindNext),
             MenuItem::action("Find Previous", FindPrevious),
             MenuItem::action("Replace…", Replace),
+            MenuItem::action("Find in All Files…", FindInFiles),
         ]),
         Menu::new("Run").items([MenuItem::action("Run", Run), MenuItem::action("Stop", Stop)]),
         Menu::new("Kit").items(kit_lines),
