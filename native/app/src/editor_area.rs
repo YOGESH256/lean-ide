@@ -114,7 +114,7 @@ impl EditorArea {
     pub fn heading(&self, cx: &App) -> Option<Heading> {
         let editor = self.active_editor()?.read(cx);
         let (name, detail) = match &editor.path {
-            Some(p) => (display_name(p), p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()),
+            Some(p) => (display_name(p), p.parent().map(crate::paths::folder_words).unwrap_or_default()),
             None => ("Untitled".to_string(), String::new()),
         };
         Some(Heading { name, detail, unsaved: editor.is_dirty() })
