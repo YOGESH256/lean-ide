@@ -25,6 +25,12 @@ pub enum Command {
     PrevTab,
     NewFile,
     OpenFile,
+    /// Open the find bar of the file in front; `Replace` opens it with its second line.
+    Find,
+    Replace,
+    /// Go to the next or the previous place where the text of the find bar is found.
+    FindNext,
+    FindPrevious,
     /// Stop the program that is running.
     Stop,
     /// A command of the language in front, by its name in the pack: "run", "format".
