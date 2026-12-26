@@ -7,7 +7,7 @@
 use crate::packs::pack_for;
 use crate::paths;
 use crate::theme::Theme;
-use config::Pack;
+use config::{CursorShape, Pack};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
@@ -62,6 +62,8 @@ pub enum DiskChange {
     Unsettled,
 }
 
+/// How thick a cursor is that is a line under the letter.
+const UNDERLINE_CURSOR_H: f32 = 2.0;
 /// Gap between the gutter edge and the first character of a line.
 const TEXT_PAD: f32 = 16.0;
 /// Gap on either side of the line numbers inside the gutter.
@@ -878,7 +880,16 @@ impl Element for EditorElement {
         let digits = line_count.max(1).to_string().len().max(3);
         let num_run = |len: usize, color: Hsla| [TextRun { len, font: mono.clone(), color, background_color: None, underline: None, strikethrough: None }];
         let probe = window.text_system().shape_line(SharedString::from("0".repeat(digits)), font_size, &num_run(digits, ink_3), None);
-        let gutter_w = probe.width() + px(2.0 * GUTTER_NUM_PAD);
+        // What the template says about the editor itself: numbered lines or not, room beside
+        // the code, tinted bands across it, and the shape of the cursor.
+        let (line_numbers, margin, bands, band_c, cursor_shape) = {
+            let t = cx.global::<Theme>();
+            (t.line_numbers, t.margin, t.bands, t.band, t.cursor)
+        };
+        // The width of one letter of the code font, for a cursor that covers a letter.
+        let letter_w = f32::from(probe.width()) / digits as f32;
+        // Without numbers there is no gutter. The template's room comes to the left of it.
+        let gutter_w = px(margin) + if line_numbers { probe.width() + px(2.0 * GUTTER_NUM_PAD) } else { px(0.) };
         let text_x = gutter_w + px(TEXT_PAD);
         let sel_range = sel.range();
         let tail = px(f32::from(font_size) * EOL_TAIL_EM);
@@ -902,7 +913,7 @@ impl Element for EditorElement {
 
         // Horizontal scroll: after a caret move keep it in view with a margin; never scroll
         // further than the widest visible line (or the caret) needs.
-        let view_w = (f32::from(bounds.size.width) - f32::from(text_x)).max(1.0);
+        let view_w = (f32::from(bounds.size.width) - f32::from(text_x) - margin).max(1.0);
         let widest = layouts.iter().map(|(_, l)| f32::from(l.width())).fold(0.0, f32::max);
         let caret_x = layouts.iter().find(|(i, _)| *i == head.line).map(|(_, l)| f32::from(l.x_for_index(head.col)));
         let mut max_x = widest + H_SCROLL_MARGIN - view_w;
@@ -919,8 +930,9 @@ impl Element for EditorElement {
         }
         let scroll_x = scroll_x.clamp(0.0, max_x.max(0.0));
         let text_left = bounds.left() + text_x - px(scroll_x);
-        // Text, selection, squiggles and caret are clipped at the gutter edge.
-        let text_mask = ContentMask { bounds: Bounds::from_corners(point(bounds.left() + gutter_w, bounds.top()), bounds.bottom_right()) };
+        // Text, selection, squiggles and caret are clipped at the gutter edge, and on the right
+        // where the template's room beside the code begins.
+        let text_mask = ContentMask { bounds: Bounds::from_corners(point(bounds.left() + gutter_w, bounds.top()), point(bounds.right() - px(margin), bounds.bottom())) };
 
         // Diagnostics, clamped to the current buffer (they may be stale while the user types).
         let diags: Vec<(Pos, Pos, Hsla)> = {
@@ -941,15 +953,22 @@ impl Element for EditorElement {
                 let i = *i;
                 let y = bounds.top() + px(i as f32 * lh - scroll_y);
                 let row = Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(lh)));
+                // Every other band of lines is tinted, like the paper that listings were
+                // printed on. The bands belong to the lines: they scroll with the text.
+                if bands.is_some_and(|high| (i / high as usize) % 2 == 1) {
+                    window.paint_quad(fill(row, band_c));
+                }
                 if i == head.line && sel.is_empty() {
                     window.paint_quad(fill(row, current_line));
                 }
-                // Line number, right-aligned in the gutter.
-                let num = (i + 1).to_string();
-                let color = if i == head.line { ink } else { ink_3 };
-                let n = window.text_system().shape_line(SharedString::from(num.clone()), font_size, &num_run(num.len(), color), None);
-                let nx = bounds.left() + gutter_w - px(GUTTER_NUM_PAD) - n.width();
-                let _ = n.paint(point(nx, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+                if line_numbers {
+                    // Line number, right-aligned in the gutter.
+                    let num = (i + 1).to_string();
+                    let color = if i == head.line { ink } else { ink_3 };
+                    let n = window.text_system().shape_line(SharedString::from(num.clone()), font_size, &num_run(num.len(), color), None);
+                    let nx = bounds.left() + gutter_w - px(GUTTER_NUM_PAD) - n.width();
+                    let _ = n.paint(point(nx, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+                }
             }
         });
 
@@ -1021,9 +1040,17 @@ impl Element for EditorElement {
             }
             drawn = Some((x, y));
             if focused {
+                // How wide the letter under the cursor is: a box or a line as wide as it. At
+                // the end of a line there is no letter; then as wide as a letter usually is.
+                let under = layouts.iter().find(|(i, _)| *i == head.line).and_then(|(_, line)| {
+                    let next = head.col + line.text.get(head.col..)?.chars().next()?.len_utf8();
+                    Some(f32::from(line.x_for_index(next) - line.x_for_index(head.col)))
+                });
+                let wide = under.filter(|width| *width >= 1.0).unwrap_or(letter_w);
                 window.with_content_mask(Some(text_mask), |window| {
                     let p = point(text_left + px(x), bounds.top() + px(y - scroll_y));
-                    window.paint_quad(fill(Bounds::new(p, size(px(CARET_W), px(lh))), caret_c));
+                    let (place, colour) = cursor_mark(cursor_shape, wide, lh, caret_c);
+                    window.paint_quad(fill(Bounds::new(p + point(px(place.0), px(place.1)), size(px(place.2), px(place.3))), colour));
                 });
             }
         }
@@ -1044,6 +1071,18 @@ impl Element for EditorElement {
             v.caret_drawn = drawn;
             v.caret_time = glide_t;
         });
+    }
+}
+
+/// Where the cursor's mark is painted, from the top left corner of the letter it is at (how far
+/// right, how far down, how wide, how high), and in which colour. A thin upright line in
+/// front of the letter; a box over it, see-through so that the letter can still be read; or
+/// a line under it.
+fn cursor_mark(shape: CursorShape, letter_w: f32, line_h: f32, colour: Hsla) -> ((f32, f32, f32, f32), Hsla) {
+    match shape {
+        CursorShape::Bar => ((0.0, 0.0, CARET_W, line_h), colour),
+        CursorShape::Block => ((0.0, 0.0, letter_w, line_h), colour.opacity(0.55)),
+        CursorShape::Underline => ((0.0, line_h - UNDERLINE_CURSOR_H - 1.0, letter_w, UNDERLINE_CURSOR_H), colour),
     }
 }
 
@@ -1085,7 +1124,7 @@ fn rescaled_scroll(scroll_y: f32, old_line_h: f32, new_line_h: f32, line_count: 
 
 #[cfg(test)]
 mod tests {
-    use super::{newline_text, rescaled_scroll, write_whole};
+    use super::{CARET_W, cursor_mark, CursorShape, newline_text, rescaled_scroll, UNDERLINE_CURSOR_H, write_whole};
 
     #[test]
     fn the_same_lines_stay_in_view_when_the_text_size_changes() {
@@ -1128,5 +1167,20 @@ mod tests {
         assert_eq!(names, vec![std::ffi::OsString::from("a.py")]);
         assert!(write_whole(&dir.join("missing").join("b.py"), "x").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_cursor_is_a_line_a_box_or_a_line_under_the_letter() {
+        let colour = gpui::red();
+        // A thin upright line, as high as the line of text.
+        assert_eq!(cursor_mark(CursorShape::Bar, 8.0, 20.0, colour), ((0.0, 0.0, CARET_W, 20.0), colour));
+        // A box as wide as the letter, see-through so that the letter can be read.
+        let (place, box_colour) = cursor_mark(CursorShape::Block, 8.0, 20.0, colour);
+        assert_eq!(place, (0.0, 0.0, 8.0, 20.0));
+        assert!(box_colour.a < 1.0 && box_colour.a > 0.3);
+        // A line under the letter, inside the line of text.
+        let ((x, y, width, height), _) = cursor_mark(CursorShape::Underline, 8.0, 20.0, colour);
+        assert_eq!((x, width, height), (0.0, 8.0, UNDERLINE_CURSOR_H));
+        assert!(y > 10.0 && y + height < 20.0);
     }
 }
