@@ -2,6 +2,8 @@
 //!
 //! Simple on purpose: the cursor is always at the end. Typing adds to the text, Backspace takes
 //! the last letter away (with Cmd, everything), Cmd+V pastes, and Enter hands the text over.
+//! The one kind of selection is "everything" (Cmd+A, or whoever owns the line asks for it):
+//! what is typed next then takes the place of the whole text.
 //!
 //! Typed text comes from the system's text input, not from single key presses. That is what
 //! makes accents, emoji and languages that are typed in several steps work, and it is the
@@ -21,6 +23,8 @@ pub struct LineInput {
     /// Where text that is still being composed starts (an accent waiting for its letter, a
     /// word being picked in an input method). It is the end of the line, from this byte on.
     composing_from: Option<usize>,
+    /// The whole text is selected: the next thing typed takes its place.
+    all_selected: bool,
     /// How wide the line was when it was last drawn.
     width: Option<Pixels>,
     pub focus: FocusHandle,
@@ -30,7 +34,7 @@ impl EventEmitter<Entered> for LineInput {}
 
 impl LineInput {
     pub fn new(hint: &str, cx: &mut Context<Self>) -> Self {
-        Self { text: String::new(), hint: hint.to_string(), composing_from: None, width: None, focus: cx.focus_handle() }
+        Self { text: String::new(), hint: hint.to_string(), composing_from: None, all_selected: false, width: None, focus: cx.focus_handle() }
     }
 
     pub fn text(&self) -> &str {
@@ -40,7 +44,21 @@ impl LineInput {
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text = one_line(text);
         self.composing_from = None;
+        self.all_selected = false;
         cx.notify();
+    }
+
+    /// Selects the whole text, so that typing puts something new in its place. (An empty
+    /// line has nothing to select.)
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.all_selected = !self.text.is_empty();
+        cx.notify();
+    }
+
+    /// Whether a text is being put together in several steps right now (an accent waiting
+    /// for its letter). Enter then belongs to that text, not to whoever listens for Enter.
+    pub fn is_composing(&self) -> bool {
+        self.composing_from.is_some()
     }
 
     pub fn set_hint(&mut self, hint: &str) {
@@ -54,29 +72,48 @@ impl LineInput {
         let with_command = key.modifiers.platform || key.modifiers.control;
         match key.key.as_str() {
             "enter" if self.composing_from.is_none() => cx.emit(Entered(self.text.clone())),
-            "backspace" if with_command => self.text.clear(),
+            "backspace" if with_command || self.all_selected => self.text.clear(),
             "backspace" if self.composing_from.is_none() => {
                 self.text.pop();
             }
             "v" if with_command => {
                 if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.text.push_str(&one_line(&pasted));
+                    let over = typed_over(self.text.len(), None, self.all_selected);
+                    self.text.replace_range(over, &one_line(&pasted));
                 }
             }
+            "a" if with_command => {
+                self.select_all(cx);
+                cx.stop_propagation();
+                return;
+            }
             _ => return,
+        }
+        // Enter leaves a selection as it is; everything else here has changed the text.
+        if key.key != "enter" {
+            self.all_selected = false;
         }
         cx.stop_propagation();
         cx.notify();
     }
 
     /// The part of the text that a request from the system's text input is about: the range
-    /// it names, else what is being composed, else the very end.
+    /// it names, else what typing takes the place of.
     fn part(&self, named: Option<Range<usize>>) -> Range<usize> {
-        match (named, self.composing_from) {
-            (Some(range), _) => byte_at(&self.text, range.start)..byte_at(&self.text, range.end),
-            (None, Some(from)) => from.min(self.text.len())..self.text.len(),
-            (None, None) => self.text.len()..self.text.len(),
+        match named {
+            Some(range) => byte_at(&self.text, range.start)..byte_at(&self.text, range.end),
+            None => typed_over(self.text.len(), self.composing_from, self.all_selected),
         }
+    }
+}
+
+/// The part of a text of `len` bytes that typed text takes the place of: what is being
+/// composed, else everything when everything is selected, else nothing at the very end.
+fn typed_over(len: usize, composing_from: Option<usize>, all_selected: bool) -> Range<usize> {
+    match composing_from {
+        Some(from) => from.min(len)..len,
+        None if all_selected => 0..len,
+        None => len..len,
     }
 }
 
@@ -109,10 +146,11 @@ impl EntityInputHandler for LineInput {
         Some(self.text[bytes].to_string())
     }
 
-    /// The cursor is always at the end.
+    /// The cursor is always at the end, unless everything is selected.
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
         let end = utf16_len(&self.text);
-        Some(UTF16Selection { range: end..end, reversed: false })
+        let start = if self.all_selected { 0 } else { end };
+        Some(UTF16Selection { range: start..end, reversed: false })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -129,6 +167,7 @@ impl EntityInputHandler for LineInput {
         let part = self.part(range);
         self.text.replace_range(part, &one_line(text));
         self.composing_from = None;
+        self.all_selected = false;
         cx.notify();
     }
 
@@ -138,6 +177,7 @@ impl EntityInputHandler for LineInput {
         let from = part.start;
         self.text.replace_range(part, &one_line(text));
         self.composing_from = if text.is_empty() { None } else { Some(from) };
+        self.all_selected = false;
         cx.notify();
     }
 
@@ -180,7 +220,15 @@ impl Render for LineInput {
             .id("line-input")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
-            .on_mouse_down(MouseButton::Left, cx.listener(|line, _, window, cx| window.focus(&line.focus, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|line, _, window, cx| {
+                    window.focus(&line.focus, cx);
+                    // A click puts the cursor at the end, as it always is: nothing stays selected.
+                    line.all_selected = false;
+                    cx.notify();
+                }),
+            )
             .relative()
             .h(px(theme.row_height + 2.))
             .w_full()
@@ -196,20 +244,33 @@ impl Render for LineInput {
             .whitespace_nowrap()
             .when(too_wide, |line| line.justify_end())
             .child(takes_text)
-            .when(!empty, |line| line.child(div().flex_none().text_color(theme.ink).child(self.text.clone())))
-            .when(focused, |line| line.child(caret))
+            .when(!empty, |line| line.child(div().flex_none().text_color(theme.ink).when(self.all_selected, |text| text.bg(theme.selection)).child(self.text.clone())))
+            // Selected text has no caret, as everywhere.
+            .when(focused && !self.all_selected, |line| line.child(caret))
             .when(empty, |line| line.child(div().text_color(theme.ink_3).child(self.hint.clone())))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_at, one_line, utf16_len};
+    use super::{byte_at, one_line, typed_over, utf16_len};
 
     #[test]
     fn pasted_text_becomes_one_line() {
         assert_eq!(one_line("Buy milk\nCall\tRavi\r\n"), "Buy milk Call Ravi  ");
         assert_eq!(one_line("plain"), "plain");
+    }
+
+    #[test]
+    fn typing_takes_the_place_of_a_text_that_is_selected() {
+        // Nothing selected: what is typed is added at the end.
+        assert_eq!(typed_over(5, None, false), 5..5);
+        // Everything selected: what is typed takes the place of all of it.
+        assert_eq!(typed_over(5, None, true), 0..5);
+        // A text being composed is what the next step replaces, selected or not.
+        assert_eq!(typed_over(5, Some(3), false), 3..5);
+        assert_eq!(typed_over(5, Some(3), true), 3..5);
+        assert_eq!(typed_over(0, None, true), 0..0);
     }
 
     #[test]

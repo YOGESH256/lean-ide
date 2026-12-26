@@ -5,6 +5,7 @@
 
 use crate::blocks::{Command, EDITOR, Heading, StatusItem, Tone};
 use crate::editor::{DiskChange, EditorEvent, EditorView};
+use crate::find::FindBar;
 use crate::hub::{self, Note, RunRequest};
 use crate::language::{Language, LanguageEvent, to_editor_diagnostics};
 use crate::packs::PackStore;
@@ -46,6 +47,8 @@ pub struct EditorArea {
     run_waits: Option<RunRequest>,
     /// How often a file that was still changing on disk has been looked at again.
     disk_looks: u8,
+    /// The find bar: what is looked for in the file in front (see `find.rs`).
+    pub(crate) find: FindBar,
     /// Holds the keyboard when no tab is open.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -89,7 +92,8 @@ impl EditorArea {
             }));
             language = Some(lang);
         }
-        Self { root, language, tabs: Vec::new(), active: 0, message: None, close_armed: None, run_waits: None, disk_looks: 0, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        let find = FindBar::new(cx);
+        Self { root, language, tabs: Vec::new(), active: 0, message: None, close_armed: None, run_waits: None, disk_looks: 0, find, focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
     // ---- what the shell asks ----
@@ -137,9 +141,11 @@ impl EditorArea {
         self.tabs.iter().any(|t| t.editor.read(cx).is_dirty())
     }
 
-    /// A command from a key or a menu. The editor block takes all of them.
+    /// A command from a key or a menu. The editor block takes all of them, except the find
+    /// commands while no file is open.
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match command {
+            Command::Find | Command::Replace | Command::FindNext | Command::FindPrevious => return self.find_command(&command, window, cx),
             Command::Save => self.save(window, cx),
             Command::CloseTab => {
                 if let Some(id) = self.active_editor().map(|e| e.entity_id()) {
@@ -350,6 +356,8 @@ impl EditorArea {
         let Some(tab) = self.tabs.get(ix) else { return };
         self.active = ix;
         let editor = tab.editor.clone();
+        // The find bar looks into the file in front, and only into that one.
+        self.sync_find(cx);
         window.focus(&editor.focus_handle(cx), cx);
         let path = editor.read(cx).path.clone();
         hub::post(Note::ActiveFile(path), cx);
@@ -381,6 +389,9 @@ impl EditorArea {
         }
         if self.tabs.is_empty() {
             self.active = 0;
+            // With no file left there is nothing to find in. The bar is not kept waiting, to
+            // pop up again with the next file that is opened.
+            self.hide_find(cx);
             window.focus(&self.focus, cx);
             hub::post(Note::ActiveFile(None), cx);
             cx.notify();
@@ -529,11 +540,24 @@ impl Focusable for EditorArea {
 
 impl Render for EditorArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The find bar is shown over a file only. What it says about the places found is
+        // worked out first, because asking may search the text.
+        let find_label = (self.find.is_open() && self.active_editor().is_some()).then(|| self.find_label(cx));
         let theme = cx.global::<Theme>();
         let editor = div().flex_1().min_h_0().overflow_hidden().map(|area| match self.active_editor() {
             Some(editor) => area.child(editor.clone()),
             None => area.child(self.empty_hint(theme)),
         });
-        div().size_full().flex().flex_col().track_focus(&self.focus).child(self.tab_bar(theme, cx)).child(editor)
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            // The find bar's keys (Enter, Escape) are taken here, before the text or an input
+            // of the bar sees them.
+            .capture_key_down(cx.listener(Self::find_keys))
+            .child(self.tab_bar(theme, cx))
+            .children(find_label.map(|label| self.find_bar(label, theme, cx)))
+            .child(editor)
     }
 }
