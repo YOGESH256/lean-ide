@@ -6,6 +6,7 @@
 
 use crate::editor::EditorView;
 use crate::find::{Find, FindNext, FindPrevious, Replace};
+use crate::search::FindInFiles;
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Run, Save, Stop};
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
 use std::rc::Rc;
@@ -35,6 +36,7 @@ pub fn bind(template_keys: &[(String, String)], cx: &mut App) -> Vec<String> {
         KeyBinding::new("cmd-alt-f", Replace, None),
         KeyBinding::new("cmd-g", FindNext, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
+        KeyBinding::new("cmd-shift-f", FindInFiles, None),
         KeyBinding::new("cmd-}", NextTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -75,6 +77,7 @@ fn action_for(command: &str) -> Box<dyn Action> {
         "replace" => Box::new(Replace),
         "find_next" => Box::new(FindNext),
         "find_previous" => Box::new(FindPrevious),
+        "find_in_files" => Box::new(FindInFiles),
         "stop" => Box::new(Stop),
         "quit" => Box::new(Quit),
         "run" => Box::new(Run),
