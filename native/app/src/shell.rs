@@ -412,6 +412,11 @@ impl Shell {
             }
         })
         .detach();
+        // Demo mode: the app plays the script named in its environment (see `demo.rs`).
+        if let Some(steps) = crate::demo::script_from_env() {
+            cx.spawn_in(window, async move |shell, cx| crate::demo::play(steps, shell, cx).await).detach();
+        }
+
         // What moves over the window is drawn anew about thirty times a second, for as long as
         // the look has something that moves and one of the app's windows is the one being
         // worked in (this one, or a block's own window): a window nobody looks at must not
@@ -595,6 +600,11 @@ impl Shell {
         }
         self.follow_picture(window, cx);
         self.refresh_choices(cx);
+    }
+
+    /// The folder that is open in the window, if one is.
+    pub fn project(&self) -> Option<&std::path::Path> {
+        self.root.as_deref()
     }
 
     /// Writes the template's file now if a change is waiting to be written: sizes that were
@@ -1414,6 +1424,8 @@ impl Render for Shell {
             .when(with_status_bar, |window| window.child(self.status_bar(theme, cx)))
             // The pet stands on the status bar when there is one, else on the window's edge.
             .children(backdrop::in_front(theme, backdrop::seconds(cx), Some(if with_status_bar { theme.status_height } else { 0.0 })))
+            // Demo mode's own drawings (its pointer, a caption) lie over everything.
+            .children(crate::demo::overlay(cx))
     }
 }
 
