@@ -947,6 +947,52 @@ It is the first kit to use a drawing and a click with its place in it. It met th
 as the other two, and one of its own: the picture moves because the plugin sends it anew eight
 times a second, all of it. A way to move one mark of a drawing would be lighter.
 
+## The Notion kit
+
+Tasks next to the code they are about. It lives in `kits/notion/`:
+
+```
+notion/
+  kit.json
+  README.md              how to set it up
+  template.json          files, editor and output as in the code editor; the tasks on the right
+  plugins/notion/
+    plugin.json          one block, "notion"; started with: python3 -u notion.py
+    notion.py            the program (Python, nothing to install)
+```
+
+- **The block shows one Notion database as a list**: how many tasks there are, a line to filter
+  them by title, "Look again", and the tasks. Each has its title, a checkbox when the database
+  has one, and its status and date in quiet text.
+- **A tick is shown when Notion has said yes**, not before. If Notion refuses, the box stays as
+  it was and the block says why. If no answer came, it says that the tick may or may not have
+  been saved. Which property a tick changes is written above the list.
+- A click on a title opens the page in the browser. Only `https` addresses of notion.so and
+  notion.site are opened. Notion's answers name app.notion.com since July 2026; such a page is
+  opened by its id at notion.so.
+- Up to 500 tasks are read, a hundred to a request, and the block says when there are more. A
+  request gets 15 seconds and runs beside the reading of messages, so the block never waits
+  for it. An answer to an older look is dropped.
+
+How the secret is kept out of the window:
+
+- The token is read from the environment (`NOTION_TOKEN`) or from the file `token` in the
+  plugin's data folder. The block never asks for it: a line to type in would be a place to
+  paste a secret into. When something is missing, the block says step by step where to put it.
+- It is sent to the API's address only, over `https`; plain `http` is taken for a server on the
+  same machine alone. A redirect is not followed, because the token would go along.
+- Mistakes are told in the plugin's own words, never in Python's, which can hold the request.
+  Every line for the window is looked through for the token once more before it is written.
+- The browser is started without the token in its environment.
+- This guards the window, not the file: any program running as you can read it (see Safety).
+
+It met one wall of its own: a plugin can open a file in the editor but not an address in the
+browser, so it starts the system's `open` (`xdg-open` on Linux) itself. And a checkbox takes a
+click anywhere on its label as a tick, so the title is an item beside a checkbox without one.
+
+Not in this kit: making tasks, changing a status or a date, several databases, following changes
+by itself, signing in to Notion through the browser.
+
 ## Not in this design
 
 - Tickets and agents. They come later and need only what is already here: a terminal block,
