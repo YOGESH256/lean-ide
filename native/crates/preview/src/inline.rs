@@ -62,13 +62,13 @@ pub fn address_to_open(link: &str) -> Option<String> {
 
 /// Where a picture lies as seen from the Markdown file; None when its address is not that of a
 /// file beside it (an address on the internet is never fetched).
+///
+/// The name may still lead upwards (`../logo.png` from a file in `docs/` is common). Whether
+/// the file it comes to may be shown is decided where it is read, by `inside`: a text must
+/// not be able to show a picture from anywhere on the disk.
 pub fn picture_file(address: &str) -> Option<String> {
     // What follows "?" or "#" is for a web server, not part of the file's name.
     let path = address.split(['?', '#']).next().unwrap_or_default();
-    // "https:", "data:", "C:" and the like; and paths that start at the top of the disk.
-    if path.is_empty() || path.starts_with(['/', '\\']) || path.contains(':') {
-        return None;
-    }
     // "%20" stands for a blank. Something that is no such sign stays as it is.
     let bytes = path.as_bytes();
     let mut name = Vec::new();
@@ -78,7 +78,24 @@ pub fn picture_file(address: &str) -> Option<String> {
         name.push(sign.unwrap_or(bytes[at]));
         at += if sign.is_some() { 3 } else { 1 };
     }
-    String::from_utf8(name).ok().filter(|name| !name.contains('\0'))
+    let name = String::from_utf8(name).ok()?;
+    // Judged as it is AFTER the signs were read: "%2F" at the front is a "/" like any other.
+    // "https:", "data:", "C:" and the like; paths that start at the top of the disk or in
+    // the home folder; and nothing at all.
+    if name.is_empty() || name.starts_with(['/', '\\', '~']) || name.contains(':') || name.contains('\0') {
+        return None;
+    }
+    Some(name)
+}
+
+/// Whether the file `path` really lies inside the folder `within`, as the disk is: `..` is
+/// worked out and links are followed first, so that neither leads out unseen. False when the
+/// file or the folder is not there.
+pub fn inside(path: &std::path::Path, within: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(path), std::fs::canonicalize(within)) {
+        (Ok(path), Ok(within)) => path.starts_with(within),
+        _ => false,
+    }
 }
 
 /// An address in angle brackets is looked for this far. Without an end to it, a text full of
@@ -569,6 +586,11 @@ mod tests {
         assert_eq!(picture_file("img/a%20cat.png").as_deref(), Some("img/a cat.png"));
         assert_eq!(picture_file("../cat.png?raw=true").as_deref(), Some("../cat.png"));
         assert_eq!(picture_file("100%.png").as_deref(), Some("100%.png"));
+        // A name is judged after its "%xx" signs were read: these all start at the top of
+        // the disk, name another place, or hide a sign that ends a name.
+        for no in ["%2FUsers%2Fme%2Fprivate.png", "%2fetc/passwd", "%5Cserver%5Cshare.png", "~/Pictures/a.png", "%7E/Pictures/a.png", "file%3A///etc/passwd", "a%00.png"] {
+            assert_eq!(picture_file(no), None, "{no}");
+        }
         for no in ["https://a.b/c.png", "//a.b/c.png", "data:image/png;base64,AAAA", "/etc/x.png", "file:///x.png", "C:\\x.png", "\\\\server\\x.png", "", "a%00b"] {
             assert_eq!(picture_file(no), None, "{no}");
         }
@@ -582,5 +604,33 @@ mod tests {
         }
         // Far more than it needs, so that a busy computer does not fail the test.
         assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn a_picture_is_shown_only_when_it_really_lies_inside_the_folder() {
+        let top = std::env::temp_dir().join(format!("lean-preview-inside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (project, docs, outside) = (top.join("project"), top.join("project/docs"), top.join("outside"));
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(project.join("logo.png"), "x").unwrap();
+        std::fs::write(docs.join("shot.png"), "x").unwrap();
+        std::fs::write(outside.join("private.png"), "x").unwrap();
+        // Beside the text, below it, and upwards while still in the project.
+        assert!(inside(&docs.join("shot.png"), &project));
+        assert!(inside(&docs.join("../logo.png"), &project));
+        // Upwards out of the project: not shown, however it is written.
+        assert!(!inside(&docs.join("../../outside/private.png"), &project));
+        assert!(!inside(&outside.join("private.png"), &project));
+        // A link inside the project that leads out of it is followed, and found out.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, project.join("pics")).unwrap();
+            assert!(!inside(&project.join("pics/private.png"), &project));
+        }
+        // What is not there is not inside anything.
+        assert!(!inside(&docs.join("missing.png"), &project));
+        assert!(!inside(&docs.join("shot.png"), &top.join("no-such-folder")));
+        std::fs::remove_dir_all(&top).unwrap();
     }
 }

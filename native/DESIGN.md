@@ -850,6 +850,11 @@ background, and only while the block is on screen.
 - A click on a link opens it in the system's browser, but only an `http`, `https` or `mailto`
   address: a file can come from anywhere, and other addresses can start programs. Nothing is ever
   fetched from the internet: for a picture there, its words are shown.
+- A picture that a Markdown text names is shown only when its file really lies inside the
+  project (inside the text's own folder, when the text is not part of the project). The name
+  is judged after its `%xx` signs were read, `..` is worked out and links are followed first:
+  a text from somewhere else must not be able to show a picture from anywhere on the disk.
+  A picture that is refused shows its words and says why.
 - **Pictures** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`, `.bmp`): the file on disk, as
   large as it is or as the block allows, with its size in pixels. The editor cannot open most of
   them. So the block also listens for the note that asks for a file to be opened, and shows the
@@ -858,7 +863,9 @@ background, and only while the block is on screen.
   file is edited elsewhere. Names keep their order and numbers their digits. When the text is not
   valid, a line says what is wrong and where, above the last tree that was valid.
 - **Tables** (`.csv`, `.tsv`): the first row as headings, columns as wide as they need up to a
-  limit, columns of numbers set to the right. The first 2,000 rows are shown.
+  limit, columns of numbers set to the right. The first 2,000 rows and the first 200 columns are shown, and it
+  says so when the file has more (a line with a hundred thousand fields must not freeze the
+  window).
 - Only what is in view is drawn, so a long file scrolls like a short one.
 - Reading the formats is in a crate without screen code (`crates/preview`), written here: no
   library was added for it.
