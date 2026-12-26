@@ -6,18 +6,35 @@
 //! the pattern again in front of everything. The main window and a block's own window paint
 //! the same layers, so they are made here once.
 
+use crate::moving;
 use crate::theme::Theme;
-use config::{Pattern, PatternKind};
-use gpui::{AnyElement, BoxShadow, Div, Hsla, ObjectFit, canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px, size};
+use config::{Motion, Pattern, PatternKind, Pet};
+use gpui::{AnyElement, App, BoxShadow, Div, Global, Hsla, ObjectFit, canvas, div, fill, img, linear_color_stop, linear_gradient, point, prelude::*, px, size};
+use std::time::Instant;
 
 /// The most lines or dots one pattern is drawn with. A pattern that would need more (dots two
 /// pixels apart on a large screen) is drawn wider apart instead: nobody could tell them apart
 /// anyway, and the window must not slow down for a background.
 const MOST_MARKS: usize = 12_000;
 
+/// When the program started, for everything that moves: how many seconds have passed since
+/// then says where each moving thing is (see `moving.rs`). One clock for every window, so
+/// that a block in a window of its own shows the same moment as the main window.
+pub struct Clock(pub Instant);
+
+impl Global for Clock {}
+
+/// The seconds that have passed on the clock; 0 before it was started.
+/// (A number with many digits, `f64`: the app may be open for days, and what moves is still
+/// placed to a fraction of a pixel. See `moving.rs`.)
+pub fn seconds(cx: &App) -> f64 {
+    cx.try_global::<Clock>().map_or(0.0, |clock| clock.0.elapsed().as_secs_f64())
+}
+
 /// The layers behind the bars and blocks, in the order they are painted. They fill the
-/// element they are put into, which must be `relative`.
-pub fn behind(theme: &Theme) -> Vec<AnyElement> {
+/// element they are put into, which must be `relative`. `seconds` is the moment to show of
+/// what moves.
+pub fn behind(theme: &Theme, seconds: f64) -> Vec<AnyElement> {
     let mut layers = Vec::new();
     if let Some((from, to, angle)) = theme.gradient {
         let gradient = linear_gradient(angle, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0));
@@ -30,14 +47,28 @@ pub fn behind(theme: &Theme) -> Vec<AnyElement> {
     if let Some((pattern, colour)) = theme.pattern.clone().filter(|(pattern, _)| !pattern.front) {
         layers.push(draw_pattern(pattern, colour));
     }
+    if let Some((motion, colour)) = theme.motion.clone().filter(|(motion, _)| !motion.front) {
+        layers.push(draw_motion(motion, colour, seconds));
+    }
     layers
 }
 
 /// The layer in front of everything, when the template asks for one: the lines of an old
 /// screen lie over the text too. It takes no clicks; they go to what is under it.
-pub fn in_front(theme: &Theme) -> Option<AnyElement> {
-    let (pattern, colour) = theme.pattern.clone().filter(|(pattern, _)| pattern.front)?;
-    Some(draw_pattern(pattern, colour))
+pub fn in_front(theme: &Theme, seconds: f64, pet_ground: Option<f32>) -> Vec<AnyElement> {
+    let mut layers = Vec::new();
+    // The pet lives in the main window only, on the line `pet_ground` pixels above the
+    // window's bottom edge (the top of the status bar, when there is one).
+    if let (Some((pet, colour)), Some(above_bottom)) = (theme.pet.clone(), pet_ground) {
+        layers.push(draw_pet(pet, colour, above_bottom, seconds));
+    }
+    if let Some((motion, colour)) = theme.motion.clone().filter(|(motion, _)| motion.front) {
+        layers.push(draw_motion(motion, colour, seconds));
+    }
+    if let Some((pattern, colour)) = theme.pattern.clone().filter(|(pattern, _)| pattern.front) {
+        layers.push(draw_pattern(pattern, colour));
+    }
+    layers
 }
 
 /// A piece: what a group of blocks lies on. One coat of the blocks' background, as solid as
@@ -168,6 +199,54 @@ fn draw_pattern(pattern: Pattern, colour: Hsla) -> AnyElement {
             for mark in marks(&pattern, f32::from(bounds.size.width), f32::from(bounds.size.height)) {
                 let place = gpui::Bounds { origin: bounds.origin + point(px(mark.x), px(mark.y)), size: size(px(mark.width), px(mark.height)) };
                 window.paint_quad(fill(place, if mark.strong { strong } else { colour }));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// The pet at one moment, as something to draw: it fills the element it is put into and
+/// stands `above_bottom` pixels above its bottom edge. What it is made of at that moment is
+/// worked out in `pet.rs`.
+fn draw_pet(pet: Pet, colour: Hsla, above_bottom: f32, seconds: f64) -> AnyElement {
+    // Eyes that stand out from the body whatever its colour, and a faint shadow.
+    let eye = if colour.l > 0.5 { gpui::black().opacity(0.82) } else { gpui::white().opacity(0.92) };
+    let shadow = gpui::black().opacity(0.22);
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let ground = f32::from(bounds.size.height) - above_bottom;
+            for part in crate::pet::parts(&pet, f32::from(bounds.size.width), ground, seconds) {
+                let place = gpui::Bounds { origin: bounds.origin + point(px(part.x), px(part.y)), size: size(px(part.width), px(part.height)) };
+                let fill_with = match part.tone {
+                    crate::pet::Tone::Body => colour,
+                    crate::pet::Tone::Eye => eye,
+                    crate::pet::Tone::Shadow => shadow,
+                };
+                window.paint_quad(fill(place, fill_with).corner_radii(px(part.radius)));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// What moves, at one moment, as something to draw: it fills the element it is put into.
+/// Where everything is at that moment is worked out in `moving.rs`.
+fn draw_motion(motion: Motion, colour: Hsla, seconds: f64) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            for spot in moving::spots(&motion, f32::from(bounds.size.width), f32::from(bounds.size.height), seconds) {
+                let place = gpui::Bounds { origin: bounds.origin + point(px(spot.x), px(spot.y)), size: size(px(spot.width), px(spot.height)) };
+                let quad = fill(place, colour.opacity(spot.opacity));
+                // A round thing is a square with corners as round as it is wide.
+                window.paint_quad(if spot.round { quad.corner_radii(px(spot.width / 2.0)) } else { quad });
             }
         },
     )

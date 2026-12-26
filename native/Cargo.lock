@@ -1117,8 +1117,11 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "lsp",
+ "minimap",
  "motion",
  "plugin",
+ "preview",
+ "search",
  "syntax",
  "term",
  "text",
@@ -2816,6 +2819,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "minimap"
+version = "0.1.0"
+dependencies = [
+ "syntax",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3706,6 +3716,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
+name = "preview"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4217,6 +4234,13 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "search"
+version = "0.1.0"
+dependencies = [
+ "text",
+]
 
 [[package]]
 name = "self_cell"

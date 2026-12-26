@@ -13,6 +13,10 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod change;
+
+pub use change::{Limits, LookChange, Setting, limits, part_at};
+
 /// The template that comes inside the program.
 const DEFAULT: &str = include_str!("../../../templates/default.json");
 
@@ -35,8 +39,13 @@ pub const BUILT_IN_TEMPLATES: &[BuiltInTemplate] = &[
     BuiltInTemplate { file: DEFAULT_FILE, json: DEFAULT, files: &[] },
     BuiltInTemplate { file: "amber.json", json: include_str!("../../../templates/amber.json"), files: &[] },
     BuiltInTemplate { file: "blueprint.json", json: include_str!("../../../templates/blueprint.json"), files: &[] },
+    BuiltInTemplate { file: "console.json", json: include_str!("../../../templates/console.json"), files: &[] },
     BuiltInTemplate { file: "greenbar.json", json: include_str!("../../../templates/greenbar.json"), files: &[] },
+    BuiltInTemplate { file: "lava.json", json: include_str!("../../../templates/lava.json"), files: &[] },
+    BuiltInTemplate { file: "matrix.json", json: include_str!("../../../templates/matrix.json"), files: &[] },
+    BuiltInTemplate { file: "midnight.json", json: include_str!("../../../templates/midnight.json"), files: &[] },
     BuiltInTemplate { file: "sea-glass.json", json: include_str!("../../../templates/sea-glass.json"), files: &[("sea-glass.svg", include_bytes!("../../../templates/sea-glass.svg"))] },
+    BuiltInTemplate { file: "studio.json", json: include_str!("../../../templates/studio.json"), files: &[] },
 ];
 
 /// The built-in template of that file name, if there is one.
@@ -205,6 +214,70 @@ pub struct Look {
     pub bands: Option<u32>,
     /// Room to the left and right of the code, in pixels, on top of the usual little.
     pub margin: Option<f32>,
+
+    // ---- what moves ----
+    /// Something that moves over the whole window, behind the blocks or in front of them:
+    /// stars, rain, snow and the like.
+    pub motion: Option<Motion>,
+    /// The cursor leaves a short fading trail where it came from.
+    pub cursor_trail: Option<bool>,
+    /// Typing throws a few sparks from the cursor.
+    pub typing_sparks: Option<bool>,
+    /// A small creature that lives at the bottom of the window.
+    pub pet: Option<Pet>,
+}
+
+/// A small creature that hops along the bottom of the window, in front of everything. It
+/// takes no clicks and changes nothing: it is company.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pet {
+    pub kind: PetKind,
+    /// Its colour; the accent colour when left out.
+    pub color: Option<(u8, u8, u8)>,
+    /// How large it is: 1 is the usual size (about a line of text high), up to 4.
+    pub size: f32,
+}
+
+/// Which creature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PetKind {
+    /// A round soft one that hops and squashes when it lands.
+    Blob,
+    /// A little ghost that floats a hand above the ground and bobs.
+    Ghost,
+}
+
+/// Something that moves over the whole window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Motion {
+    pub kind: MotionKind,
+    /// How much of it there is, from 0 (hardly any) to 1 (a lot).
+    pub amount: f32,
+    /// How fast it moves: 1 is the usual pace, 2 twice as fast, 0.5 half.
+    pub speed: f32,
+    /// Its colour; the text colour when left out.
+    pub color: Option<(u8, u8, u8)>,
+    /// How strongly it shows, from 0 to 1.
+    pub opacity: f32,
+    /// Drawn in front of everything, text too, instead of behind the blocks.
+    pub front: bool,
+}
+
+/// What it is that moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionKind {
+    /// Points of light that stay where they are and flicker.
+    Stars,
+    /// Thin streaks falling fast, a little aslant.
+    Rain,
+    /// Soft dots falling slowly and swaying.
+    Snow,
+    /// Columns of marks running down, each with a bright head and a fading tail.
+    Matrix,
+    /// A few large soft patches of colour drifting about.
+    Blobs,
+    /// A few small lights wandering.
+    Fireflies,
 }
 
 /// Lines or dots over the whole window.
@@ -353,6 +426,8 @@ pub struct Template {
     pub notes: Vec<String>,
     /// The whole file as read, so fields this version does not use survive a save.
     rest: Map<String, Value>,
+    /// The `look` as it was written before each shuffle, the last one last, to bring it back.
+    before_shuffles: Vec<Option<Value>>,
 }
 
 impl Template {
@@ -401,7 +476,7 @@ impl Template {
             None | Some(Value::Null) => Vec::new(),
             Some(programs) => programs_from(programs, &mut notes),
         };
-        Ok(Template { name, layout, floating, floating_unread, programs, look, keys, on, notes, rest })
+        Ok(Template { name, layout, floating, floating_unread, programs, look, keys, on, notes, rest, before_shuffles: Vec::new() })
     }
 
     /// Whether the block is in a window of its own.
@@ -599,6 +674,22 @@ fn look_from(value: &Value) -> (Look, Vec<String>) {
             ("status_bar", _) => set(&mut look.status_bar, value.as_bool(), "\"status_bar\" in \"look\" must be true or false"),
             ("line_numbers", _) => set(&mut look.line_numbers, value.as_bool(), "\"line_numbers\" in \"look\" must be true or false"),
             ("current_line", _) => set(&mut look.current_line, value.as_bool(), "\"current_line\" in \"look\" must be true or false"),
+            ("motion", _) => match motion_from(value) {
+                Ok(motion) => {
+                    look.motion = Some(motion);
+                    None
+                }
+                Err(problem) => Some(problem),
+            },
+            ("pet", _) => match pet_from(value) {
+                Ok(pet) => {
+                    look.pet = Some(pet);
+                    None
+                }
+                Err(problem) => Some(problem),
+            },
+            ("cursor_trail", _) => set(&mut look.cursor_trail, value.as_bool(), "\"cursor_trail\" in \"look\" must be true or false"),
+            ("typing_sparks", _) => set(&mut look.typing_sparks, value.as_bool(), "\"typing_sparks\" in \"look\" must be true or false"),
             ("tabs", text) => {
                 let style = match text {
                     Some("underline") => Some(TabStyle::Underline),
@@ -652,6 +743,85 @@ fn set<T>(place: &mut Option<T>, read: Option<T>, problem: &str) -> Option<Strin
 fn gradient_from(value: &Value) -> Option<((u8, u8, u8), (u8, u8, u8))> {
     let [from, to] = value.as_array()?.as_slice() else { return None };
     Some((colour(from.as_str()?.trim())?, colour(to.as_str()?.trim())?))
+}
+
+/// The `motion` part of `look`: `{ "kind": "stars", "amount": 0.5, "speed": 1 }`. Only `kind`
+/// has to be there. As with a pattern, a mistake anywhere in it leaves the window without
+/// motion and says why.
+fn motion_from(value: &Value) -> Result<Motion, String> {
+    let Some(fields) = value.as_object() else {
+        return Err("\"motion\" in \"look\" must be an object: { \"kind\": \"stars\" }".into());
+    };
+    let kinds = "\"stars\", \"rain\", \"snow\", \"matrix\", \"blobs\" or \"fireflies\"";
+    let mut motion = Motion { kind: MotionKind::Stars, amount: 0.5, speed: 1.0, color: None, opacity: 0.6, front: false };
+    let mut has_kind = false;
+    for (field, value) in fields {
+        if value.is_null() {
+            continue;
+        }
+        let number = |from: f64, to: f64| value.as_f64().filter(|n| (from..=to).contains(n)).map(|n| n as f32);
+        match field.as_str() {
+            "kind" => {
+                motion.kind = match value.as_str().map(str::trim) {
+                    Some("stars") => MotionKind::Stars,
+                    Some("rain") => MotionKind::Rain,
+                    Some("snow") => MotionKind::Snow,
+                    Some("matrix") => MotionKind::Matrix,
+                    Some("blobs") => MotionKind::Blobs,
+                    Some("fireflies") => MotionKind::Fireflies,
+                    _ => return Err(format!("\"kind\" in \"motion\" must be {kinds}")),
+                };
+                has_kind = true;
+            }
+            "amount" => motion.amount = number(0.0, 1.0).ok_or("\"amount\" in \"motion\" must be a number from 0 to 1")?,
+            "speed" => motion.speed = number(0.1, 4.0).ok_or("\"speed\" in \"motion\" must be a number from 0.1 to 4")?,
+            "color" => motion.color = Some(value.as_str().map(str::trim).and_then(colour).ok_or("\"color\" in \"motion\" must be a colour like \"#3b6bff\"")?),
+            "opacity" => motion.opacity = number(0.0, 1.0).ok_or("\"opacity\" in \"motion\" must be a number from 0 to 1")?,
+            "front" => motion.front = value.as_bool().ok_or("\"front\" in \"motion\" must be true or false")?,
+            _ => return Err(format!("unknown field \"{field}\" in \"motion\"")),
+        }
+    }
+    if !has_kind {
+        return Err(format!("\"motion\" in \"look\" needs a \"kind\": {kinds}"));
+    }
+    Ok(motion)
+}
+
+/// The `pet` part of `look`: `"blob"`, or `{ "kind": "ghost", "color": "#ffffff", "size": 2 }`.
+fn pet_from(value: &Value) -> Result<Pet, String> {
+    let kinds = "\"blob\" or \"ghost\"";
+    let kind_of = |text: Option<&str>| match text.map(str::trim) {
+        Some("blob") => Ok(PetKind::Blob),
+        Some("ghost") => Ok(PetKind::Ghost),
+        _ => Err(format!("a pet's kind must be {kinds}")),
+    };
+    // The short way: just its kind.
+    if value.is_string() {
+        return Ok(Pet { kind: kind_of(value.as_str())?, color: None, size: 1.0 });
+    }
+    let Some(fields) = value.as_object() else {
+        return Err(format!("\"pet\" in \"look\" must be {kinds}, or an object: {{ \"kind\": \"blob\" }}"));
+    };
+    let mut pet = Pet { kind: PetKind::Blob, color: None, size: 1.0 };
+    let mut has_kind = false;
+    for (field, value) in fields {
+        if value.is_null() {
+            continue;
+        }
+        match field.as_str() {
+            "kind" => {
+                pet.kind = kind_of(value.as_str())?;
+                has_kind = true;
+            }
+            "color" => pet.color = Some(value.as_str().map(str::trim).and_then(colour).ok_or("\"color\" in \"pet\" must be a colour like \"#3b6bff\"")?),
+            "size" => pet.size = value.as_f64().filter(|n| (0.5..=4.0).contains(n)).ok_or("\"size\" in \"pet\" must be a number from 0.5 to 4")? as f32,
+            _ => return Err(format!("unknown field \"{field}\" in \"pet\"")),
+        }
+    }
+    if !has_kind {
+        return Err(format!("\"pet\" in \"look\" needs a \"kind\": {kinds}"));
+    }
+    Ok(pet)
 }
 
 /// The `pattern` part of `look`: `{ "kind": "grid", "size": 24, "major": 5 }`. Only `kind` has
@@ -717,7 +887,7 @@ fn colours_from(value: &Value, look: &mut Look, notes: &mut Vec<String>) {
 }
 
 /// Reads `#rrggbb` (or the short `#rgb`).
-fn colour(text: &str) -> Option<(u8, u8, u8)> {
+pub(crate) fn colour(text: &str) -> Option<(u8, u8, u8)> {
     let hex = text.strip_prefix('#')?;
     if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -1219,6 +1389,62 @@ mod tests {
     }
 
     #[test]
+    fn motion_needs_only_its_kind_and_a_mistake_in_it_leaves_none() {
+        let motion = |json: &str| {
+            let t = Template::parse(&format!(r##"{{ "name": "X", "look": {{ "motion": {json} }} }}"##)).unwrap();
+            (t.look.motion.clone(), t.notes.join("; "))
+        };
+        assert_eq!(motion(r#"{ "kind": "stars" }"#), (Some(Motion { kind: MotionKind::Stars, amount: 0.5, speed: 1.0, color: None, opacity: 0.6, front: false }), String::new()));
+        assert_eq!(
+            motion(r##"{ "kind": "matrix", "amount": 0.8, "speed": 2, "color": "#00ff66", "opacity": 0.4, "front": true }"##),
+            (Some(Motion { kind: MotionKind::Matrix, amount: 0.8, speed: 2.0, color: Some((0, 255, 0x66)), opacity: 0.4, front: true }), String::new())
+        );
+        for (kind, read) in [("rain", MotionKind::Rain), ("snow", MotionKind::Snow), ("blobs", MotionKind::Blobs), ("fireflies", MotionKind::Fireflies)] {
+            assert_eq!(motion(&format!(r#"{{ "kind": "{kind}" }}"#)).0.map(|m| m.kind), Some(read));
+        }
+        let kinds = "\"stars\", \"rain\", \"snow\", \"matrix\", \"blobs\" or \"fireflies\"";
+        for (json, problem) in [
+            (r#""stars""#.to_string(), "\"motion\" in \"look\" must be an object: { \"kind\": \"stars\" } (ignored)".to_string()),
+            (r#"{ "speed": 2 }"#.to_string(), format!("\"motion\" in \"look\" needs a \"kind\": {kinds} (ignored)")),
+            (r#"{ "kind": "fire" }"#.to_string(), format!("\"kind\" in \"motion\" must be {kinds} (ignored)")),
+            (r#"{ "kind": "rain", "amount": 2 }"#.to_string(), "\"amount\" in \"motion\" must be a number from 0 to 1 (ignored)".to_string()),
+            (r#"{ "kind": "rain", "speed": 0 }"#.to_string(), "\"speed\" in \"motion\" must be a number from 0.1 to 4 (ignored)".to_string()),
+            (r#"{ "kind": "rain", "color": "blue" }"#.to_string(), "\"color\" in \"motion\" must be a colour like \"#3b6bff\" (ignored)".to_string()),
+            (r#"{ "kind": "rain", "opacity": -1 }"#.to_string(), "\"opacity\" in \"motion\" must be a number from 0 to 1 (ignored)".to_string()),
+            (r#"{ "kind": "rain", "front": 1 }"#.to_string(), "\"front\" in \"motion\" must be true or false (ignored)".to_string()),
+            (r#"{ "kind": "rain", "wind": 3 }"#.to_string(), "unknown field \"wind\" in \"motion\" (ignored)".to_string()),
+        ] {
+            assert_eq!(motion(&json), (None, problem), "{json}");
+        }
+        // The two switches for the editor.
+        let t = Template::parse(r#"{ "name": "X", "look": { "cursor_trail": true, "typing_sparks": true } }"#).unwrap();
+        assert_eq!((t.look.cursor_trail, t.look.typing_sparks, t.notes.len()), (Some(true), Some(true), 0));
+        let t = Template::parse(r#"{ "name": "X", "look": { "cursor_trail": "yes", "typing_sparks": 1 } }"#).unwrap();
+        assert_eq!(t.look, Look::default());
+        assert_eq!(t.notes.len(), 2);
+    }
+
+    #[test]
+    fn a_pet_is_named_by_its_kind_alone_or_with_its_colour_and_size() {
+        let pet = |json: &str| {
+            let t = Template::parse(&format!(r##"{{ "name": "X", "look": {{ "pet": {json} }} }}"##)).unwrap();
+            (t.look.pet.clone(), t.notes.join("; "))
+        };
+        assert_eq!(pet(r#""blob""#), (Some(Pet { kind: PetKind::Blob, color: None, size: 1.0 }), String::new()));
+        assert_eq!(pet(r##"{ "kind": "ghost", "color": "#fff", "size": 2 }"##), (Some(Pet { kind: PetKind::Ghost, color: Some((255, 255, 255)), size: 2.0 }), String::new()));
+        for (json, problem) in [
+            (r#""dragon""#, "a pet's kind must be \"blob\" or \"ghost\" (ignored)"),
+            ("3", "\"pet\" in \"look\" must be \"blob\" or \"ghost\", or an object: { \"kind\": \"blob\" } (ignored)"),
+            (r#"{ "size": 2 }"#, "\"pet\" in \"look\" needs a \"kind\": \"blob\" or \"ghost\" (ignored)"),
+            (r#"{ "kind": "blob", "size": 9 }"#, "\"size\" in \"pet\" must be a number from 0.5 to 4 (ignored)"),
+            (r#"{ "kind": "blob", "color": "pink" }"#, "\"color\" in \"pet\" must be a colour like \"#3b6bff\" (ignored)"),
+            (r#"{ "kind": "blob", "hat": true }"#, "unknown field \"hat\" in \"pet\" (ignored)"),
+        ] {
+            assert_eq!(pet(json), (None, problem.to_string()), "{json}");
+        }
+    }
+
+    #[test]
     fn every_new_setting_says_what_it_wants_when_it_is_wrong() {
         let note = |look: &str| {
             let t = Template::parse(&format!(r##"{{ "name": "X", "look": {look} }}"##)).unwrap();
@@ -1464,7 +1690,8 @@ mod tests {
             let blocks = template.layout.blocks();
             assert!(!blocks.is_empty(), "{} arranges nothing", built_in.file);
             for block in &blocks {
-                assert!(["editor", "files", "changes", "output", "terminal"].contains(block), "{} names the block {block}", built_in.file);
+                let own = ["editor", "files", "changes", "output", "terminal", "terminal-2", "terminal-3", "terminal-4", "search", "outline", "problems", "minimap", "preview", "docs", "history", "notes", "open", "look"];
+                assert!(own.contains(block), "{} names the block {block}", built_in.file);
             }
             assert!(template.programs.is_empty() && template.on.is_empty(), "{} runs something", built_in.file);
             // Nothing in it belongs to one computer: no block in a window of its own (which

@@ -4,6 +4,9 @@
 //! The server's messages arrive on a background thread. They are put on a channel, and a small
 //! task on the UI thread picks them up every 50 ms and emits them as `LanguageEvent`s. The same
 //! task sends typed changes to the server, at most once per 150 ms per file.
+//!
+//! The blocks that ask a server something (Outline, Docs) do it through `ask_outline` and
+//! `ask_help`: they get a number at once and hear the answer later as an event.
 
 use crate::editor::Diagnostic;
 use config::Packs;
@@ -22,6 +25,23 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 pub enum LanguageEvent {
     /// The complete, current list of problems for one file.
     Diagnostics { path: PathBuf, items: Vec<lsp::Diagnostic> },
+    /// The answer to the question with this number (see `Language::ask_outline`).
+    Outline { id: u64, symbols: Vec<lsp::Symbol> },
+    /// The answer to the question with this number (see `Language::ask_help`).
+    Help { id: u64, parts: Vec<lsp::Help> },
+    /// A server is gone. What it said about its files will never be taken back by it.
+    Stopped,
+}
+
+/// What became of a question to a file's server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// It was sent; the answer comes with this number.
+    Question(u64),
+    /// Whether the file has a server is not known yet. `Language` notifies once it is.
+    NotYet,
+    /// The file has no server, or its server is gone.
+    NoHelper,
 }
 
 pub struct Language {
@@ -62,12 +82,15 @@ impl Language {
                 while let Ok((server, event)) = rx.try_recv() {
                     match event {
                         lsp::Event::Diagnostics { path, items } => cx.emit(LanguageEvent::Diagnostics { path, items }),
+                        lsp::Event::Outline { id, symbols } => cx.emit(LanguageEvent::Outline { id, symbols }),
+                        lsp::Event::Help { id, parts } => cx.emit(LanguageEvent::Help { id, parts }),
                         // A server that is gone is said to be gone, not "running", and is not
                         // sent anything any more.
                         lsp::Event::Stopped => {
                             if this.servers.get(&server).is_some_and(Option::is_some) {
                                 this.servers.insert(server.clone(), None);
                                 this.status = format!("{} stopped", server.split(' ').next().unwrap_or(&server));
+                                cx.emit(LanguageEvent::Stopped);
                                 cx.notify();
                             }
                         }
@@ -129,6 +152,41 @@ impl Language {
             client.close(path);
             self.pending.remove(path);
         }
+    }
+
+    /// Asks the server of `path` for the names in the file.
+    pub fn ask_outline(&mut self, path: &Path) -> Asked {
+        self.ask(path, |client| client.ask_outline(path))
+    }
+
+    /// Asks the server of `path` what it knows about a place in the file.
+    pub fn ask_help(&mut self, path: &Path, place: lsp::Place) -> Asked {
+        self.ask(path, |client| client.ask_help(path, place))
+    }
+
+    fn ask(&mut self, path: &Path, question: impl FnOnce(&lsp::Client) -> u64) -> Asked {
+        if self.waiting.contains_key(path) {
+            return Asked::NotYet;
+        }
+        // The server must know the text as it is on screen, or its answer is about lines that
+        // are somewhere else by now. So a change that still waits is sent first.
+        let unsent = self.pending.remove(path);
+        let Some(client) = self.server_for(path) else { return Asked::NoHelper };
+        if let Some((text, _)) = unsent {
+            client.change(path, &text);
+        }
+        Asked::Question(question(client))
+    }
+
+    /// Whether a server is running for the language of `path`.
+    pub fn has_helper(&self, path: &Path) -> bool {
+        let Some(command) = self.packs.for_path(path).and_then(|pack| pack.server.clone()) else { return false };
+        self.servers.get(&command.join(" ")).is_some_and(Option::is_some)
+    }
+
+    /// The project folder.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// Starts the server that the pack for `path` names, unless that was already tried.
@@ -210,6 +268,44 @@ pub fn to_editor_diagnostics(buffer: &Buffer, items: &[lsp::Diagnostic]) -> Vec<
 mod tests {
     use super::*;
     use text::Pos;
+
+    /// The connection to the servers without a window, and with no server running yet.
+    fn alone() -> Language {
+        let (events, _) = mpsc::channel();
+        Language { root: PathBuf::from("/"), packs: Packs::load_from(&[]).0, servers: HashMap::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: Task::ready(()) }
+    }
+
+    #[test]
+    fn a_question_about_a_file_without_a_server_says_so_at_once() {
+        let mut language = alone();
+        assert_eq!(language.ask_outline(Path::new("/notes.unknown")), Asked::NoHelper);
+        // Python has a server in its pack, but none is running.
+        assert_eq!(language.ask_help(Path::new("/a.py"), (0, 0)), Asked::NoHelper);
+        assert!(!language.has_helper(Path::new("/a.py")));
+    }
+
+    #[test]
+    fn a_question_before_it_is_known_where_programs_are_can_be_asked_again() {
+        let mut language = alone();
+        language.waiting.insert("/a.py".into(), String::new());
+        assert_eq!(language.ask_outline(Path::new("/a.py")), Asked::NotYet);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn typed_text_that_was_not_sent_yet_is_sent_before_a_question_about_it() {
+        let mut language = alone();
+        let path = Path::new("/a.py");
+        let key = language.packs.for_path(path).unwrap().server.clone().unwrap().join(" ");
+        // `cat` stands in for a server: it takes whatever it is sent.
+        let client = lsp::Client::start(Path::new("/bin/cat"), &[], Path::new("/"), |_| {}).unwrap();
+        language.servers.insert(key, Some(client));
+        assert!(language.has_helper(path));
+        language.changed(path, "x = 1");
+        assert_eq!(language.pending.len(), 1);
+        assert!(matches!(language.ask_outline(path), Asked::Question(_)));
+        assert!(language.pending.is_empty());
+    }
 
     fn diag(start: (usize, usize), end: (usize, usize)) -> lsp::Diagnostic {
         lsp::Diagnostic {

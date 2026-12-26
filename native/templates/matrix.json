@@ -1,0 +1,18 @@
+{
+  "name": "Matrix",
+  "look": {
+    "font": "Monaco", "size": 13, "line_height": 1.5, "ui_font": "Monaco", "ui_size": 11,
+    "motion": { "kind": "matrix", "amount": 0.45, "speed": 0.8, "color": "#00ff66", "opacity": 0.2 },
+    "typing_sparks": true, "tabs": "block", "cursor": "block", "current_line": false,
+    "accent": "#3dff7f",
+    "colors": {
+      "background": "#020a04", "text": "#b6ffcb", "line": "#0f4a22", "selection": "#0e5a2a",
+      "keyword": "#ffffff", "string": "#6dffa0", "comment": "#2f9a52", "number": "#d7ffe2",
+      "definition": "#e9fff0", "call": "#9dffbd", "builtin": "#6dffa0", "error": "#ff5a5a", "warning": "#ffe66d"
+    }
+  },
+  "layout": { "split": "row", "parts": [
+    { "tabs": ["editor"] },
+    { "split": "column", "size": 400, "parts": [ { "tabs": ["terminal"] }, { "tabs": ["files", "changes"], "size": 220 } ] }
+  ] }
+}

@@ -63,6 +63,11 @@ pub(crate) fn trust(top: &Path, mark: &str) {
     }
 }
 
+/// Whether these very settings of the repository at `top` were allowed (`trust`).
+pub(crate) fn is_trusted(top: &Path, mark: &str) -> bool {
+    TRUSTED.lock().is_ok_and(|trusted| trusted.iter().any(|(folder, allowed)| folder == top && allowed == mark))
+}
+
 /// The settings put in front of everything git is asked, so that looking at a folder never
 /// starts a program that the folder itself names without the person having said yes.
 ///

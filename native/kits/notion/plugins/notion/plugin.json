@@ -1,0 +1,5 @@
+{
+  "name": "notion",
+  "blocks": [{ "id": "notion", "title": "Notion" }],
+  "start": ["python3", "-u", "notion.py"]
+}

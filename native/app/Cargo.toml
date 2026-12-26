@@ -10,6 +10,7 @@ text = { path = "../crates/text" }
 motion = { path = "../crates/motion" }
 syntax = { path = "../crates/syntax" }
 files = { path = "../crates/files" }
+search = { path = "../crates/search" }
 lsp = { path = "../crates/lsp" }
 config = { path = "../crates/config" }
 dock = { path = "../crates/dock" }
@@ -17,3 +18,5 @@ commands = { path = "../crates/commands" }
 plugin = { path = "../crates/plugin" }
 changes = { path = "../crates/changes" }
 term = { path = "../crates/term" }
+minimap = { path = "../crates/minimap" }
+preview = { path = "../crates/preview" }

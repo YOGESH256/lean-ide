@@ -189,6 +189,27 @@ fn is_word_letter(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// The same search for a line of text that is in no buffer: a line of a file that is not open.
+/// It is made once and used for many lines, because getting a query ready takes a moment.
+pub struct LineFinder(Needle);
+
+impl LineFinder {
+    pub fn new(query: &Query) -> Self {
+        Self(Needle::new(query))
+    }
+
+    /// The places in `line` (one line, without its line end), from left to right, as byte
+    /// offsets. They are the ones `find_all` gives for that line in a buffer.
+    pub fn places<'a>(&'a self, line: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+        let mut from = 0;
+        std::iter::from_fn(move || {
+            let place = self.0.next_in_line(line, from)?;
+            from = place.end;
+            Some(place)
+        })
+    }
+}
+
 /// Every place in the buffer where the query is found, up to `MOST_MATCHES` of them.
 pub fn find_all(buffer: &Buffer, query: &Query) -> Found {
     let needle = Needle::new(query);
@@ -574,6 +595,14 @@ mod tests {
         // the small form "k" (one byte).
         assert_eq!(places("1\u{212A} or 1k", &query("k")), [(0, 1, 4), (0, 9, 10)]);
         assert_eq!(places("1\u{212A} or 1k", &exact("k")), [(0, 9, 10)]);
+    }
+
+    #[test]
+    fn a_line_outside_a_buffer_gives_the_same_places() {
+        for (line, query) in [("Name name rename", query("name")), ("Name name rename", exact("name")), ("Name name rename", word("name")), ("aaaa", query("aa")), ("é日本é", query("É")), ("abc", query(""))] {
+            let of_line: Vec<_> = LineFinder::new(&query).places(line).map(|place| (0, place.start, place.end)).collect();
+            assert_eq!(of_line, places(line, &query), "{query:?}");
+        }
     }
 
     /// The places in one line, found the plain way: try every letter of the line in turn.

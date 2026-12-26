@@ -1,0 +1,19 @@
+{
+  "name": "Lava",
+  "look": {
+    "font": "Menlo", "size": 13, "line_height": 1.7, "ui_font": "Avenir Next", "ui_size": 12.5,
+    "gradient": ["#1a0b16", "#2b0f12"], "gradient_angle": 200,
+    "motion": { "kind": "blobs", "amount": 0.5, "speed": 1.2, "color": "#ff5e3a", "opacity": 0.9 },
+    "block_opacity": 0.55, "gap": 12, "radius": 14, "border": 1, "tabs": "pill", "cursor_trail": true, "pet": "blob",
+    "accent": "#ff8a5c",
+    "colors": {
+      "background": "#170a10", "text": "#ffe9df", "line": "#4a2530", "selection": "#6b2a2a",
+      "keyword": "#ff9d7a", "string": "#ffd27a", "comment": "#9a7480", "number": "#ffb3c7",
+      "definition": "#ffffff", "call": "#ffc9b0", "builtin": "#ff9d7a"
+    }
+  },
+  "layout": { "split": "row", "parts": [
+    { "tabs": ["files", "changes"], "size": 220 },
+    { "split": "column", "parts": [ { "tabs": ["editor"] }, { "tabs": ["terminal", "output"], "size": 180 } ] }
+  ] }
+}

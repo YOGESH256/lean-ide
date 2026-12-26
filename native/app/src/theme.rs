@@ -1,7 +1,7 @@
 //! Colours, type and spacing in one place. Every view reads these; none hard-codes its own.
 //! Values are ported from the web app's tokens (src/styles/tokens.css); the comment names the token.
 
-use config::{Appearance, CursorShape, Headers, Look, Pattern, TabStyle};
+use config::{Appearance, CursorShape, Headers, Look, Motion, Pattern, Pet, TabStyle};
 use gpui::{Global, Hsla, Rgba, SharedString, WindowAppearance, rgb, rgba};
 use std::path::PathBuf;
 
@@ -108,6 +108,16 @@ pub struct Theme {
     pub band: Hsla,
     /// Room to the left and right of the code, in pixels.
     pub margin: f32,
+
+    // ---- what moves ----
+    /// Something that moves over the whole window, and its colour (how strongly it shows is
+    /// in the colour).
+    pub motion: Option<(Motion, Hsla)>,
+    /// The cursor leaves a short fading trail, and typing throws sparks.
+    pub cursor_trail: bool,
+    pub typing_sparks: bool,
+    /// A small creature at the bottom of the window, and its colour.
+    pub pet: Option<(Pet, Hsla)>,
 }
 
 impl Global for Theme {}
@@ -239,8 +249,9 @@ impl Theme {
         // blocks lays ONE coat, the `surface`, as solid as the template says, and the blocks
         // on it add nothing. Text stays solid.
         let pattern_behind = look.pattern.as_ref().is_some_and(|pattern| !pattern.front);
+        let motion_behind = look.motion.as_ref().is_some_and(|motion| !motion.front);
         // Whether the template draws something behind the blocks.
-        let drawn_behind = theme.see_through() || look.gradient.is_some() || pattern_behind;
+        let drawn_behind = theme.see_through() || look.gradient.is_some() || pattern_behind || motion_behind;
         let layered = drawn_behind || look.block_opacity.is_some() || named_window.is_some() || pieces;
         theme.panel_sheet = theme.panel;
         if layered {
@@ -290,6 +301,18 @@ impl Theme {
         }
         theme.bands = look.bands;
         theme.margin = look.margin.unwrap_or(0.0);
+        // What moves. Its colour is the text colour unless it names one.
+        if let Some(motion) = &look.motion {
+            let colour = motion.color.map(|(r, g, b)| colour_of(r, g, b)).unwrap_or(Hsla { a: 1.0, ..theme.ink });
+            theme.motion = Some((motion.clone(), colour.opacity(motion.opacity)));
+        }
+        // The pet takes the accent colour unless it names its own.
+        theme.pet = look.pet.clone().map(|pet| {
+            let colour = pet.color.map(|(r, g, b)| colour_of(r, g, b)).unwrap_or(theme.accent);
+            (pet, colour)
+        });
+        theme.cursor_trail = look.cursor_trail.unwrap_or(false);
+        theme.typing_sparks = look.typing_sparks.unwrap_or(false);
         theme
     }
 
@@ -366,6 +389,10 @@ impl Theme {
             bands: None,
             band: rgba(0xcedcff0a).into(),
             margin: 0.0,
+            motion: None,
+            cursor_trail: false,
+            typing_sparks: false,
+            pet: None,
         }
     }
 
@@ -432,6 +459,10 @@ impl Theme {
             bands: None,
             band: rgba(0x16203a0a).into(),
             margin: 0.0,
+            motion: None,
+            cursor_trail: false,
+            typing_sparks: false,
+            pet: None,
         }
     }
 }
@@ -693,5 +724,22 @@ mod tests {
         assert!((named.panel.a - 0.35).abs() < 0.01);
         // Whatever shows through, the solid colour is kept for what needs one.
         assert_eq!((named.panel_sheet.a, named.panel_sheet), (1.0, colour_of(0xff, 0, 0)));
+    }
+
+    #[test]
+    fn what_moves_reaches_the_theme_and_what_moves_behind_the_blocks_is_seen() {
+        let plain = themed(&Look::default());
+        assert!(plain.motion.is_none() && !plain.cursor_trail && !plain.typing_sparks);
+        let stars = |front, color| config::Motion { kind: config::MotionKind::Stars, amount: 0.5, speed: 1.0, color, opacity: 0.5, front };
+        // Behind the blocks: they are clear, so that it is seen. Its colour is the text's.
+        let behind = themed(&Look { motion: Some(stars(false, None)), cursor_trail: Some(true), typing_sparks: Some(true), ..Look::default() });
+        assert_eq!((behind.surface.a, behind.bg.a), (0.0, 0.0));
+        let (_, colour) = behind.motion.clone().unwrap();
+        assert_eq!((colour.h, colour.l, colour.a), (behind.ink.h, behind.ink.l, 0.5));
+        assert!(behind.cursor_trail && behind.typing_sparks);
+        // In front of everything: the blocks stay as built in, and a named colour is taken.
+        let in_front = themed(&Look { motion: Some(stars(true, Some((255, 0, 0)))), ..Look::default() });
+        assert_eq!((in_front.bg.a, in_front.panel.a), (1.0, 1.0));
+        assert_eq!(in_front.motion.unwrap().1, colour_of(255, 0, 0).opacity(0.5));
     }
 }

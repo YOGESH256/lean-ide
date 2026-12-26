@@ -1,0 +1,17 @@
+{
+  "name": "Notion",
+  "layout": {
+    "split": "row",
+    "parts": [
+      { "tabs": ["files", "changes"], "size": 240 },
+      {
+        "split": "column",
+        "parts": [
+          { "tabs": ["editor"] },
+          { "tabs": ["output", "terminal"], "size": 200 }
+        ]
+      },
+      { "tabs": ["notion"], "size": 340 }
+    ]
+  }
+}

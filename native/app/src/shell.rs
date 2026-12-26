@@ -13,6 +13,7 @@
 
 use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, ProgramBlock, StatusItem, TERMINAL, TerminalBlock, Tone};
 use crate::blocks::{CHANGES, ChangesBlock};
+use crate::blocks::{DOCS, HISTORY, LOOK, MINIMAP, NOTES, OPEN_FILES, OUTLINE, PREVIEW, PROBLEMS, SEARCH, ViewBlock};
 use crate::changes::ChangesArea;
 use crate::editor_area::EditorArea;
 use crate::floating::Floats;
@@ -33,8 +34,8 @@ use crate::{Quit, backdrop};
 use config::{Choice, DEFAULT_FILE, Headers, TabStyle, Template};
 use dock::{Axis, Kind, Node, Side};
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, PromptButton, PromptLevel, Focusable, FontWeight, ImgResourceLoader, Resource, SharedString, Subscription, Window, WindowBackgroundAppearance, div, prelude::*, px,
-    relative,
+    AnyElement, Context, DragMoveEvent, EmptyView, Entity, FocusHandle, PromptButton, PromptLevel, Focusable, FontWeight, ImgResourceLoader, Resource, SharedString, Subscription, Window,
+    WindowBackgroundAppearance, deferred, div, prelude::*, px, relative,
 };
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -144,6 +145,10 @@ pub struct Shell {
     message: Option<Message>,
     /// Quit was refused once because of unsaved work; asking again soon goes through.
     quit_armed: Option<Instant>,
+    /// A line between two blocks was dragged, or the look was changed by hand, and that is
+    /// not in the template's file yet. It is written once the drag is over, not at every step
+    /// of it.
+    resized: bool,
     /// Holds the keyboard when no block wants it.
     focus: FocusHandle,
     window_title: String,
@@ -189,6 +194,12 @@ impl Shell {
                 }
                 Note::CommandDone => cx.defer(|cx| crate::menus::with_shell(cx, |shell, window, cx| shell.hand_on(Command::ProgramEnded, window, cx))),
                 _ => {}
+            }),
+            // A block asks for a change to the look. Afterwards, for the same reason: the block
+            // can be in a window of its own, and the look is applied to the main one.
+            cx.subscribe(&hub::hub(cx), |_, _, hub::ChangeLook(change): &hub::ChangeLook, cx| {
+                let change = change.clone();
+                cx.defer(move |cx| crate::menus::with_shell(cx, move |shell, window, cx| shell.change_look(&change, window, cx)));
             }),
         ];
         let quiet = cx.new(Quiet::new);
@@ -290,11 +301,32 @@ impl Shell {
         blocks.push(editor);
         blocks.push(Rc::new(OutputBlock(cx.new(OutputArea::new))));
         blocks.push(Rc::new(TerminalBlock(cx.new(|cx| TerminalArea::new(root.clone(), cx)))));
+        // More shells, for a window that is mostly or only terminals: "terminal-2" and so on.
+        // Each starts its shell when it is first on screen, so those nobody shows cost nothing.
+        for number in 2..=MORE_TERMINALS + 1 {
+            let area = cx.new(|cx| TerminalArea::new(root.clone(), cx));
+            blocks.push(Rc::new(ProgramBlock { id: format!("{TERMINAL}-{number}"), title: format!("Terminal {number}"), area }));
+        }
+        // More blocks of the shell's own, one line each: its name for templates, its title,
+        // where it goes when the Blocks menu puts it on screen, and its view. None of them
+        // is on screen unless the template names it.
+        blocks.push(Rc::new(ViewBlock { id: SEARCH, title: "Search", homes: &[(FILES, Side::Center, None), (EDITOR, Side::Left, Some(280.0))], view: cx.new(|cx| crate::search::SearchArea::new(root.clone(), area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: OUTLINE, title: "Outline", homes: &[(EDITOR, Side::Right, Some(240.0))], view: cx.new(|cx| crate::outline::OutlineArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: PROBLEMS, title: "Problems", homes: &[(OUTPUT, Side::Center, None), (EDITOR, Side::Bottom, Some(200.0))], view: cx.new(|cx| crate::problems::ProblemsArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: MINIMAP, title: "Minimap", homes: &[(EDITOR, Side::Right, Some(120.0))], view: cx.new(|cx| crate::minimap::MinimapArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: PREVIEW, title: "Preview", homes: &[(EDITOR, Side::Right, None)], view: cx.new(|cx| crate::preview::PreviewArea::new(area.clone(), window, cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: DOCS, title: "Docs", homes: &[(OUTPUT, Side::Center, None), (EDITOR, Side::Bottom, Some(200.0))], view: cx.new(|cx| crate::docs::DocsArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: HISTORY, title: "History", homes: &[(CHANGES, Side::Center, None), (FILES, Side::Center, None), (EDITOR, Side::Left, Some(280.0))], view: cx.new(|cx| crate::history::HistoryArea::new(&area, window, cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: NOTES, title: "Notes", homes: &[(EDITOR, Side::Right, Some(300.0))], view: cx.new(|cx| crate::notes::NotesArea::new(root.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: OPEN_FILES, title: "Open files", homes: &[(FILES, Side::Top, Some(160.0)), (EDITOR, Side::Left, Some(220.0))], view: cx.new(|cx| crate::open_files::OpenFilesArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: LOOK, title: "Look", homes: &[(EDITOR, Side::Right, Some(300.0))], view: { let shell = cx.weak_entity(); cx.new(|cx| crate::look_block::LookArea::new(shell, cx)) } }));
 
         // Blocks from plugins: the user's own (~/.lean/plugins), then those the kit brings.
         // Each plugin has one program; it is started when one of its blocks is on screen.
         let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string(), TERMINAL.to_string()];
         taken.push(CHANGES.to_string());
+        taken.extend((2..=MORE_TERMINALS + 1).map(|number| format!("{TERMINAL}-{number}")));
+        taken.extend([SEARCH, OUTLINE, PROBLEMS, MINIMAP, PREVIEW, DOCS, HISTORY, NOTES, OPEN_FILES, LOOK].map(String::from));
         let mut plugin_problems = Vec::new();
         // Blocks that each run one program in a terminal of its own, as the template says.
         // The program starts when its block is first on screen.
@@ -380,6 +412,27 @@ impl Shell {
             }
         })
         .detach();
+        // What moves over the window is drawn anew about thirty times a second, for as long as
+        // the look has something that moves and one of the app's windows is the one being
+        // worked in (this one, or a block's own window): a window nobody looks at must not
+        // keep the computer busy. Every window of the app is drawn, so that a block in a
+        // window of its own moves along.
+        cx.spawn_in(window, async move |shell, cx| {
+            loop {
+                cx.background_executor().timer(MOTION_STEP).await;
+                let alive = shell.update_in(cx, |shell, window, cx| {
+                    let theme = cx.global::<Theme>();
+                    let moves = theme.motion.is_some() || theme.pet.is_some();
+                    if moves && (window.is_window_active() || shell.floats.any_active(cx)) {
+                        cx.refresh_windows();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         // The red close button asks first, like Cmd+Q. One window is the whole app, so a close
         // that goes through also quits (which stops the language servers).
@@ -393,7 +446,7 @@ impl Shell {
         });
         // A shell that goes away (another kit takes the window) takes its floating windows along.
         cx.on_release(|shell, cx| shell.close_floats(cx)).detach();
-        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
         if config::kit_of(&shell.choice).is_some() {
             shell.on_allowed = Some(shell.template.on.clone());
         }
@@ -465,6 +518,43 @@ impl Shell {
         cx.notify();
     }
 
+    /// Changes the template's look the way a block asks for it (see `hub::ChangeLook`). It
+    /// shows at once and is written into the file a moment later, like sizes that were
+    /// dragged, so that a slider on its way does not write the file at every step.
+    fn change_look(&mut self, change: &config::LookChange, window: &mut Window, cx: &mut Context<Self>) {
+        // As in `dropped`: read an edit to the file first, then change and save. But a file
+        // that looked broken or gone a moment ago is left to the look twice a second: a slider
+        // asks again within milliseconds, too soon to tell a mistake from a file that is
+        // being saved right now.
+        if !self.template_in_doubt && !self.kit_gone {
+            self.reload_template_if_changed(window, cx);
+        }
+        // The file is the truth. What could not be written into it is not shown either.
+        if self.template_file_is_broken || self.template_in_doubt || self.kit_gone {
+            self.show("Look not changed: the template file has a mistake or is being changed; fix the file first", true, cx);
+            return;
+        }
+        // Whatever stood in the way of an earlier change is gone.
+        if self.message.as_ref().is_some_and(|message| message.text.starts_with("Look not changed")) {
+            self.message = None;
+            cx.notify();
+        }
+        let said = skipped_settings(&self.template);
+        match self.template.change_look(change) {
+            Ok(true) => {
+                // The change may have put right a setting the status bar complains about.
+                let to_say = skipped_settings(&self.template);
+                if to_say != said {
+                    self.message = to_say.map(|text| Message { text, is_error: true });
+                }
+                self.resized = true;
+                self.apply_look(window, cx);
+            }
+            Ok(false) => {}
+            Err(why) => self.show(format!("Look not changed: {why}"), true, cx),
+        }
+    }
+
     /// The template's picture as a file that can be shown, or the reason it cannot be. None
     /// when the template names no picture.
     fn picture(&self) -> Option<Result<PathBuf, String>> {
@@ -498,8 +588,25 @@ impl Shell {
     /// Template menu in step with the files in the templates folder.
     fn look_at_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_template_if_changed(window, cx);
+        // Sizes that were dragged (and a look that was changed by hand) are written down once
+        // the pointer has let go.
+        if !cx.has_active_drag() {
+            self.save_what_waits(cx);
+        }
         self.follow_picture(window, cx);
         self.refresh_choices(cx);
+    }
+
+    /// Writes the template's file now if a change is waiting to be written: sizes that were
+    /// dragged, a look changed in the Look block. Such changes wait a moment so that a drag
+    /// does not write the file at every step; but before the template is swapped for another,
+    /// and before the app is gone, they must be on disk, or they are lost (or worse, the next
+    /// template is written under their flag).
+    fn save_what_waits(&mut self, cx: &mut Context<Self>) {
+        if self.resized {
+            self.resized = false;
+            self.save_template(cx);
+        }
     }
 
     /// Reads the template file again if it changed on disk since the shell last looked.
@@ -685,6 +792,9 @@ impl Shell {
         if choice == self.choice && !self.template_file_is_broken && self.template.programs == self.programs {
             return;
         }
+        // What was changed in the template in use and not written yet is written before
+        // another takes its place.
+        self.save_what_waits(cx);
         let Some(user_dir) = self.user_dir.clone() else { return };
         let (dir, file) = config::template_place(&user_dir, choice);
         // Only a template that comes inside the program may be without a file.
@@ -888,30 +998,31 @@ impl Shell {
         self.template_stamp = file_stamp(Some(&dir), &self.template_file);
     }
 
-    /// Draws one node of the layout: a split draws its parts in a row or a column with a
-    /// hairline between them; a group draws its header and the block that is in front.
-    fn draw_node(&self, node: &Node, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+    /// Draws one node of the layout: a split draws its parts in a row or a column with a line
+    /// between them (or room, when the blocks are pieces); a group draws its header and the
+    /// block that is in front. `path` is the way down to this node from the top: which part
+    /// was taken at each split. `can_resize` says whether the lines can be dragged.
+    fn draw_node(&self, node: &Node, path: &mut Vec<usize>, can_resize: bool, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         match &node.kind {
             Kind::Tabs { blocks, active } => self.draw_group(blocks, *active, theme, cx),
             Kind::Split { axis, parts } => {
                 let row = *axis == Axis::Row;
                 // If every part has a fixed size, the last one takes what is left over.
                 let any_flexible = parts.iter().any(|p| p.size.is_none());
-                // Between the parts: a hairline, or room when the template makes pieces of
-                // the blocks (what is behind them shows in it).
-                let mut split = div().size_full().flex().gap(px(theme.gap));
+                let mut split = div().size_full().flex();
                 split = if row { split.flex_row() } else { split.flex_col() };
                 for (i, part) in parts.iter().enumerate() {
-                    if i > 0 && theme.gap <= 0.0 {
-                        let line = div().flex_none().bg(theme.line);
-                        split = split.child(if row { line.w(px(1.)).h_full() } else { line.h(px(1.)).w_full() });
+                    if i > 0 {
+                        split = split.child(self.draw_line(path, i - 1, row, can_resize, theme));
                     }
                     let is_last = i + 1 == parts.len();
                     let fixed = part.size.filter(|_| any_flexible || !is_last);
+                    path.push(i);
                     // What a part holds is cut to its place. Not where the blocks are pieces with
                     // room between them: there a piece cuts what it holds itself, and its
                     // shadow lies outside its place, in that room.
-                    let slot = div().when(theme.gap <= 0.0, |slot| slot.overflow_hidden()).child(self.draw_node(part, theme, cx));
+                    let slot = div().when(theme.gap <= 0.0, |slot| slot.overflow_hidden()).child(self.draw_node(part, path, can_resize, theme, cx));
+                    path.pop();
                     split = split.child(match (row, fixed) {
                         (true, Some(width)) => slot.w(px(width)).h_full().flex_none(),
                         (true, None) => slot.flex_1().min_w_0().h_full(),
@@ -919,8 +1030,72 @@ impl Shell {
                         (false, None) => slot.flex_1().min_h_0().w_full(),
                     });
                 }
-                split.into_any_element()
+                // While one of this split's lines is dragged, every move of the pointer says
+                // where the line should be: how far along the split, and how long the split
+                // is. (The toolkit tells every split of every such move; each answers only
+                // for its own lines.)
+                let (here, between) = (path.clone(), line_thickness(theme));
+                split
+                    .on_drag_move(cx.listener(move |shell, moved: &DragMoveEvent<DraggedLine>, _, cx| {
+                        let line = moved.drag(cx).clone();
+                        if line.path != here {
+                            return;
+                        }
+                        let (pointer, length) = if row {
+                            (moved.event.position.x - moved.bounds.left(), moved.bounds.size.width)
+                        } else {
+                            (moved.event.position.y - moved.bounds.top(), moved.bounds.size.height)
+                        };
+                        shell.line_dragged(&line, f32::from(pointer), f32::from(length), between, cx);
+                    }))
+                    .into_any_element()
             }
+        }
+    }
+
+    /// What lies between two parts of a split: a hairline, or the room between two pieces.
+    /// Dragging it makes one part larger and the other smaller. `index` is the part before it.
+    fn draw_line(&self, path: &[usize], index: usize, row: bool, can_resize: bool, theme: &Theme) -> AnyElement {
+        let pieces = theme.gap > 0.0;
+        let thickness = line_thickness(theme);
+        let line = div().flex_none().relative();
+        let line = if row { line.w(px(thickness)).h_full() } else { line.h(px(thickness)).w_full() };
+        // Between pieces the room itself is the line, and what is behind the blocks shows in
+        // it; elsewhere it is a hairline.
+        let line = line.when(!pieces, |line| line.bg(theme.line));
+        if !can_resize {
+            return line.into_any_element();
+        }
+        let name = SharedString::from(format!("line-{}-{index}", path.iter().map(usize::to_string).collect::<Vec<_>>().join("-")));
+        // What takes the pointer: the room between two pieces as it is; around a hairline a
+        // strip a few pixels to either side, because one pixel cannot be caught.
+        let reach = if pieces { 0.0 } else { LINE_REACH };
+        let handle = div().id(name.clone()).group(name.clone()).absolute().occlude().flex().items_center().justify_center();
+        let handle = if row {
+            handle.top_0().bottom_0().left(px(-reach)).right(px(-reach)).cursor_col_resize()
+        } else {
+            handle.left_0().right_0().top(px(-reach)).bottom(px(-reach)).cursor_row_resize()
+        };
+        // A slim bar in the accent colour shows while the pointer is on the handle: here is
+        // something to drag.
+        let bar = div().bg(theme.accent).opacity(0.).group_hover(name, |bar| bar.opacity(1.));
+        let bar = if row { bar.w(px(2.)).h_full() } else { bar.h(px(2.)).w_full() };
+        let dragged = DraggedLine { path: path.to_vec(), index };
+        let handle = handle.child(bar).on_drag(dragged, |_, _, _, cx| cx.new(|_| EmptyView));
+        // The handle is drawn after everything else: the strip around a hairline reaches
+        // over the blocks on both sides, and would lie under the one drawn after it.
+        line.child(deferred(handle)).into_any_element()
+    }
+
+    /// A line between two parts was dragged to `pointer`, in pixels from the start of its
+    /// split, which is `length` long. The two parts beside it get their new sizes at once;
+    /// the template's file is written when the drag is over (see `look_at_templates`).
+    fn line_dragged(&mut self, line: &DraggedLine, pointer: f32, length: f32, between: f32, cx: &mut Context<Self>) {
+        let Some(sizes) = self.template.layout.sizes_at(&line.path) else { return };
+        let after = dock::drag_line(&sizes, line.index, pointer, length, between);
+        if after != sizes && self.template.layout.set_sizes_at(&line.path, &after) {
+            self.resized = true;
+            cx.notify();
         }
     }
 
@@ -1038,6 +1213,11 @@ impl Shell {
         self.message = None;
         self.quit_armed = None;
         let mut taken = false;
+        // Finding in all files brings its block along: there is nothing else it could be asked
+        // of. Only in a window that is about files; a to-do list stays a to-do list.
+        if command == Command::FindInFiles && (self.template.shows(EDITOR) || self.template.shows(FILES)) {
+            self.bring_in(SEARCH, cx);
+        }
         // Only blocks that are on screen are offered a command: a hidden editor must not open
         // a file nobody can see. A block in a window of its own is offered it in that window.
         for block in self.shown().cloned().collect::<Vec<_>>() {
@@ -1090,8 +1270,10 @@ impl Shell {
             self.show(QUIT_HINT, false, cx);
             return false;
         }
-        // Where the floating windows are is written down before the app is gone.
+        // Where the floating windows are is written down before the app is gone, and so is a
+        // change to the template that was still waiting to be written.
         self.save_float_places(cx);
+        self.save_what_waits(cx);
         true
     }
 
@@ -1202,7 +1384,11 @@ impl Render for Shell {
         // do not exist here are skipped for drawing only; they stay in the template.
         let mut visible = self.template.layout.clone();
         visible.retain(|id| self.block(id).is_some());
-        let arrangement = visible.root.as_ref().map(|root| self.draw_node(root, theme, cx));
+        // The lines between blocks can be dragged when what is drawn is the template's own
+        // arrangement: then a line drawn here is the same line there. (With a block left out
+        // for drawing, the two differ, and a drag could resize the wrong part.)
+        let can_resize = visible == self.template.layout;
+        let arrangement = visible.root.as_ref().map(|root| self.draw_node(root, &mut Vec::new(), can_resize, theme, cx));
         // The blocks keep the template's room around them as well as between them, and sit
         // in the middle when it says how wide they may be together (a page on a desk).
         let blocks = div().h_full().flex_1().min_w_0().p(px(theme.gap)).when_some(theme.max_width, |blocks, width| blocks.max_w(px(width))).children(arrangement);
@@ -1220,14 +1406,41 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .bg(theme.window)
-            .children(backdrop::behind(theme))
+            .children(backdrop::behind(theme, backdrop::seconds(cx)))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::quit))
             .child(self.title_bar(theme, cx))
             .child(div().flex_1().min_h_0().flex().flex_row().justify_center().child(blocks))
             .when(with_status_bar, |window| window.child(self.status_bar(theme, cx)))
-            .children(backdrop::in_front(theme))
+            // The pet stands on the status bar when there is one, else on the window's edge.
+            .children(backdrop::in_front(theme, backdrop::seconds(cx), Some(if with_status_bar { theme.status_height } else { 0.0 })))
     }
+}
+
+/// A line between two parts of a split while it is dragged: the way down to the split from
+/// the top of the arrangement, and which of its parts the line comes after.
+#[derive(Clone, Debug, PartialEq)]
+struct DraggedLine {
+    path: Vec<usize>,
+    index: usize,
+}
+
+/// How many shells there are besides the first: "terminal-2" to "terminal-4". Enough for a
+/// window of terminals side by side; a template that wants more names programs.
+const MORE_TERMINALS: usize = 3;
+
+/// How long one picture of what moves over the window stays before the next is drawn: about
+/// thirty pictures a second. Smooth enough for rain and stars, and half the work of drawing
+/// as often as the screen could.
+const MOTION_STEP: Duration = Duration::from_millis(33);
+
+/// How far to either side of a hairline between two blocks the pointer still catches it.
+const LINE_REACH: f32 = 3.0;
+
+/// How thick what lies between two parts of a split is: the room between two pieces, or a
+/// hairline.
+fn line_thickness(theme: &Theme) -> f32 {
+    if theme.gap > 0.0 { theme.gap } else { 1.0 }
 }
 
 /// Whether a group of that many blocks shows the row with their names. A template can leave

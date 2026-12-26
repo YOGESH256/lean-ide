@@ -3,22 +3,35 @@
 mod backdrop;
 mod blocks;
 mod changes;
+mod controls;
+mod docs;
 mod editor;
 mod editor_area;
 mod find;
 mod floating;
+mod history;
 mod hub;
 mod keys;
 mod language;
+mod line_input;
+mod look_block;
 mod menus;
+mod minimap;
+mod moving;
+mod notes;
+mod open_files;
+mod outline;
 mod output;
 mod packs;
-mod line_input;
+mod pet;
 mod paths;
 mod plugin_block;
 mod plugins;
+mod preview;
+mod problems;
 mod quiet;
 mod run;
+mod search;
 mod shell;
 mod sidebar;
 mod tabs;
@@ -83,6 +96,8 @@ fn main() {
         cx.set_global(packs::PackStore(config::Packs::load(None).0));
         // The board on which blocks leave notes for each other.
         hub::init(cx);
+        // The clock for everything that moves starts now.
+        cx.set_global(backdrop::Clock(std::time::Instant::now()));
 
         // Keys and menus. The window binds the keys again when it knows its template.
         keys::bind(&[], cx);

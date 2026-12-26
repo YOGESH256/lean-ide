@@ -196,8 +196,8 @@ Floating blocks are part of the template, next to the layout:
   it: `cmd-shift-f`, `ctrl-enter`, `f5`. The template's keys come on top of the built-in ones
   and win over them. A key that types or moves in text needs `cmd`, `ctrl` or `alt` in front.
 - A command's name is either one of the shell's own (`save`, `close_tab`, `next_tab`,
-  `prev_tab`, `new_file`, `open_file`, `find`, `replace`, `find_next`, `find_previous`, `stop`,
-  `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
+  `prev_tab`, `new_file`, `open_file`, `find`, `replace`, `find_next`, `find_previous`,
+  `find_in_files`, `stop`, `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
   a pack defines). So one key does the right thing in every language.
 - `on`: when something happens, run these commands of the pack, one after the other and out of
   sight; only a failure is reported, and it stops the rest. Today the one event is `save`
@@ -281,6 +281,38 @@ listings used to be printed on; the bands belong to the lines and scroll with th
 colour is `colors.band`. `margin` is room to the left and right of the code, in pixels; a narrow editor gets less, at
 most a quarter of its width on each side, so that the code is never squeezed out.
 
+**What moves.** `motion` puts something that moves over the whole window, behind the blocks
+(which are then clear unless told otherwise, like for a pattern) or, with `"front": true`, in
+front of everything:
+
+```json
+"motion": { "kind": "stars", "amount": 0.5, "speed": 1, "color": "#ffffff", "opacity": 0.6 },
+"cursor_trail": true, "typing_sparks": true
+```
+
+- `kind` is `stars` (points of light that flicker), `rain`, `snow`, `matrix` (columns of marks
+  running down, each with a bright head and a fading tail), `blobs` (a few large soft patches
+  of colour drifting about) or `fireflies`. `amount` (0 to 1) says how much of it there is; a
+  larger window gets more, so that it looks as full. `speed` is 1 for the usual pace. `color`
+  is the text colour when left out.
+- Where each thing is follows from the time alone, nothing is remembered from one picture to
+  the next. So it costs no memory, the same moment always gives the same picture, and every
+  window of the app shows the same moment.
+- While something moves, the window is drawn anew about thirty times a second. That costs
+  power, so it happens only while the window is the one being worked in; behind other
+  windows the picture stands still.
+- `cursor_trail` lets the cursor leave a short fading trail where it came from, and
+  `typing_sparks` throws a few sparks from the cursor for every letter typed. Both draw only
+  while something is still fading.
+- `"pet": "blob"` (or `"ghost"`, or `{ "kind": "ghost", "color": "#7c5cff", "size": 2 }`)
+  puts a small creature at the bottom of the main window, in front of everything. It walks
+  to and fro on the status bar (on the window's edge when there is no bar), rests now and
+  then with its eyes shut, blinks, and looks where it is going. A blob hops and squashes as
+  it lands; a ghost floats and bobs. It takes no clicks and changes nothing: it is company.
+  Its colour is the accent colour unless it names one.
+- Not built: pictures that move (a GIF or a film behind the blocks), sound, a setting for how
+  often the picture is drawn, things that react to what is typed beyond the sparks.
+
 **More colours by name**, in `colors`: `window` (what is behind the blocks), `line` (the
 thin lines between and around blocks), `selection`, `cursor`, `band`, `error`, `warning`.
 They are used as written: a line that should be faint is given a faint colour.
@@ -295,8 +327,13 @@ can take the same window. They are in the Template menu from the first start:
 | Code editor | the default: files, editor, output and terminal |
 | Amber | an amber monitor: one colour in many strengths, the lines of the screen over everything, the terminal first |
 | Blueprint | a drawing sheet: white lines on blue, a grid behind clear blocks |
+| Console | a window of terminals and nothing else: three shells as panes of frosted glass |
 | Greenbar | a program listing: one page of striped paper on a desk, nothing else |
+| Lava | panes of dark glass over slow glowing patches of colour; the cursor leaves a trail, and a blob lives at the bottom |
+| Matrix | green on black, with columns of marks running down behind the code; typing throws sparks |
+| Midnight | a night sky: stars flicker behind clear blocks; the cursor leaves a trail, and a ghost floats along the bottom |
 | Sea Glass | panes of frosted glass, round and apart, over a picture of shallow water |
+| Studio | everything at once: files, search and history on the left with the open files under them, the editor over problems, terminal and docs, the outline and the minimap on the right |
 
 - Each is used as long as the templates folder has no file of its name. Dragging a block, or
   saving a change, writes the file there, and from then on it is the user's own: theirs to
@@ -556,6 +593,16 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | output (what the last command printed) | built |
 | terminal | built: see "The Terminal block" below |
 | changes (version control) | built: see "The Changes block" below |
+| search (find a text in every file of the project) | built: see "The Search block" below |
+| outline (the functions and classes of the file in front) | built: see "The Outline block" below |
+| problems (every mistake the language helpers found) | built: see "The Problems block" below |
+| minimap (the whole file in front, small) | built: see "The Minimap block" below |
+| preview (the file in front as it will look) | built: see "The Preview block" below |
+| docs (help for whatever the cursor is on) | built: see "The Docs block" below |
+| history (the past of the file in front) | built: see "The History block" below |
+| notes (a scratchpad that belongs to the project) | built: see "The Notes block" below |
+| open (the open files as a list) | built: see "The Open files block" below |
+| look (the look of the window, to change by hand) | built: see "The Look block" below |
 
 ### Find and replace in the editor
 
@@ -640,6 +687,10 @@ a tab beside Output.
 - A program that asks for the mouse (a tool with lists and buttons to click) is told of
   clicks and of the wheel. At the shell's prompt the mouse marks text; while a program has
   the mouse, holding Shift marks text all the same.
+- There are three more shells besides the first, named `terminal-2`, `terminal-3` and
+  `terminal-4` in a template: enough for a window of terminals side by side (the Console
+  template that comes inside the program is one). Each starts its shell when it is first on
+  screen, so those nobody shows cost nothing.
 - Not built: the right and middle mouse buttons for programs, links to click, a scrollbar, a
   blinking cursor, and a setting to make Option send "Meta" for letters too (which some
   people want for Option+B and Option+F in the shell).
@@ -674,6 +725,266 @@ What has changed in the project's git repository, as a tab beside the file tree.
   were never in question. A repository inside the repository is not looked into.
 - Limits: 2000 files, 5000 lines of one file's changes. git gets 30 seconds.
 - Not built yet: writing a commit, push and pull, discarding changes.
+
+### More blocks of the shell's own
+
+Ten more blocks are in the Blocks menu. None is on screen unless a template names it or the
+menu puts it there. Each is one view in a file of its own (`app/src/search.rs` and so on) that
+says what it adds to being a block through `BlockView` (`app/src/blocks.rs`); what they may
+ask the editor block is in `app/src/editor_area/for_blocks.rs`.
+
+The names of the shell's own blocks are taken: `editor`, `files`, `changes`, `output`,
+`terminal`, `terminal-2` to `terminal-4`, `search`, `outline`, `problems`, `minimap`,
+`preview`, `docs`, `history`, `notes`, `open` and `look`. A plugin or a template's program
+cannot use one of them for a block of its own: the plugin is not loaded (the program is left
+out) and the status bar says which name was in the way. Choose another name for it.
+
+#### The Search block (`search`)
+
+Finds a text in every file of the project.
+
+- Cmd+Shift+F (the shell's command `find_in_files`, also in the Edit menu) puts the block on
+  screen if it is not, and gives it the keyboard. If part of one line is selected in the file
+  in front, that becomes what is looked for. In a window that shows neither the editor nor the
+  file tree (a to-do list) the command does nothing.
+- "Aa" and "Word" mean what they mean in the find bar: the same code decides what a place is.
+- The search starts a quarter of a second after the typing stops, and at once on Enter or on a
+  switch. Enter with the same text searches again. It runs in the background; when something
+  else is looked for it is told to stop, and the new search does not wait for it.
+- The places are grouped by file, in the order of the file tree, with their number above
+  ("38 places in 7 files"). Each has its line's number and text, with the found part marked and
+  always in view. A click opens the file at that line; a click on a file, at its first place.
+- Limits: folders named `.git`, `node_modules`, `target`, `.venv`, `dist`, `build` and hidden
+  folders are not looked into; files over 1 MB and files that are not text (UTF-8) are skipped;
+  links are not followed; at most 20,000 files are looked at and 2,000 places listed. Whatever
+  that left out is said below the list. A line longer than 300 letters is shown cut around the
+  place.
+- The files are searched as they are on disk: text that is not saved yet is not found, and the
+  list does not follow later changes until the next search.
+- Not built: replacing in all files; choosing which files to look in, or following
+  `.gitignore`; regular expressions; going through the list with the keys; folding a file's
+  places away.
+
+#### The Outline block (`outline`)
+
+The functions, classes and other named things of the file in front, as a tree.
+
+- The names come from the file's language server. A letter in front says what each one is
+  (C class, F function, M method, and so on). What a function takes and the names it uses
+  inside are left out: some servers list every one, and the functions would drown among them.
+- A click goes to the line of the name. The entry the cursor is inside is marked and kept in
+  view.
+- It is made anew when another file comes to the front, and about a third of a second after
+  the text stops changing. While the block is not on screen it asks the server nothing.
+- Without a server, or when the server names nothing, one quiet line says so and the outline is
+  read from the text: lines that begin with `def`, `class`, `function`, `fn`, `interface`,
+  `struct`, `enum`, `impl` or `type` (also after `export`, `default`, `async`, `pub` or
+  `abstract`), with what is indented further inside what is indented less. This knows no
+  language, so a line of prose that begins with "type " is listed too.
+- Not built: folding a part of the tree, sorting by name, a box to filter the names, moving
+  through the list with the keys.
+
+#### The Problems block (`problems`)
+
+Every problem the language servers reported, for all files they reported on, not only the one
+in front.
+
+- Grouped by file. In a file the errors come first, then the warnings, then lesser remarks,
+  each with its line and the first line of its message. A click opens the file at that line.
+- The status bar says the counts ("2 errors, 1 warning"), in the colour of errors when there
+  is one. With no problem it says nothing.
+- It listens also while it is not on screen, so it is complete when it is put there. When a
+  server stops, the problems of its files go: nobody would ever take them back.
+- Which files are looked at is for each server to say. Many look only at the files that are
+  open.
+- Not built: showing only errors, the rest of a message of several lines, folding a file,
+  fixing a problem from the list, problems found by commands such as a linter.
+
+#### The Minimap block (`minimap`)
+
+The whole file in front, small. Elsewhere this is glued to the editor's edge; here it is a block
+like any other and can sit on either side, or in a window of its own.
+
+- Every line is a thin row of bars, one for each word, in the colour that text has in the
+  editor. The indent is kept, and no letters are drawn. The first 120 columns of a line are
+  shown; a tab reaches to the next fourth column.
+- A line is at most 3 pixels high, so a short file simply ends. A longer one gets lower lines,
+  down to 2 pixels. When even that is too much, several lines share a row, so the whole file is
+  always there from top to bottom. In a shared row, in every column, the colour that most of
+  the lines have there wins, and the bar is the stronger the more of the lines have text there
+  (in four steps). So a dense stretch looks dense, and a single long line is still seen, faintly.
+- A soft frame marks the part in view and glides along as the editor scrolls. It is never lower
+  than 8 pixels, or it could not be seen in a long file.
+- Marks: errors and warnings at the right edge (an error wins where a row has both), the places
+  found while the find bar is open, the selection, and the line the cursor is on.
+- A click brings the clicked line to the middle of the editor's view; dragging scrolls along with
+  the pointer, also when it leaves the block. The cursor stays where it is, and the editor in the
+  same window keeps the keyboard.
+- With no file open it says "No file is open".
+- What it costs: the bars are worked out when the text changes, and then only for the lines that
+  changed (and those below them whose colours change with it, when a comment is opened). The
+  rows are put together again when the text or the height changes, the marks when the text, the
+  problems or the search does. Scrolling works out only the frame. One picture has at most 12,000
+  bars; a denser one is drawn more coarsely. While the block is not on screen it does nothing.
+- Measured by a test in `crates/minimap/src/picture.rs` on the Mac this was written on, for a file
+  of 50,000 lines, built for use (`--release`): 53 thousandths of a second once, when the file
+  comes to the front, and about 5 after each letter typed. As built while developing: 480 and 130.
+  The painting itself was not measured.
+- A file of more than 100,000 lines or 8 MB gets bars without colours, and at most 32 of the lines
+  that share a row are looked at: 20 thousandths of a second for a million lines.
+- Not built: scrolling with the wheel over the map, showing the text under the pointer, and
+  remembering the bars of the files that are not in front (coming back to a file works them out
+  again).
+
+#### The Preview block (`preview`)
+
+The file in front as it will look, drawn natively; there is no browser in it. It shows the text
+in the editor, saved or not, a fifth of a second after the last key. The text is read in the
+background, and only while the block is on screen.
+
+- **Markdown** (`.md`, `.markdown`): headings, paragraphs, bold, italic, struck through, code in
+  a line, links, lists (bullets, numbers, tasks) nested by their indent, quotes, code between
+  fences or indented, a line across the page, tables, and pictures that are files beside the
+  Markdown file. Facts at the top of a file (between two `---`) are shown as code. Whatever is
+  half typed or not known stays as plain text; no line is left out.
+- A click on a link opens it in the system's browser, but only an `http`, `https` or `mailto`
+  address: a file can come from anywhere, and other addresses can start programs. Nothing is ever
+  fetched from the internet: for a picture there, its words are shown.
+- A picture that a Markdown text names is shown only when its file really lies inside the
+  project (inside the text's own folder, when the text is not part of the project). The name
+  is judged after its `%xx` signs were read, `..` is worked out and links are followed first:
+  a text from somewhere else must not be able to show a picture from anywhere on the disk.
+  A picture that is refused shows its words and says why.
+- **Pictures** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`, `.bmp`): the file on disk, as
+  large as it is or as the block allows, with its size in pixels. The editor cannot open most of
+  them. So the block also listens for the note that asks for a file to be opened, and shows the
+  picture until something changes in the editor.
+- **JSON** (`.json`): a tree. A click folds an object or array, and it stays folded while the
+  file is edited elsewhere. Names keep their order and numbers their digits. When the text is not
+  valid, a line says what is wrong and where, above the last tree that was valid.
+- **Tables** (`.csv`, `.tsv`): the first row as headings, columns as wide as they need up to a
+  limit, columns of numbers set to the right. The first 2,000 rows and the first 200 columns are shown, and it
+  says so when the file has more (a line with a hundred thousand fields must not freeze the
+  window).
+- Only what is in view is drawn, so a long file scrolls like a short one.
+- Reading the formats is in a crate without screen code (`crates/preview`), written here: no
+  library was added for it.
+- Not built: HTML inside Markdown, footnotes, links by reference (`[text][name]`), links to
+  another file or heading, colours in code blocks, selecting and copying text, scrolling along
+  with the editor, a table with semicolons between its fields, and a picture chosen with
+  "Open…" in the File menu (the editor refuses it without a note to other blocks).
+
+#### The Docs block (`docs`)
+
+Help for whatever the cursor is on, from the file's language server.
+
+- It is asked for about a fifth of a second after the cursor rests. The help for the place
+  before stays until the new help is in, but no longer than about a second.
+- Paragraphs are shown in the font of the window, code in the code font. Long lines wrap, and
+  the block scrolls. It is plain text: marks such as `**` are taken out, and links are shown as
+  their words.
+- When the server knows nothing it says "Nothing known about this", and it says so when the
+  file has no language helper. While the block is not on screen it asks nothing.
+- Help longer than 40,000 bytes is cut, and the block says so.
+- Not built: colours in the code, bold words, links to click, copying from the text, keeping
+  the help for one thing in place while the cursor moves on.
+
+#### The History block (`history`)
+
+Who changed the file in front, when, and what.
+
+- The file's name at the top, with how many commits changed it. Below, those commits, newest
+  first: the first line of the message, and under it the author, how long ago in plain words
+  ("3 days ago", "last year"; the full date when the pointer rests on it) and the short id.
+  The file is followed back through renames, and through a copy to the file it was copied
+  from. When it has changes that are not committed, "Not committed yet" is the first row.
+- A click on a row shows below the list what changed in this file, drawn as the Changes block
+  draws it (the same code). `×` takes it away again.
+- It follows the file in front, and looks again after a save, after a program that was run and
+  when the window comes back. It asks git only when it is drawn, so a block that nobody can
+  see asks nothing and catches up when it is seen again. One question at a time, never on the
+  window's thread; an answer about a file that is no longer in front is dropped.
+- The repository is the one the file lies in, whichever folder the window has open.
+- **Reading a history never starts a program that the folder names.** Every question goes the
+  same guarded way as those of the Changes block (`changes/src/git.rs`). `git log` can be told
+  by a repository's settings to start more programs than `git status` can: one that checks
+  signatures, one that compares files, one that turns them into text, one that shows the
+  answer page by page. Each is switched off in every call.
+- A folder whose own settings name filters is asked about first, with the same question as in
+  the Changes block. An answer given in either block counts in both, and git is asked nothing
+  until then.
+- Limits: 300 commits (it says when there are more), 5000 lines of one change. git gets 30
+  seconds; in a very large repository that can be too short, and the block then says so.
+- Not built yet: opening the file as it was, comparing two commits, the commit's other files
+  and the rest of its message, who wrote each line. A merge is not listed, also when it
+  settled a conflict in the file. A commit made in the terminal inside the window is seen at
+  the next save or when the window comes back, not at once. A file renamed outside git
+  has its history back once the rename is staged.
+
+#### The Notes block (`notes`)
+
+A scratchpad that belongs to the project.
+
+- It holds the same text view as the editor, so typing, undo, copy and paste work as there.
+- The notes are kept outside the project, so they never show up in git: in
+  `~/.lean/data/notes/`, in a file named after the project's folder and a short mark made from
+  its full path (`app-46665e97.md`). Two projects named `app` do not share notes, and the same
+  project opened again shows the same ones. With no project open the file is `no-project.md`.
+- Nobody saves them: they are written a second after the typing stops, and when the keyboard or
+  the person leaves the block, the kit is changed or the app is quit. If that fails, the status
+  bar says why, and it is tried again every five seconds. A file that cannot be read is
+  not opened as an empty page: that would wipe it.
+- When a second window wrote the same notes meanwhile, its text is copied aside
+  (`app-46665e97.kept-1.md`) before this one's is written, and the status bar says so.
+- Not built: finding in the notes (Cmd+F and Cmd+S are for the file in front of the editor);
+  more than one page; notes that move along when the project's folder is moved or renamed.
+
+#### The Open files block (`open`)
+
+The open files as a list, one row each, in the order of their tabs.
+
+- A row has the file's name, a dot when it is unsaved, and a mark when it is the one in front.
+  When two open files have the same name, as much of their folders as tells them apart stands
+  beside it in quiet text.
+- A click brings the file to the front. The × that shows under the pointer closes it, and asks
+  first about unsaved text exactly as the × on a tab does.
+- It follows the editor block as files are opened, closed and changed, and is drawn again only
+  when one of its rows is different.
+- Not built: dragging rows into another order; closing several at once; going through the list
+  with the keys.
+
+#### The Look block (`look`)
+
+Controls for the `look` of the template in use. A change shows in the whole window at once and
+is written into the template's file a moment later, once a drag is over.
+
+- The file is the truth. The block keeps no look of its own: each time it is drawn it shows
+  what the template says now, also after the file was edited by hand or another template was
+  chosen. A setting the file does not have shows what the theme uses, fainter; the × beside a
+  setting the file has takes it out again.
+- Colours: a square and its `#rrggbb` for the accent and every colour a template can name. A
+  click opens three sliders (hue, how strong, how light) and a line to type the code.
+- Also: fonts (a list to narrow by typing; for code, the fonts whose letters all have the same
+  width come first), sizes, the blocks as pieces, tabs and bars, the editor, dark or light,
+  glass, a gradient, a pattern. What belongs to a gradient or a pattern shows only with one.
+- Shuffle makes up a whole look: a hue and a dark or light ground by chance, the other colours
+  worked out from them so that they can be read, and one of a few sets of the other settings.
+  Fonts, sizes and which bars there are stay; a picture and glass go, because nobody can say
+  what could be read over them. Undo shuffle goes back one shuffle at a time, until the file
+  is edited by hand or another template is chosen. Reset takes the whole look out of the file,
+  after asking once.
+- While the text cannot be told from the background, the block draws itself in black or white,
+  so that the way back can be seen.
+- How it works: the block asks with a note on the hub (`ChangeLook`), and the shell makes the
+  change (`change_look` in `shell.rs`). One setting is changed in the file's own JSON
+  (`crates/config/src/template/change.rs`), so what this version does not understand stays. A
+  value that is not allowed changes nothing. A file with a mistake is not written over, and
+  the look does not change until it is fixed.
+- The sliders, ticks and lists are in `app/src/controls.rs`, for any block to use.
+
+Not built: controls for the picture (`image`, `image_opacity`); undo for anything but a shuffle;
+saving the look as a new template. A font the system does not list (Courier, on a Mac) can be
+named in the file but not picked here.
 
 ## Where things live
 
@@ -889,6 +1200,52 @@ It is the first kit to use a drawing and a click with its place in it. It met th
 as the other two, and one of its own: the picture moves because the plugin sends it anew eight
 times a second, all of it. A way to move one mark of a drawing would be lighter.
 
+## The Notion kit
+
+Tasks next to the code they are about. It lives in `kits/notion/`:
+
+```
+notion/
+  kit.json
+  README.md              how to set it up
+  template.json          files, editor and output as in the code editor; the tasks on the right
+  plugins/notion/
+    plugin.json          one block, "notion"; started with: python3 -u notion.py
+    notion.py            the program (Python, nothing to install)
+```
+
+- **The block shows one Notion database as a list**: how many tasks there are, a line to filter
+  them by title, "Look again", and the tasks. Each has its title, a checkbox when the database
+  has one, and its status and date in quiet text.
+- **A tick is shown when Notion has said yes**, not before. If Notion refuses, the box stays as
+  it was and the block says why. If no answer came, it says that the tick may or may not have
+  been saved. Which property a tick changes is written above the list.
+- A click on a title opens the page in the browser. Only `https` addresses of notion.so and
+  notion.site are opened. Notion's answers name app.notion.com since July 2026; such a page is
+  opened by its id at notion.so.
+- Up to 500 tasks are read, a hundred to a request, and the block says when there are more. A
+  request gets 15 seconds and runs beside the reading of messages, so the block never waits
+  for it. An answer to an older look is dropped.
+
+How the secret is kept out of the window:
+
+- The token is read from the environment (`NOTION_TOKEN`) or from the file `token` in the
+  plugin's data folder. The block never asks for it: a line to type in would be a place to
+  paste a secret into. When something is missing, the block says step by step where to put it.
+- It is sent to the API's address only, over `https`; plain `http` is taken for a server on the
+  same machine alone. A redirect is not followed, because the token would go along.
+- Mistakes are told in the plugin's own words, never in Python's, which can hold the request.
+  Every line for the window is looked through for the token once more before it is written.
+- The browser is started without the token in its environment.
+- This guards the window, not the file: any program running as you can read it (see Safety).
+
+It met one wall of its own: a plugin can open a file in the editor but not an address in the
+browser, so it starts the system's `open` (`xdg-open` on Linux) itself. And a checkbox takes a
+click anywhere on its label as a tick, so the title is an item beside a checkbox without one.
+
+Not in this kit: making tasks, changing a status or a date, several databases, following changes
+by itself, signing in to Notion through the browser.
+
 ## Not in this design
 
 - Tickets and agents. They come later and need only what is already here: a terminal block,
@@ -929,8 +1286,12 @@ that matter, and is tried by hand before the next begins.
    **Done** (`app/src/blocks.rs` is the list of questions the shell asks a block; `app/src/hub.rs`
    is the board where blocks leave notes for each other).
 3. Layout: drag blocks between areas, tabs, splits; the arrangement is saved in the template.
-   **Done**, except: the lines between blocks cannot be dragged to resize yet (sizes come from
-   the template), and floating windows are step 9. Drag a block by its name; while dragging,
+   **Done** (floating windows are step 9). The line between two blocks can be dragged to
+   make one larger and the other smaller: only those two change, neither goes below 80
+   pixels, and the new sizes are written into the template when the pointer lets go. Between
+   pieces the room itself is the line; around a hairline a few pixels to either side catch
+   the pointer. (Lines cannot be dragged while a block the template names is missing, since
+   the arrangement drawn is then not the one in the file.) Drag a block by its name; while dragging,
    each group lights up where the block would land (left, right, top, bottom, or the middle
    for "become a tab here"). The arrangement is kept in `~/.lean/templates/default.json`.
 4. Look: colours, fonts and background from the template; changes apply at once; switch templates

@@ -13,7 +13,7 @@ use crate::shell::Shell;
 use crate::sidebar::Sidebar;
 use crate::terminal::TerminalArea;
 use dock::Side;
-use gpui::{AnyView, App, Context, Entity, Subscription, Window};
+use gpui::{AnyView, App, Context, Entity, Render, Subscription, Window};
 use std::path::PathBuf;
 
 /// A command from a key or a menu, offered to the blocks in turn.
@@ -31,6 +31,8 @@ pub enum Command {
     /// Go to the next or the previous place where the text of the find bar is found.
     FindNext,
     FindPrevious,
+    /// Look for a text in every file of the project.
+    FindInFiles,
     /// Stop the program that is running.
     Stop,
     /// A command of the language in front, by its name in the pack: "run", "format".
@@ -132,6 +134,81 @@ pub const EDITOR: &str = "editor";
 pub const OUTPUT: &str = "output";
 pub const CHANGES: &str = "changes";
 pub const TERMINAL: &str = "terminal";
+// More blocks of the shell's own. None is on screen unless a template names it or the Blocks
+// menu puts it there.
+pub const SEARCH: &str = "search";
+pub const OUTLINE: &str = "outline";
+pub const PROBLEMS: &str = "problems";
+pub const MINIMAP: &str = "minimap";
+pub const PREVIEW: &str = "preview";
+pub const DOCS: &str = "docs";
+pub const HISTORY: &str = "history";
+pub const NOTES: &str = "notes";
+pub const OPEN_FILES: &str = "open";
+pub const LOOK: &str = "look";
+
+/// What a view can add to being a block, beyond drawing itself. Every answer has a default, so
+/// a view says only what it needs to. `ViewBlock` turns any such view into a block.
+pub trait BlockView: Render + Sized + 'static {
+    /// Its entries for the status bar, left to right.
+    fn status(&self, _cx: &App) -> Vec<StatusItem> {
+        Vec::new()
+    }
+    /// Offers a command. Returns true when the view took it.
+    fn command(&mut self, _command: &Command, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        false
+    }
+    /// Takes the keyboard.
+    fn focus_now(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// The block is on screen now (maybe for the first time): what it needs to have something
+    /// to show may start.
+    fn woke(&mut self, _cx: &mut Context<Self>) {}
+    /// The user has come back to the floating window the block is in: what it shows of the
+    /// world outside may have changed meanwhile.
+    fn came_back(&mut self, _cx: &mut Context<Self>) {}
+}
+
+/// A block that is one view: its name for templates, its title, where it goes when it is put
+/// into an arrangement that does not have it (see `Block::homes`), and the view.
+pub struct ViewBlock<V> {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub homes: &'static [(&'static str, Side, Option<f32>)],
+    pub view: Entity<V>,
+}
+
+impl<V: BlockView> Block for ViewBlock<V> {
+    fn id(&self) -> &str {
+        self.id
+    }
+    fn title(&self) -> &str {
+        self.title
+    }
+    fn view(&self) -> AnyView {
+        self.view.clone().into()
+    }
+    fn homes(&self) -> Vec<(&'static str, Side, Option<f32>)> {
+        self.homes.to_vec()
+    }
+    fn status(&self, cx: &App) -> Vec<StatusItem> {
+        self.view.read(cx).status(cx)
+    }
+    fn command(&self, command: Command, window: &mut Window, cx: &mut App) -> bool {
+        self.view.update(cx, |view, cx| view.command(&command, window, cx))
+    }
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.view.update(cx, |view, cx| view.focus_now(window, cx));
+    }
+    fn wake(&self, cx: &mut App) {
+        self.view.update(cx, |view, cx| view.woke(cx));
+    }
+    fn came_back(&self, cx: &mut App) {
+        self.view.update(cx, |view, cx| view.came_back(cx));
+    }
+    fn watch(&self, cx: &mut Context<Shell>) -> Subscription {
+        cx.observe(&self.view, |_, _, cx| cx.notify())
+    }
+}
 
 /// The file tree.
 pub struct FilesBlock(pub Entity<Sidebar>);

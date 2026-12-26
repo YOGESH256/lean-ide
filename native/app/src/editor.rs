@@ -33,6 +33,11 @@ actions!(
     ]
 );
 
+// What other blocks and effects need from the text view, each in a file of its own (see there).
+mod for_language;
+pub mod for_minimap;
+mod for_motion;
+
 /// Sent when the text or the cursor changes, so the window around the editor can update.
 /// A problem reported for a stretch of text, for example by the language server.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +103,8 @@ pub struct EditorView {
     /// The language of this file, from its name. None means plain text.
     pack: Option<Arc<Pack>>,
     diagnostics: Vec<Diagnostic>,
+    /// Counts up whenever they are replaced, so that the minimap knows when to look again.
+    diagnostics_version: u64,
     focus: FocusHandle,
     /// Vertical scroll offset in pixels.
     scroll_y: f32,
@@ -128,6 +135,8 @@ pub struct EditorView {
     caret_drawn: Option<(f32, f32)>,
     /// When the caret was last painted, so the glide runs on time, not on frame count.
     caret_time: Option<Instant>,
+    /// What moves in the text when the template asks for it: the cursor's trail, sparks.
+    motion: for_motion::Moving,
     /// The file on disk as this editor last read or wrote it: when it was changed and how
     /// long it is. Something else there later means another program changed the file.
     disk: Option<(SystemTime, u64)>,
@@ -158,6 +167,7 @@ impl EditorView {
             pack: pack_for(path.as_deref(), cx),
             path,
             diagnostics: Vec::new(),
+            diagnostics_version: 0,
             focus: cx.focus_handle(),
             scroll_y: 0.0,
             scroll_line_h: Self::line_h(cx),
@@ -174,6 +184,7 @@ impl EditorView {
             dragging: false,
             caret_drawn: None,
             caret_time: None,
+            motion: Default::default(),
             disk,
             disk_seen_once: None,
             search: None,
@@ -229,6 +240,7 @@ impl EditorView {
     /// Replaces the problems shown in this editor (drawn as squiggles under their ranges).
     pub fn set_diagnostics(&mut self, items: Vec<Diagnostic>, cx: &mut Context<Self>) {
         self.diagnostics = items;
+        self.diagnostics_version += 1;
         cx.notify();
     }
 
@@ -842,6 +854,10 @@ impl EntityInputHandler for EditorView {
     fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         let range = r.map(|r| self.range_from_utf16(&r)).or(self.marked.clone());
         self.replace(range, text, cx);
+        // A letter was typed: sparks, when the template asks for them.
+        if cx.global::<Theme>().typing_sparks {
+            self.motion.typed();
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1215,7 +1231,7 @@ impl Element for EditorElement {
                     Some(f32::from(line.x_for_index(next) - line.x_for_index(head.col)))
                 });
                 let wide = under.filter(|width| *width >= 1.0).unwrap_or(letter_w);
-                window.with_content_mask(Some(text_mask), |window| {
+                window.with_content_mask(Some(text_mask.clone()), |window| {
                     let p = point(text_left + px(x), bounds.top() + px(y - scroll_y));
                     let (place, colour) = cursor_mark(cursor_shape, wide, lh, caret_c);
                     window.paint_quad(fill(Bounds::new(p + point(px(place.0), px(place.1)), size(px(place.2), px(place.3))), colour));
@@ -1223,7 +1239,32 @@ impl Element for EditorElement {
             }
         }
 
+        // What moves, when the template asks for it: the trail the cursor leaves and the
+        // sparks of typing. Both are worked out in `for_motion.rs` from where the cursor is
+        // painted right now; while something still moves, the next moment is asked for.
+        let (trail, sparks) = {
+            let t = cx.global::<Theme>();
+            (t.cursor_trail, t.typing_sparks)
+        };
+        if trail || sparks {
+            let cursor = drawn.filter(|_| focused);
+            let (dots, moving) = self.view.update(cx, |v, _| v.motion.frame(cursor, lh, now, trail, sparks));
+            window.with_content_mask(Some(text_mask), |window| {
+                for dot in dots {
+                    let place = Bounds::new(point(text_left + px(dot.x), bounds.top() + px(dot.y - scroll_y)), size(px(dot.width), px(dot.height)));
+                    window.paint_quad(fill(place, caret_c.opacity(dot.opacity)));
+                }
+            });
+            if moving {
+                window.request_animation_frame();
+            }
+        }
+
         self.view.update(cx, |v, cx| {
+            // Another height shows more or fewer lines: the minimap's frame has to follow.
+            if v.reveal_cursor || v.last_bounds.map(|b| b.size.height) != Some(bounds.size.height) {
+                v.tell_after_drawing(cx);
+            }
             v.last_bounds = Some(bounds);
             // The first drawing of an editor whose cursor was placed before its height was
             // known (a file opened at a line): now the cursor can really be brought into view.

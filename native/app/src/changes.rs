@@ -10,11 +10,11 @@ use crate::hub::{self, Note};
 use crate::theme::Theme;
 // The crate that asks git, not this module of the same name.
 use ::changes::{Change, Diff, Entry, Group, LineKind, Look, Mark, Pick, Picked, Problem, Row, Status};
-use gpui::{AnyElement, ClickEvent, Context, FocusHandle, ListHorizontalSizingBehavior, ScrollStrategy, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, App, ClickEvent, Context, FocusHandle, ListHorizontalSizingBehavior, ScrollStrategy, Subscription, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How often the repository is looked at while the block is on screen and nothing else says
@@ -30,7 +30,7 @@ const DRAWN_WITHIN: Duration = Duration::from_millis(250);
 /// scrolls); the changes get the rest.
 const ROWS_ABOVE_CHANGES: f32 = 9.0;
 /// The changes of a file get at least this many lines, however small the block is.
-const LEAST_LINES: f32 = 5.0;
+pub(crate) const LEAST_LINES: f32 = 5.0;
 /// How strongly the colour of added and removed lines lies behind them.
 const TINT: f32 = 0.1;
 /// The name under which the parts of a row know that the pointer is over their row.
@@ -292,49 +292,12 @@ impl ChangesArea {
     /// when the settings name other programs, it is asked again.
     fn allow_programs(&mut self, cx: &mut Context<Self>) {
         let Known::Stuck(Problem::Asks { top, mark, .. }) = &self.known else { return };
-        ::changes::trust(top, mark);
-        if let Some(home) = config::user_dir()
-            && let Err(problem) = config::allow(&home, &noted_as(top), &config::mark_of_text(mark))
-        {
-            // It holds for now all the same; it will be asked again at the next start.
-            self.trouble = Some(format!("The answer could not be noted: {problem}"));
+        if let Err(trouble) = allow_and_note(top, mark) {
+            self.trouble = Some(trouble);
         }
         self.known = Known::NotYet;
         self.want_look(true, cx);
         cx.notify();
-    }
-
-    /// The question, in place of the list: what would run, and the button that allows it.
-    fn draw_question(&self, programs: &[String], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let allow = div()
-            .id("changes-allow")
-            .flex_none()
-            .h(px(theme.row_height + 2.))
-            .px(px(theme.space(3.)))
-            .flex()
-            .items_center()
-            .rounded(px(theme.control_radius))
-            .border_1()
-            .border_color(theme.line)
-            .text_color(theme.ink_2)
-            .hover(|style| style.bg(theme.hover).text_color(theme.ink))
-            .active(|style| style.bg(theme.active))
-            .on_click(cx.listener(|area, _, _, cx| area.allow_programs(cx)))
-            .child("Allow for This Folder");
-        div()
-            .id("changes-question")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(theme.space(2.)))
-            .p(px(theme.space(3.)))
-            .child(div().text_color(theme.ink).child("This folder's git settings name programs that git starts by itself, whenever it looks at or stages files:"))
-            .children(programs.iter().take(20).map(|program| div().font_family(theme.mono_font.clone()).text_size(px(theme.font_size - 1.)).text_color(theme.ink_2).child(program.clone())))
-            .child(div().text_color(theme.ink_3).child("They run as you and can read your files. Until you allow them, git is not asked about this folder, so no changes are shown. Allow only a folder you trust."))
-            .child(div().flex().child(allow))
-            .into_any_element()
     }
 
     /// Shows what a look found. `asked` is the row that was picked when the look began.
@@ -342,9 +305,8 @@ impl ChangesArea {
         // A question that was answered before, for this folder and these very settings, is
         // not asked again: the answer is taken, and git is asked anew.
         if let Err(Problem::Asks { top, mark, .. }) = &look.status
-            && config::is_allowed(config::user_dir().as_deref(), &noted_as(top), &config::mark_of_text(mark))
+            && allowed_before(top, mark)
         {
-            ::changes::trust(top, mark);
             self.want_look(true, cx);
             return;
         }
@@ -594,7 +556,7 @@ fn can_open(entry: &Entry, change: Change) -> bool {
 }
 
 /// A small thing to click, in a row or beside a title.
-fn tool(id: impl Into<gpui::ElementId>, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn tool(id: impl Into<gpui::ElementId>, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     let (hover, ink) = (theme.active, theme.ink);
     div()
         .id(id)
@@ -609,15 +571,69 @@ fn tool(id: impl Into<gpui::ElementId>, label: &'static str, theme: &Theme) -> g
         .child(label)
 }
 
-/// A few quiet words in the middle of an empty part, or in the error colour when they are bad
-/// news. They may wrap: a narrow column must still show all of them.
+// ---- shared with the History block, which asks the same git about the same folders ----
+
+/// The question, in place of what a block shows: what would run, and the button that allows it.
+/// `so` says what is missing until then.
+pub(crate) fn draw_question(programs: &[String], so: &str, theme: &Theme, on_allow: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    let allow = div()
+        .id("changes-allow")
+        .flex_none()
+        .h(px(theme.row_height + 2.))
+        .px(px(theme.space(3.)))
+        .flex()
+        .items_center()
+        .rounded(px(theme.control_radius))
+        .border_1()
+        .border_color(theme.line)
+        .text_color(theme.ink_2)
+        .hover(|style| style.bg(theme.hover).text_color(theme.ink))
+        .active(|style| style.bg(theme.active))
+        .on_click(on_allow)
+        .child("Allow for This Folder");
+    div()
+        .id("changes-question")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(theme.space(2.)))
+        .p(px(theme.space(3.)))
+        .child(div().text_color(theme.ink).child("This folder's git settings name programs that git starts by itself, whenever it looks at or stages files:"))
+        .children(programs.iter().take(20).map(|program| div().font_family(theme.mono_font.clone()).text_size(px(theme.font_size - 1.)).text_color(theme.ink_2).child(program.clone())))
+        .child(div().text_color(theme.ink_3).child(format!("They run as you and can read your files. Until you allow them, git is not asked about this folder, so {so}. Allow only a folder you trust.")))
+        .child(div().flex().child(allow))
+        .into_any_element()
+}
+
+/// The person said yes to the programs of the folder at `top`, as its settings are now: it
+/// holds from this moment, for every block, and is noted for the next start. An error says that
+/// it could not be noted; it holds for now all the same, and is asked again at the next start.
+pub(crate) fn allow_and_note(top: &Path, mark: &str) -> Result<(), String> {
+    ::changes::trust(top, mark);
+    let Some(home) = config::user_dir() else { return Ok(()) };
+    config::allow(&home, &noted_as(top), &config::mark_of_text(mark)).map_err(|problem| format!("The answer could not be noted: {problem}"))
+}
+
+/// Whether the person said yes to exactly this at an earlier start. If so, it holds again.
+pub(crate) fn allowed_before(top: &Path, mark: &str) -> bool {
+    let allowed = config::is_allowed(config::user_dir().as_deref(), &noted_as(top), &config::mark_of_text(mark));
+    if allowed {
+        ::changes::trust(top, mark);
+    }
+    allowed
+}
+
 /// The name under which the answer for a folder's git programs is kept in the notes, next to
 /// the answers for kits.
-fn noted_as(top: &std::path::Path) -> String {
+fn noted_as(top: &Path) -> String {
     format!("git:{}", top.display())
 }
 
-fn hint(text: String, bad: bool, theme: &Theme) -> AnyElement {
+/// A few quiet words in the middle of an empty part, or in the error colour when they are bad
+/// news. They may wrap: a narrow column must still show all of them.
+pub(crate) fn hint(text: String, bad: bool, theme: &Theme) -> AnyElement {
     div()
         .flex_1()
         .min_h_0()
@@ -630,7 +646,7 @@ fn hint(text: String, bad: bool, theme: &Theme) -> AnyElement {
 }
 
 /// One line of a diff, in the code font: its sign, then its text.
-fn draw_line(diff: &Diff, ix: usize, theme: &Theme) -> AnyElement {
+pub(crate) fn draw_line(diff: &Diff, ix: usize, theme: &Theme) -> AnyElement {
     // Every line is as wide as the list (the widest line, or the room there is): the coat of
     // colour behind an added or removed line then runs from edge to edge, not only under its text.
     let row = div().w_full().h(px(theme.line_height)).px(px(theme.space(3.))).flex().items_center().whitespace_nowrap().font_family(theme.mono_font.clone()).text_size(px(theme.font_size));
@@ -683,7 +699,7 @@ impl Render for ChangesArea {
             (None, _) => hint("This window has no folder open, so there are no changes to show".to_string(), false, &theme),
             (_, Known::NotYet) => hint("Looking for changes…".to_string(), false, &theme),
             // The folder's own git settings name programs: asked about before git is.
-            (_, Known::Stuck(Problem::Asks { programs, .. })) => self.draw_question(programs, &theme, cx),
+            (_, Known::Stuck(Problem::Asks { programs, .. })) => draw_question(programs, "no changes are shown", &theme, cx.listener(|area, _, _, cx| area.allow_programs(cx))),
             // Not being a repository, or having no git, is no fault of anyone's: quiet words.
             (_, Known::Stuck(problem)) => hint(problem.to_string(), matches!(problem, Problem::Failed(_)), &theme),
             (_, Known::Read(status)) if status.is_clean() => hint("Nothing has changed".to_string(), false, &theme),
