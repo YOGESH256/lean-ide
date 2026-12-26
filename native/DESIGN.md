@@ -559,7 +559,7 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | search (find a text in every file of the project) | not built yet: an empty shell with its name |
 | outline (the functions and classes of the file in front) | not built yet: an empty shell with its name |
 | problems (every mistake the language helpers found) | not built yet: an empty shell with its name |
-| minimap (the whole file in front, small) | not built yet: an empty shell with its name |
+| minimap (the whole file in front, small) | built: see "The Minimap block" below |
 | preview (the file in front as it will look) | not built yet: an empty shell with its name |
 | docs (help for whatever the cursor is on) | not built yet: an empty shell with its name |
 | history (the past of the file in front) | not built yet: an empty shell with its name |
@@ -707,7 +707,39 @@ Not built yet.
 
 #### The Minimap block (`minimap`)
 
-Not built yet.
+The whole file in front, small. Elsewhere this is glued to the editor's edge; here it is a block
+like any other and can sit on either side, or in a window of its own.
+
+- Every line is a thin row of bars, one for each word, in the colour that text has in the
+  editor. The indent is kept, and no letters are drawn. The first 120 columns of a line are
+  shown; a tab reaches to the next fourth column.
+- A line is at most 3 pixels high, so a short file simply ends. A longer one gets lower lines,
+  down to 2 pixels. When even that is too much, several lines share a row, so the whole file is
+  always there from top to bottom. In a shared row, in every column, the colour that most of
+  the lines have there wins, and the bar is the stronger the more of the lines have text there
+  (in four steps). So a dense stretch looks dense, and a single long line is still seen, faintly.
+- A soft frame marks the part in view and glides along as the editor scrolls. It is never lower
+  than 8 pixels, or it could not be seen in a long file.
+- Marks: errors and warnings at the right edge (an error wins where a row has both), the places
+  found while the find bar is open, the selection, and the line the cursor is on.
+- A click brings the clicked line to the middle of the editor's view; dragging scrolls along with
+  the pointer, also when it leaves the block. The cursor stays where it is, and the editor in the
+  same window keeps the keyboard.
+- With no file open it says "No file is open".
+- What it costs: the bars are worked out when the text changes, and then only for the lines that
+  changed (and those below them whose colours change with it, when a comment is opened). The
+  rows are put together again when the text or the height changes, the marks when the text, the
+  problems or the search does. Scrolling works out only the frame. One picture has at most 12,000
+  bars; a denser one is drawn more coarsely. While the block is not on screen it does nothing.
+- Measured by a test in `crates/minimap/src/picture.rs` on the Mac this was written on, for a file
+  of 50,000 lines, built for use (`--release`): 53 thousandths of a second once, when the file
+  comes to the front, and about 5 after each letter typed. As built while developing: 480 and 130.
+  The painting itself was not measured.
+- A file of more than 100,000 lines or 8 MB gets bars without colours, and at most 32 of the lines
+  that share a row are looked at: 20 thousandths of a second for a million lines.
+- Not built: scrolling with the wheel over the map, showing the text under the pointer, and
+  remembering the bars of the files that are not in front (coming back to a file works them out
+  again).
 
 #### The Preview block (`preview`)
 
