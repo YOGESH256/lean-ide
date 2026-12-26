@@ -1299,7 +1299,7 @@ impl Shell {
             return (self.template.name.clone(), String::new(), false);
         }
         let name = self.root.as_deref().map(display_name).unwrap_or_default();
-        let detail = self.root.as_ref().and_then(|r| r.parent()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let detail = self.root.as_ref().and_then(|r| r.parent()).map(crate::paths::folder_words).unwrap_or_default();
         (name, detail, false)
     }
 
