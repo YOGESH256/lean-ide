@@ -557,11 +557,11 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | terminal | built: see "The Terminal block" below |
 | changes (version control) | built: see "The Changes block" below |
 | search (find a text in every file of the project) | not built yet: an empty shell with its name |
-| outline (the functions and classes of the file in front) | not built yet: an empty shell with its name |
-| problems (every mistake the language helpers found) | not built yet: an empty shell with its name |
+| outline (the functions and classes of the file in front) | built: see "The Outline block" below |
+| problems (every mistake the language helpers found) | built: see "The Problems block" below |
 | minimap (the whole file in front, small) | not built yet: an empty shell with its name |
 | preview (the file in front as it will look) | not built yet: an empty shell with its name |
-| docs (help for whatever the cursor is on) | not built yet: an empty shell with its name |
+| docs (help for whatever the cursor is on) | built: see "The Docs block" below |
 | history (the past of the file in front) | not built yet: an empty shell with its name |
 | notes (a scratchpad that belongs to the project) | not built yet: an empty shell with its name |
 | open (the open files as a list) | not built yet: an empty shell with its name |
@@ -699,11 +699,38 @@ Not built yet.
 
 #### The Outline block (`outline`)
 
-Not built yet.
+The functions, classes and other named things of the file in front, as a tree.
+
+- The names come from the file's language server. A letter in front says what each one is
+  (C class, F function, M method, and so on). What a function takes and the names it uses
+  inside are left out: some servers list every one, and the functions would drown among them.
+- A click goes to the line of the name. The entry the cursor is inside is marked and kept in
+  view.
+- It is made anew when another file comes to the front, and about a third of a second after
+  the text stops changing. While the block is not on screen it asks the server nothing.
+- Without a server, or when the server names nothing, one quiet line says so and the outline is
+  read from the text: lines that begin with `def`, `class`, `function`, `fn`, `interface`,
+  `struct`, `enum`, `impl` or `type` (also after `export`, `default`, `async`, `pub` or
+  `abstract`), with what is indented further inside what is indented less. This knows no
+  language, so a line of prose that begins with "type " is listed too.
+- Not built: folding a part of the tree, sorting by name, a box to filter the names, moving
+  through the list with the keys.
 
 #### The Problems block (`problems`)
 
-Not built yet.
+Every problem the language servers reported, for all files they reported on, not only the one
+in front.
+
+- Grouped by file. In a file the errors come first, then the warnings, then lesser remarks,
+  each with its line and the first line of its message. A click opens the file at that line.
+- The status bar says the counts ("2 errors, 1 warning"), in the colour of errors when there
+  is one. With no problem it says nothing.
+- It listens also while it is not on screen, so it is complete when it is put there. When a
+  server stops, the problems of its files go: nobody would ever take them back.
+- Which files are looked at is for each server to say. Many look only at the files that are
+  open.
+- Not built: showing only errors, the rest of a message of several lines, folding a file,
+  fixing a problem from the list, problems found by commands such as a linter.
 
 #### The Minimap block (`minimap`)
 
@@ -715,7 +742,18 @@ Not built yet.
 
 #### The Docs block (`docs`)
 
-Not built yet.
+Help for whatever the cursor is on, from the file's language server.
+
+- It is asked for about a fifth of a second after the cursor rests. The help for the place
+  before stays until the new help is in, but no longer than about a second.
+- Paragraphs are shown in the font of the window, code in the code font. Long lines wrap, and
+  the block scrolls. It is plain text: marks such as `**` are taken out, and links are shown as
+  their words.
+- When the server knows nothing it says "Nothing known about this", and it says so when the
+  file has no language helper. While the block is not on screen it asks nothing.
+- Help longer than 40,000 bytes is cut, and the block says so.
+- Not built: colours in the code, bold words, links to click, copying from the text, keeping
+  the help for one thing in place while the cursor moves on.
 
 #### The History block (`history`)
 
