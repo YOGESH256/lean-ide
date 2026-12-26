@@ -25,14 +25,16 @@ pub struct Clock(pub Instant);
 impl Global for Clock {}
 
 /// The seconds that have passed on the clock; 0 before it was started.
-pub fn seconds(cx: &App) -> f32 {
-    cx.try_global::<Clock>().map_or(0.0, |clock| clock.0.elapsed().as_secs_f32())
+/// (A number with many digits, `f64`: the app may be open for days, and what moves is still
+/// placed to a fraction of a pixel. See `moving.rs`.)
+pub fn seconds(cx: &App) -> f64 {
+    cx.try_global::<Clock>().map_or(0.0, |clock| clock.0.elapsed().as_secs_f64())
 }
 
 /// The layers behind the bars and blocks, in the order they are painted. They fill the
 /// element they are put into, which must be `relative`. `seconds` is the moment to show of
 /// what moves.
-pub fn behind(theme: &Theme, seconds: f32) -> Vec<AnyElement> {
+pub fn behind(theme: &Theme, seconds: f64) -> Vec<AnyElement> {
     let mut layers = Vec::new();
     if let Some((from, to, angle)) = theme.gradient {
         let gradient = linear_gradient(angle, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0));
@@ -53,7 +55,7 @@ pub fn behind(theme: &Theme, seconds: f32) -> Vec<AnyElement> {
 
 /// The layer in front of everything, when the template asks for one: the lines of an old
 /// screen lie over the text too. It takes no clicks; they go to what is under it.
-pub fn in_front(theme: &Theme, seconds: f32, pet_ground: Option<f32>) -> Vec<AnyElement> {
+pub fn in_front(theme: &Theme, seconds: f64, pet_ground: Option<f32>) -> Vec<AnyElement> {
     let mut layers = Vec::new();
     // The pet lives in the main window only, on the line `pet_ground` pixels above the
     // window's bottom edge (the top of the status bar, when there is one).
@@ -209,7 +211,7 @@ fn draw_pattern(pattern: Pattern, colour: Hsla) -> AnyElement {
 /// The pet at one moment, as something to draw: it fills the element it is put into and
 /// stands `above_bottom` pixels above its bottom edge. What it is made of at that moment is
 /// worked out in `pet.rs`.
-fn draw_pet(pet: Pet, colour: Hsla, above_bottom: f32, seconds: f32) -> AnyElement {
+fn draw_pet(pet: Pet, colour: Hsla, above_bottom: f32, seconds: f64) -> AnyElement {
     // Eyes that stand out from the body whatever its colour, and a faint shadow.
     let eye = if colour.l > 0.5 { gpui::black().opacity(0.82) } else { gpui::white().opacity(0.92) };
     let shadow = gpui::black().opacity(0.22);
@@ -236,7 +238,7 @@ fn draw_pet(pet: Pet, colour: Hsla, above_bottom: f32, seconds: f32) -> AnyEleme
 
 /// What moves, at one moment, as something to draw: it fills the element it is put into.
 /// Where everything is at that moment is worked out in `moving.rs`.
-fn draw_motion(motion: Motion, colour: Hsla, seconds: f32) -> AnyElement {
+fn draw_motion(motion: Motion, colour: Hsla, seconds: f64) -> AnyElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {

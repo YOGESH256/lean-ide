@@ -50,17 +50,31 @@ fn count(motion: &Motion, few: f32, many: f32, width: f32, height: f32) -> usize
 }
 
 /// Where `at` lies when what runs off one end comes back in at the other: always from 0 up
-/// to `length`.
-fn wrapped(at: f32, length: f32) -> f32 {
-    if length <= 0.0 { 0.0 } else { at.rem_euclid(length) }
+/// to `length`. `at` may be a very large number (a speed times days of time).
+fn wrapped(at: f64, length: f32) -> f32 {
+    if length <= 0.0 { 0.0 } else { at.rem_euclid(length as f64) as f32 }
+}
+
+/// The sine and the cosine of a number that may be very large, as short numbers.
+fn sin(angle: f64) -> f32 {
+    angle.sin() as f32
+}
+
+fn cos(angle: f64) -> f32 {
+    angle.cos() as f32
 }
 
 /// Everything that is to be painted at `seconds` in a window of that size.
-pub fn spots(motion: &Motion, width: f32, height: f32, seconds: f32) -> Vec<Spot> {
+///
+/// The time is kept as a number with many more digits than a place on screen needs (`f64`).
+/// An app can stay open for days: with the short kind, after a few hours a raindrop's place
+/// (its speed times the time) could only be told to a couple of pixels, and it would jerk.
+/// Each thing's place is worked out with the long kind and only then made short.
+pub fn spots(motion: &Motion, width: f32, height: f32, seconds: f64) -> Vec<Spot> {
     if width <= 0.0 || height <= 0.0 {
         return Vec::new();
     }
-    let time = seconds * motion.speed;
+    let time = seconds * motion.speed as f64;
     let mut spots = match motion.kind {
         MotionKind::Stars => stars(motion, width, height, time),
         MotionKind::Rain => rain(motion, width, height, time),
@@ -75,12 +89,12 @@ pub fn spots(motion: &Motion, width: f32, height: f32, seconds: f32) -> Vec<Spot
 
 /// Points of light that stay where they are. Each flickers at its own pace; one in ten is a
 /// larger one.
-fn stars(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
+fn stars(motion: &Motion, width: f32, height: f32, time: f64) -> Vec<Spot> {
     (0..count(motion, 40.0, 420.0, width, height) as u32)
         .map(|star| {
             let size = if chance(star, 3) > 0.9 { 2.5 } else { 1.0 + chance(star, 4) };
             let pace = 0.6 + 2.0 * chance(star, 5);
-            let flicker = 0.5 + 0.5 * (time * pace + chance(star, 6) * std::f32::consts::TAU).sin();
+            let flicker = 0.5 + 0.5 * sin(time * pace as f64 + (chance(star, 6) * std::f32::consts::TAU) as f64);
             Spot { x: chance(star, 1) * width, y: chance(star, 2) * height, width: size, height: size, opacity: 0.3 + 0.7 * flicker, round: true }
         })
         .collect()
@@ -88,14 +102,14 @@ fn stars(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
 
 /// Thin streaks falling fast. A streak is three short pieces, each a pixel further left than
 /// the one above it: that is as aslant as upright rectangles can be.
-fn rain(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
+fn rain(motion: &Motion, width: f32, height: f32, time: f64) -> Vec<Spot> {
     let mut spots = Vec::new();
     for drop in 0..count(motion, 30.0, 360.0, width, height) as u32 {
         let length = 10.0 + 12.0 * chance(drop, 3);
         let falls = 500.0 + 500.0 * chance(drop, 4);
         // It falls through the window and a little beyond, then starts again at the top.
-        let y = wrapped(chance(drop, 2) * (height + length) + time * falls, height + length) - length;
-        let x = wrapped(chance(drop, 1) * width - y * 0.12, width);
+        let y = wrapped((chance(drop, 2) * (height + length)) as f64 + time * falls as f64, height + length) - length;
+        let x = wrapped((chance(drop, 1) * width - y * 0.12) as f64, width);
         let opacity = 0.35 + 0.4 * chance(drop, 5);
         for piece in 0..3 {
             let piece = piece as f32;
@@ -106,16 +120,16 @@ fn rain(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
 }
 
 /// Soft dots falling slowly, each swaying from side to side at its own pace.
-fn snow(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
+fn snow(motion: &Motion, width: f32, height: f32, time: f64) -> Vec<Spot> {
     (0..count(motion, 25.0, 300.0, width, height) as u32)
         .map(|flake| {
             let size = 2.0 + 2.5 * chance(flake, 3);
             // Larger flakes are nearer, so they fall faster.
             let falls = 14.0 + 16.0 * size * (0.6 + 0.4 * chance(flake, 4));
-            let sway = (time * (0.5 + chance(flake, 5)) + chance(flake, 6) * std::f32::consts::TAU).sin() * 14.0;
+            let sway = sin(time * (0.5 + chance(flake, 5)) as f64 + (chance(flake, 6) * std::f32::consts::TAU) as f64) * 14.0;
             Spot {
-                x: wrapped(chance(flake, 1) * width + sway, width),
-                y: wrapped(chance(flake, 2) * (height + size) + time * falls, height + size) - size,
+                x: wrapped((chance(flake, 1) * width + sway) as f64, width),
+                y: wrapped((chance(flake, 2) * (height + size)) as f64 + time * falls as f64, height + size) - size,
                 width: size,
                 height: size,
                 opacity: 0.45 + 0.55 * chance(flake, 7),
@@ -133,17 +147,17 @@ const MATRIX_TAIL: usize = 16;
 /// Columns of marks running down. A column has a bright head and a tail that fades behind it;
 /// the marks sit on a grid and change their width a few times a second, as changing letters
 /// would. How many columns run is what `amount` says.
-fn matrix(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
+fn matrix(motion: &Motion, width: f32, height: f32, time: f64) -> Vec<Spot> {
     let mut spots = Vec::new();
     let tail = MATRIX_TAIL as f32 * MATRIX_STEP;
     // The marks change shape four times a second, all at the same beat.
-    let beat = (time * 4.0).floor() as u32;
+    let beat = (time * 4.0).floor().rem_euclid(u32::MAX as f64) as u32;
     for column in 0..(width / MATRIX_STEP).ceil() as u32 {
         if chance(column, 1) > 0.25 + 0.75 * motion.amount {
             continue;
         }
         let falls = 70.0 + 170.0 * chance(column, 2);
-        let head = wrapped(chance(column, 3) * (height + tail) + time * falls, height + tail);
+        let head = wrapped((chance(column, 3) * (height + tail)) as f64 + time * falls as f64, height + tail);
         // The head is on the grid's row it has reached.
         let head_row = (head / MATRIX_STEP).floor();
         for behind in 0..MATRIX_TAIL {
@@ -165,11 +179,11 @@ fn matrix(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
 const BLOB_RINGS: usize = 32;
 
 /// A few large soft patches drifting about, each on a slow looping path of its own.
-fn blobs(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
+fn blobs(motion: &Motion, width: f32, height: f32, time: f64) -> Vec<Spot> {
     let mut spots = Vec::new();
     for blob in 0..(3.0 + motion.amount * 5.0).round() as u32 {
-        let x = width * (0.5 + 0.42 * (time * 0.05 * (1.0 + chance(blob, 1)) + chance(blob, 2) * std::f32::consts::TAU).sin());
-        let y = height * (0.5 + 0.42 * (time * 0.04 * (1.0 + chance(blob, 3)) + chance(blob, 4) * std::f32::consts::TAU).cos());
+        let x = width * (0.5 + 0.42 * sin(time * (0.05 * (1.0 + chance(blob, 1))) as f64 + (chance(blob, 2) * std::f32::consts::TAU) as f64));
+        let y = height * (0.5 + 0.42 * cos(time * (0.04 * (1.0 + chance(blob, 3))) as f64 + (chance(blob, 4) * std::f32::consts::TAU) as f64));
         let radius = width.min(height) * (0.2 + 0.16 * chance(blob, 5));
         for ring in 0..BLOB_RINGS {
             let r = radius * (1.0 - ring as f32 / BLOB_RINGS as f32);
@@ -182,12 +196,13 @@ fn blobs(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
 
 /// A few small lights wandering in slow loops. Each glows and dims at its own pace, and has a
 /// faint halo.
-fn fireflies(motion: &Motion, width: f32, height: f32, time: f32) -> Vec<Spot> {
+fn fireflies(motion: &Motion, width: f32, height: f32, time: f64) -> Vec<Spot> {
     let mut spots = Vec::new();
     for fly in 0..count(motion, 6.0, 46.0, width, height) as u32 {
-        let x = wrapped(chance(fly, 1) * width + (time * (0.3 + 0.5 * chance(fly, 3)) + chance(fly, 4) * 6.0).sin() * 46.0 + time * 4.0 * (chance(fly, 5) - 0.5), width);
-        let y = wrapped(chance(fly, 2) * height + (time * (0.25 + 0.5 * chance(fly, 6)) + chance(fly, 7) * 6.0).cos() * 34.0, height);
-        let glow = (0.5 + 0.5 * (time * (0.8 + chance(fly, 8)) + chance(fly, 9) * std::f32::consts::TAU).sin()).powi(2);
+        let loops = sin(time * (0.3 + 0.5 * chance(fly, 3)) as f64 + (chance(fly, 4) * 6.0) as f64) * 46.0;
+        let x = wrapped((chance(fly, 1) * width + loops) as f64 + time * (4.0 * (chance(fly, 5) - 0.5)) as f64, width);
+        let y = wrapped((chance(fly, 2) * height + cos(time * (0.25 + 0.5 * chance(fly, 6)) as f64 + (chance(fly, 7) * 6.0) as f64) * 34.0) as f64, height);
+        let glow = (0.5 + 0.5 * sin(time * (0.8 + chance(fly, 8)) as f64 + (chance(fly, 9) * std::f32::consts::TAU) as f64)).powi(2);
         for (size, strength) in [(14.0, 0.06), (7.0, 0.18), (2.5, 1.0)] {
             spots.push(Spot { x: x - size / 2.0, y: y - size / 2.0, width: size, height: size, opacity: strength * (0.15 + 0.85 * glow), round: true });
         }
@@ -270,6 +285,22 @@ mod tests {
         let (before, after) = (at(MotionKind::Rain, 1.0), at(MotionKind::Rain, 1.01));
         let lower = before.iter().zip(&after).filter(|(b, a)| a.y > b.y).count();
         assert!(lower * 10 >= before.len() * 9, "{lower} of {} fell", before.len());
+    }
+
+    #[test]
+    fn after_days_of_running_things_still_move_smoothly() {
+        // Eleven days in: from one picture to the next (a thirtieth of a second) a raindrop
+        // falls as far as its speed says, not in jumps of several pixels.
+        let days = 11.0 * 24.0 * 3600.0;
+        let (before, after) = (spots(&motion(MotionKind::Rain), 1100.0, 720.0, days), spots(&motion(MotionKind::Rain), 1100.0, 720.0, days + 1.0 / 30.0));
+        let falls: Vec<f32> = before.iter().zip(&after).map(|(b, a)| a.y - b.y).filter(|fall| *fall > 0.0).collect();
+        assert!(falls.len() * 10 >= before.len() * 8);
+        // Speeds are 500 to 1000 pixels a second: 16.7 to 33.3 pixels a picture.
+        assert!(falls.iter().all(|fall| (16.0..=34.0).contains(fall)), "{:?}", &falls[..6]);
+        // And a snowflake, which falls slowly, moves by a fraction of a pixel, not by none.
+        let (before, after) = (spots(&motion(MotionKind::Snow), 1100.0, 720.0, days), spots(&motion(MotionKind::Snow), 1100.0, 720.0, days + 1.0 / 30.0));
+        let moved = before.iter().zip(&after).filter(|(b, a)| a.y > b.y && a.y - b.y < 4.0).count();
+        assert!(moved * 10 >= before.len() * 9, "{moved} of {}", before.len());
     }
 
     #[test]

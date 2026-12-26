@@ -413,15 +413,17 @@ impl Shell {
         })
         .detach();
         // What moves over the window is drawn anew about thirty times a second, for as long as
-        // the look has something that moves and the window is the one being worked in: a
-        // window nobody looks at must not keep the computer busy. Every window of the app is
-        // drawn, so that a block in a window of its own moves along.
+        // the look has something that moves and one of the app's windows is the one being
+        // worked in (this one, or a block's own window): a window nobody looks at must not
+        // keep the computer busy. Every window of the app is drawn, so that a block in a
+        // window of its own moves along.
         cx.spawn_in(window, async move |shell, cx| {
             loop {
                 cx.background_executor().timer(MOTION_STEP).await;
-                let alive = shell.update_in(cx, |_, window, cx| {
+                let alive = shell.update_in(cx, |shell, window, cx| {
                     let theme = cx.global::<Theme>();
-                    if (theme.motion.is_some() || theme.pet.is_some()) && window.is_window_active() {
+                    let moves = theme.motion.is_some() || theme.pet.is_some();
+                    if moves && (window.is_window_active() || shell.floats.any_active(cx)) {
                         cx.refresh_windows();
                     }
                 });
@@ -586,13 +588,25 @@ impl Shell {
     /// Template menu in step with the files in the templates folder.
     fn look_at_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_template_if_changed(window, cx);
-        // Sizes that were dragged are written down once the pointer has let go.
-        if self.resized && !cx.has_active_drag() {
-            self.resized = false;
-            self.save_template(cx);
+        // Sizes that were dragged (and a look that was changed by hand) are written down once
+        // the pointer has let go.
+        if !cx.has_active_drag() {
+            self.save_what_waits(cx);
         }
         self.follow_picture(window, cx);
         self.refresh_choices(cx);
+    }
+
+    /// Writes the template's file now if a change is waiting to be written: sizes that were
+    /// dragged, a look changed in the Look block. Such changes wait a moment so that a drag
+    /// does not write the file at every step; but before the template is swapped for another,
+    /// and before the app is gone, they must be on disk, or they are lost (or worse, the next
+    /// template is written under their flag).
+    fn save_what_waits(&mut self, cx: &mut Context<Self>) {
+        if self.resized {
+            self.resized = false;
+            self.save_template(cx);
+        }
     }
 
     /// Reads the template file again if it changed on disk since the shell last looked.
@@ -778,6 +792,9 @@ impl Shell {
         if choice == self.choice && !self.template_file_is_broken && self.template.programs == self.programs {
             return;
         }
+        // What was changed in the template in use and not written yet is written before
+        // another takes its place.
+        self.save_what_waits(cx);
         let Some(user_dir) = self.user_dir.clone() else { return };
         let (dir, file) = config::template_place(&user_dir, choice);
         // Only a template that comes inside the program may be without a file.
@@ -1253,8 +1270,10 @@ impl Shell {
             self.show(QUIT_HINT, false, cx);
             return false;
         }
-        // Where the floating windows are is written down before the app is gone.
+        // Where the floating windows are is written down before the app is gone, and so is a
+        // change to the template that was still waiting to be written.
         self.save_float_places(cx);
+        self.save_what_waits(cx);
         true
     }
 

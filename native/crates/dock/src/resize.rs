@@ -49,6 +49,12 @@ pub fn drag_line(sizes: &[Option<f32>], index: usize, pointer: f32, length: f32,
     let now = lengths(sizes, length, between);
     let start: f32 = now[..index].iter().sum::<f32>() + between * index as f32;
     let both = now[index] + now[index + 1];
+    // Two parts that have (next to) no room between them cannot be shared out: a window
+    // squeezed so small that both are gone. Dragging must then change nothing; a size of 0
+    // written into the template would be a file that cannot be read back.
+    if both < 2.0 {
+        return sizes.to_vec();
+    }
     let least = LEAST.min(both / 2.0);
     // The pointer holds the middle of the room between the two parts.
     let first = (pointer - start - between / 2.0).clamp(least, both - least).round();
@@ -177,6 +183,22 @@ mod tests {
         assert_eq!(lengths(&drag_line(&sizes, 0, 5000.0, 1000.0, 0.0), 1000.0, 0.0), [1000.0 - LEAST, LEAST]);
         // Two parts with less room than twice the least between them: half each at the worst.
         assert_eq!(lengths(&drag_line(&[None, None], 0, 0.0, 100.0, 0.0), 100.0, 0.0), [50.0, 50.0]);
+    }
+
+    #[test]
+    fn parts_squeezed_to_nothing_are_left_alone_and_no_size_of_nothing_is_written() {
+        // Editor and problems share what a fixed terminal leaves, and it leaves nothing.
+        let sizes = [None, None, Some(300.0)];
+        assert_eq!(lengths(&sizes, 300.0, 0.0), [0.0, 0.0, 300.0]);
+        assert_eq!(drag_line(&sizes, 0, 10.0, 300.0, 0.0), sizes);
+        // With a pixel or two to share, whatever is written is a real size.
+        for length in [301.0, 302.0, 303.0, 310.0] {
+            for pointer in [-50.0, 0.0, 1.0, 5.0, 500.0] {
+                for size in drag_line(&sizes, 0, pointer, length, 0.0).into_iter().flatten() {
+                    assert!(size >= 1.0, "a size of {size} for a split {length} long, pointer at {pointer}");
+                }
+            }
+        }
     }
 
     #[test]
