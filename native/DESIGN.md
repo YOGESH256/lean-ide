@@ -91,6 +91,7 @@ The code editor is a block like any other and gets no special treatment.
 - Any block can be dragged to any edge of any other block (which splits that area), dropped onto
   another block (they become tabs), or pulled out as its own floating window.
 - The title bar and the status bar are part of the window frame and do not move.
+  The folder in the title bar is written with `~` for the home folder, as a terminal does.
 - The shell saves the arrangement into the template. Nobody has to write it by hand.
 
 Inside the template the arrangement is a tree of splits and tab groups:
@@ -310,8 +311,37 @@ front of everything:
   then with its eyes shut, blinks, and looks where it is going. A blob hops and squashes as
   it lands; a ghost floats and bobs. It takes no clicks and changes nothing: it is company.
   Its colour is the accent colour unless it names one.
-- Not built: pictures that move (a GIF or a film behind the blocks), sound, a setting for how
-  often the picture is drawn, things that react to what is typed beyond the sparks.
+- Not built: sound, a setting for how often the picture is drawn, things that react to what
+  is typed beyond the sparks.
+
+**Pictures that move, and a picture for a single block.**
+
+- The window's `image` may be a picture that moves: a GIF or an animated WebP. It plays by
+  itself, in a loop, without sound (these kinds of file carry none). Like everything that
+  moves it plays only while the window is the one being worked in, and it stands still when
+  the Mac is set to reduce motion.
+- `blocks` gives single blocks a picture of their own, by the block's name:
+
+  ```json
+  "blocks": {
+    "terminal": { "image": "rain.webp", "image_opacity": 0.4 },
+    "notes":    { "image": "~/Pictures/paper.png" }
+  }
+  ```
+
+  The picture fills the block's piece (its row of names too), follows its round corners, and
+  lies on the piece's coat, under the block. It shows while that block is the one in front
+  of its group, and in the block's own window when it is pulled out. The file is found and
+  followed like the window's picture; one that is missing or too big is said in the status
+  bar with the block's name. A template that gives a block a picture is drawn in layers, so
+  the blocks do not paint over it (as with a picture behind the window).
+- Every frame of a moving picture is kept ready in memory, so a short loop of a modest size
+  is the right thing: 480 by 300 pixels, six seconds, twelve frames a second is about 40 MB.
+  A long film in full size would take gigabytes.
+- Not built: a film from a video file (`.mp4`, `.mov`). The toolkit can draw the frames
+  macOS decodes, so it can be added without keeping the film in memory; until then a film is
+  turned into a short loop first. Also not built: how a picture is placed (fit, tile, which
+  corner), blurring or dimming it, several pictures in turn.
 
 **More colours by name**, in `colors`: `window` (what is behind the blocks), `line` (the
 thin lines between and around blocks), `selection`, `cursor`, `band`, `error`, `warning`.

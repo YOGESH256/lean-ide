@@ -225,6 +225,22 @@ pub struct Look {
     pub typing_sparks: Option<bool>,
     /// A small creature that lives at the bottom of the window.
     pub pet: Option<Pet>,
+
+    // ---- single blocks ----
+    /// What single blocks look like on top of the rest, by the block's name: a picture of
+    /// its own behind the terminal, another behind the editor.
+    pub blocks: BTreeMap<String, BlockLook>,
+}
+
+/// The look of one block, where it differs from the window's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlockLook {
+    /// A picture behind this block, as written in the file (found like the window's
+    /// picture: next to the template, or from `~/` or `/`). It can be a picture that moves
+    /// (a GIF, an animated WebP); it has no sound.
+    pub image: Option<String>,
+    /// How strongly the picture shows, from 0 to 1.
+    pub image_opacity: Option<f32>,
 }
 
 /// A small creature that hops along the bottom of the window, in front of everything. It
@@ -681,6 +697,10 @@ fn look_from(value: &Value) -> (Look, Vec<String>) {
                 }
                 Err(problem) => Some(problem),
             },
+            ("blocks", _) => {
+                blocks_from(value, &mut look, &mut notes);
+                None
+            }
             ("pet", _) => match pet_from(value) {
                 Ok(pet) => {
                     look.pet = Some(pet);
@@ -785,6 +805,46 @@ fn motion_from(value: &Value) -> Result<Motion, String> {
         return Err(format!("\"motion\" in \"look\" needs a \"kind\": {kinds}"));
     }
     Ok(motion)
+}
+
+/// The `blocks` part of `look`: `{ "terminal": { "image": "rain.webp", "image_opacity": 0.4 } }`.
+/// As everywhere in `look`, what cannot be used is skipped and named, and the rest applies.
+fn blocks_from(value: &Value, look: &mut Look, notes: &mut Vec<String>) {
+    let Some(blocks) = value.as_object() else {
+        notes.push("\"blocks\" in \"look\" must be an object: { \"terminal\": { \"image\": \"rain.webp\" } } (ignored)".to_string());
+        return;
+    };
+    for (block, value) in blocks {
+        if value.is_null() {
+            continue;
+        }
+        // A block's name is letters, digits, "-" and "_", as everywhere.
+        let plain = !block.is_empty() && block.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let Some(fields) = value.as_object().filter(|_| plain) else {
+            notes.push(format!("\"{block}\" in \"blocks\" must be a block's name with an object: {{ \"image\": \"rain.webp\" }} (ignored)"));
+            continue;
+        };
+        let mut block_look = BlockLook::default();
+        for (field, value) in fields {
+            if value.is_null() {
+                continue;
+            }
+            match field.as_str() {
+                "image" => match value.as_str().map(str::trim).filter(|text| !text.is_empty()) {
+                    Some(path) => block_look.image = Some(path.to_string()),
+                    None => notes.push(format!("\"image\" of the block \"{block}\" must be text in quotes (ignored)")),
+                },
+                "image_opacity" => match value.as_f64().filter(|n| (0.0..=1.0).contains(n)) {
+                    Some(n) => block_look.image_opacity = Some(n as f32),
+                    None => notes.push(format!("\"image_opacity\" of the block \"{block}\" must be a number from 0 to 1 (ignored)")),
+                },
+                _ => notes.push(format!("unknown field \"{field}\" for the block \"{block}\" in \"blocks\" (ignored)")),
+            }
+        }
+        if block_look != BlockLook::default() {
+            look.blocks.insert(block.clone(), block_look);
+        }
+    }
 }
 
 /// The `pet` part of `look`: `"blob"`, or `{ "kind": "ghost", "color": "#ffffff", "size": 2 }`.
@@ -1442,6 +1502,34 @@ mod tests {
         ] {
             assert_eq!(pet(json), (None, problem.to_string()), "{json}");
         }
+    }
+
+    #[test]
+    fn a_single_block_can_have_a_picture_of_its_own() {
+        let json = r#"{ "name": "X", "look": { "blocks": {
+            "terminal": { "image": "rain.webp", "image_opacity": 0.4 },
+            "editor": { "image": "~/Pictures/paper.png" },
+            "files": {},
+            "bad name!": { "image": "x.png" },
+            "output": { "image": 3, "image_opacity": 7, "glow": true }
+        } } }"#;
+        let t = Template::parse(json).unwrap();
+        assert_eq!(t.look.blocks.len(), 2);
+        assert_eq!(t.look.blocks["terminal"], BlockLook { image: Some("rain.webp".into()), image_opacity: Some(0.4) });
+        assert_eq!(t.look.blocks["editor"], BlockLook { image: Some("~/Pictures/paper.png".into()), image_opacity: None });
+        let mut notes = t.notes.clone();
+        notes.sort();
+        assert_eq!(
+            notes,
+            [
+                "\"bad name!\" in \"blocks\" must be a block's name with an object: { \"image\": \"rain.webp\" } (ignored)",
+                "\"image\" of the block \"output\" must be text in quotes (ignored)",
+                "\"image_opacity\" of the block \"output\" must be a number from 0 to 1 (ignored)",
+                "unknown field \"glow\" for the block \"output\" in \"blocks\" (ignored)",
+            ]
+        );
+        let t = Template::parse(r#"{ "name": "X", "look": { "blocks": "all" } }"#).unwrap();
+        assert!(t.look.blocks.is_empty() && t.notes[0].starts_with("\"blocks\" in \"look\" must be an object"));
     }
 
     #[test]

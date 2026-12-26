@@ -133,6 +133,8 @@ pub struct Shell {
     /// file as last seen. A difference on disk means the picture came, changed or went.
     picture_file: Option<PathBuf>,
     picture_stamp: Option<(SystemTime, u64)>,
+    /// The same for the pictures that single blocks have behind them.
+    block_picture_stamps: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
     /// What the status bar says about the picture right now, if anything. It is taken back as
     /// soon as it is no longer true.
     picture_problem: Option<String>,
@@ -451,7 +453,7 @@ impl Shell {
         });
         // A shell that goes away (another kit takes the window) takes its floating windows along.
         cx.on_release(|shell, cx| shell.close_floats(cx)).detach();
-        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, block_picture_stamps: Vec::new(), picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
         if config::kit_of(&shell.choice).is_some() {
             shell.on_allowed = Some(shell.template.on.clone());
         }
@@ -482,11 +484,16 @@ impl Shell {
         if let Some(dir) = &self.templates_dir {
             let _ = config::bring_files(dir, &self.template_file);
         }
-        let (picture, problem) = match self.picture() {
-            Some(Ok(path)) => (Some(path), None),
-            Some(Err(why)) => (None, Some(format!("Template: {why}"))),
-            None => (None, None),
+        let (picture, mut problems) = match self.picture() {
+            Some(Ok(path)) => (Some(path), Vec::new()),
+            Some(Err(why)) => (None, vec![why]),
+            None => (None, Vec::new()),
         };
+        // The pictures of single blocks: the same rules, and the same place to say what is
+        // wrong with one.
+        let (block_pictures, block_problems) = self.block_pictures();
+        problems.extend(block_problems);
+        let problem = (!problems.is_empty()).then(|| format!("Template: {}", problems.join("; ")));
         // What the status bar said about the picture last time may no longer be true: it is
         // taken out, and said again below if it still holds.
         if let Some(old) = self.picture_problem.take() {
@@ -515,8 +522,18 @@ impl Shell {
         // Remembered, so that a picture that appears, changes or goes away later is noticed.
         self.picture_file = self.template.look.image.as_deref().and_then(|written| config::picture_path(written, self.templates_dir.as_deref(), config::home_dir().as_deref()).ok());
         self.picture_stamp = self.picture_file.as_deref().and_then(stamp_of);
+        self.block_picture_stamps = self
+            .template
+            .look
+            .blocks
+            .values()
+            .filter_map(|block| config::picture_path(block.image.as_deref()?, self.templates_dir.as_deref(), config::home_dir().as_deref()).ok())
+            .map(|path| (stamp_of(&path), path))
+            .map(|(stamp, path)| (path, stamp))
+            .collect();
 
-        let theme = Theme::from_look(&self.template.look, window.appearance(), picture);
+        let mut theme = Theme::from_look(&self.template.look, window.appearance(), picture);
+        theme.block_pictures = block_pictures;
         window.set_background_appearance(if theme.glass { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque });
         cx.set_global(theme);
         cx.refresh_windows();
@@ -563,7 +580,27 @@ impl Shell {
     /// The template's picture as a file that can be shown, or the reason it cannot be. None
     /// when the template names no picture.
     fn picture(&self) -> Option<Result<PathBuf, String>> {
-        let written = self.template.look.image.as_deref()?;
+        self.picture_named(self.template.look.image.as_deref()?)
+    }
+
+    /// The pictures that single blocks have behind them, as files that can be shown, by the
+    /// block's name; and what is wrong with those that cannot be.
+    fn block_pictures(&self) -> (std::collections::BTreeMap<String, (PathBuf, f32)>, Vec<String>) {
+        let (mut pictures, mut problems) = (std::collections::BTreeMap::new(), Vec::new());
+        for (block, look) in &self.template.look.blocks {
+            match look.image.as_deref().and_then(|written| self.picture_named(written)) {
+                Some(Ok(path)) => {
+                    pictures.insert(block.clone(), (path, look.image_opacity.unwrap_or(1.0)));
+                }
+                Some(Err(why)) => problems.push(format!("{why} (for the block \"{block}\")")),
+                None => {}
+            }
+        }
+        (pictures, problems)
+    }
+
+    /// A picture named in the template as a file that can be shown, or the reason it cannot.
+    fn picture_named(&self, written: &str) -> Option<Result<PathBuf, String>> {
         let path = match config::picture_path(written, self.templates_dir.as_deref(), config::home_dir().as_deref()) {
             Ok(path) => path,
             Err(why) => return Some(Err(why)),
@@ -579,13 +616,18 @@ impl Shell {
     /// Follows the picture's file while the app runs: one that is put there later, replaced by
     /// another, or taken away.
     fn follow_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.picture_file.clone() else { return };
-        if stamp_of(&path) == self.picture_stamp {
+        // The window's picture, and the pictures of single blocks.
+        let window_picture = self.picture_file.clone().map(|path| (path, self.picture_stamp));
+        let changed: Vec<PathBuf> =
+            window_picture.into_iter().chain(self.block_picture_stamps.iter().cloned()).filter(|(path, stamp)| stamp_of(path) != *stamp).map(|(path, _)| path).collect();
+        if changed.is_empty() {
             return;
         }
         // The toolkit keeps every picture it has read, by its path. That copy has to go, or
         // the old picture would stay on screen.
-        cx.remove_asset::<ImgResourceLoader>(&Resource::from(path));
+        for path in changed {
+            cx.remove_asset::<ImgResourceLoader>(&Resource::from(path));
+        }
         self.apply_look(window, cx);
     }
 
@@ -1191,6 +1233,9 @@ impl Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
+            // A picture of the front block's own lies on the group's coat, under the names and
+            // the block, and follows the round corners (it lies inside the border).
+            .children(ids.get(active).and_then(|id| backdrop::block_picture(theme, id, (theme.radius - theme.border).max(0.0))))
             .when(with_header, |group| group.child(header))
             .child(content)
             .child(self.floats.measure(ids))
