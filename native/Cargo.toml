@@ -15,6 +15,7 @@ members = [
     "crates/term",
     "crates/minimap",
     "crates/preview",
+    "crates/film",
     "app",
 ]
 
