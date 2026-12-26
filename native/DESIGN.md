@@ -565,7 +565,7 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | history (the past of the file in front) | not built yet: an empty shell with its name |
 | notes (a scratchpad that belongs to the project) | not built yet: an empty shell with its name |
 | open (the open files as a list) | not built yet: an empty shell with its name |
-| look (the look of the window, to change by hand) | not built yet: an empty shell with its name |
+| look (the look of the window, to change by hand) | built: see "The Look block" below |
 
 ### Find and replace in the editor
 
@@ -731,7 +731,36 @@ Not built yet.
 
 #### The Look block (`look`)
 
-Not built yet.
+Controls for the `look` of the template in use. A change shows in the whole window at once and
+is written into the template's file a moment later, once a drag is over.
+
+- The file is the truth. The block keeps no look of its own: each time it is drawn it shows
+  what the template says now, also after the file was edited by hand or another template was
+  chosen. A setting the file does not have shows what the theme uses, fainter; the × beside a
+  setting the file has takes it out again.
+- Colours: a square and its `#rrggbb` for the accent and every colour a template can name. A
+  click opens three sliders (hue, how strong, how light) and a line to type the code.
+- Also: fonts (a list to narrow by typing; for code, the fonts whose letters all have the same
+  width come first), sizes, the blocks as pieces, tabs and bars, the editor, dark or light,
+  glass, a gradient, a pattern. What belongs to a gradient or a pattern shows only with one.
+- Shuffle makes up a whole look: a hue and a dark or light ground by chance, the other colours
+  worked out from them so that they can be read, and one of a few sets of the other settings.
+  Fonts, sizes and which bars there are stay; a picture and glass go, because nobody can say
+  what could be read over them. Undo shuffle goes back one shuffle at a time, until the file
+  is edited by hand or another template is chosen. Reset takes the whole look out of the file,
+  after asking once.
+- While the text cannot be told from the background, the block draws itself in black or white,
+  so that the way back can be seen.
+- How it works: the block asks with a note on the hub (`ChangeLook`), and the shell makes the
+  change (`change_look` in `shell.rs`). One setting is changed in the file's own JSON
+  (`crates/config/src/template/change.rs`), so what this version does not understand stays. A
+  value that is not allowed changes nothing. A file with a mistake is not written over, and
+  the look does not change until it is fixed.
+- The sliders, ticks and lists are in `app/src/controls.rs`, for any block to use.
+
+Not built: controls for the picture (`image`, `image_opacity`); undo for anything but a shuffle;
+saving the look as a new template. A font the system does not list (Courier, on a Mac) can be
+named in the file but not picked here.
 
 ## Where things live
 
