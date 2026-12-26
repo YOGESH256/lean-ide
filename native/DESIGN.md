@@ -339,11 +339,36 @@ front of everything:
   one would cover the picture whole.
 - Every frame of a moving picture is kept ready in memory, so a short loop of a modest size
   is the right thing: 480 by 300 pixels, six seconds, twelve frames a second is about 40 MB.
-  A long film in full size would take gigabytes.
-- Not built: a film from a video file (`.mp4`, `.mov`). The toolkit can draw the frames
-  macOS decodes, so it can be added without keeping the film in memory; until then a film is
-  turned into a short loop first. Also not built: how a picture is placed (fit, tile, which
-  corner), blurring or dimming it, several pictures in turn.
+  For anything longer or larger use a film from a video file.
+- **A film from a video file** (`.mp4`, `.mov`, `.m4v`) goes in the same two places, written
+  the same way: `"image": "waves.mp4"`, or `"terminal": { "image": "rain.mov" }`. It plays in
+  a loop and always without sound: the sound in the file is never opened. It is cropped to
+  fill its place, like a picture.
+- A film is not kept in memory. A thread of its own takes the frames out of the file as they
+  are needed and keeps at most four waiting. So a film may be long and its file of any size:
+  the 40 MB limit is for pictures, which are loaded whole. A film with a side longer than 2560
+  pixels is made smaller while it is decoded.
+- The window is drawn when the film has a new frame, not as often as the screen could. While
+  no window of the app is being worked in the film stands still, and as nobody takes a frame
+  nothing is decoded; it goes on where it was. With the Mac set to reduce motion only the
+  first frame shows.
+- The toolkit draws a frame as a solid rectangle. For `image_opacity` below 1, the colour under
+  the film is laid over it with the strength that is left: the window's gradient or colour,
+  and for a block its coat with the window's colour under it. So the desktop behind glass, a
+  pattern, or a picture behind the window does not show through a faint film as it does
+  through a faint picture. Round corners are made of rows one screen pixel high, so their
+  edge is a little less smooth than a picture's.
+- A film is followed like a picture: put there later, changed or taken away. One that cannot
+  be played is said in the status bar, with the block's name where it belongs to one. That
+  comes a moment later than for a picture, because the film is opened on its own thread.
+- What macOS can decode can be played (H.264, HEVC, ProRes; not WebM or VP9). A film taken with
+  the phone held upright is turned the right way up. A very bright (HDR) film is brought down
+  to ordinary colours.
+- How it works: `crates/film` decides which frame is due (`pacing.rs`), runs the thread and
+  the queue (`player.rs`) and asks macOS for the frames (`mac.rs`, with AVFoundation);
+  `app/src/films.rs` keeps the open films and draws them.
+- Not built: films on Windows and Linux (the status bar says so there); how a picture is
+  placed (fit, tile, which corner), blurring or dimming it, several pictures in turn.
 
 **More colours by name**, in `colors`: `window` (what is behind the blocks), `line` (the
 thin lines between and around blocks), `selection`, `cursor`, `band`, `error`, `warning`.
