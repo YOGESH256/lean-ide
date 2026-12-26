@@ -196,8 +196,8 @@ Floating blocks are part of the template, next to the layout:
   it: `cmd-shift-f`, `ctrl-enter`, `f5`. The template's keys come on top of the built-in ones
   and win over them. A key that types or moves in text needs `cmd`, `ctrl` or `alt` in front.
 - A command's name is either one of the shell's own (`save`, `close_tab`, `next_tab`,
-  `prev_tab`, `new_file`, `open_file`, `find`, `replace`, `find_next`, `find_previous`, `stop`,
-  `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
+  `prev_tab`, `new_file`, `open_file`, `find`, `replace`, `find_next`, `find_previous`,
+  `find_in_files`, `stop`, `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
   a pack defines). So one key does the right thing in every language.
 - `on`: when something happens, run these commands of the pack, one after the other and out of
   sight; only a failure is reported, and it stops the rest. Today the one event is `save`
@@ -556,15 +556,15 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | output (what the last command printed) | built |
 | terminal | built: see "The Terminal block" below |
 | changes (version control) | built: see "The Changes block" below |
-| search (find a text in every file of the project) | not built yet: an empty shell with its name |
+| search (find a text in every file of the project) | built: see "The Search block" below |
 | outline (the functions and classes of the file in front) | not built yet: an empty shell with its name |
 | problems (every mistake the language helpers found) | not built yet: an empty shell with its name |
 | minimap (the whole file in front, small) | not built yet: an empty shell with its name |
 | preview (the file in front as it will look) | not built yet: an empty shell with its name |
 | docs (help for whatever the cursor is on) | not built yet: an empty shell with its name |
 | history (the past of the file in front) | not built yet: an empty shell with its name |
-| notes (a scratchpad that belongs to the project) | not built yet: an empty shell with its name |
-| open (the open files as a list) | not built yet: an empty shell with its name |
+| notes (a scratchpad that belongs to the project) | built: see "The Notes block" below |
+| open (the open files as a list) | built: see "The Open files block" below |
 | look (the look of the window, to change by hand) | not built yet: an empty shell with its name |
 
 ### Find and replace in the editor
@@ -695,7 +695,29 @@ a template names it or the menu puts it there. Each is one view in a file of its
 
 #### The Search block (`search`)
 
-Not built yet.
+Finds a text in every file of the project.
+
+- Cmd+Shift+F (the shell's command `find_in_files`, also in the Edit menu) puts the block on
+  screen if it is not, and gives it the keyboard. If part of one line is selected in the file
+  in front, that becomes what is looked for. In a window that shows neither the editor nor the
+  file tree (a to-do list) the command does nothing.
+- "Aa" and "Word" mean what they mean in the find bar: the same code decides what a place is.
+- The search starts a quarter of a second after the typing stops, and at once on Enter or on a
+  switch. Enter with the same text searches again. It runs in the background; when something
+  else is looked for it is told to stop, and the new search does not wait for it.
+- The places are grouped by file, in the order of the file tree, with their number above
+  ("38 places in 7 files"). Each has its line's number and text, with the found part marked and
+  always in view. A click opens the file at that line; a click on a file, at its first place.
+- Limits: folders named `.git`, `node_modules`, `target`, `.venv`, `dist`, `build` and hidden
+  folders are not looked into; files over 1 MB and files that are not text (UTF-8) are skipped;
+  links are not followed; at most 20,000 files are looked at and 2,000 places listed. Whatever
+  that left out is said below the list. A line longer than 300 letters is shown cut around the
+  place.
+- The files are searched as they are on disk: text that is not saved yet is not found, and the
+  list does not follow later changes until the next search.
+- Not built: replacing in all files; choosing which files to look in, or following
+  `.gitignore`; regular expressions; going through the list with the keys; folding a file's
+  places away.
 
 #### The Outline block (`outline`)
 
@@ -723,11 +745,35 @@ Not built yet.
 
 #### The Notes block (`notes`)
 
-Not built yet.
+A scratchpad that belongs to the project.
+
+- It holds the same text view as the editor, so typing, undo, copy and paste work as there.
+- The notes are kept outside the project, so they never show up in git: in
+  `~/.lean/data/notes/`, in a file named after the project's folder and a short mark made from
+  its full path (`app-46665e97.md`). Two projects named `app` do not share notes, and the same
+  project opened again shows the same ones. With no project open the file is `no-project.md`.
+- Nobody saves them: they are written a second after the typing stops, and when the keyboard or
+  the person leaves the block, the kit is changed or the app is quit. If that fails, the status
+  bar says why, and it is tried again every five seconds. A file that cannot be read is
+  not opened as an empty page: that would wipe it.
+- When a second window wrote the same notes meanwhile, its text is copied aside
+  (`app-46665e97.kept-1.md`) before this one's is written, and the status bar says so.
+- Not built: finding in the notes (Cmd+F and Cmd+S are for the file in front of the editor);
+  more than one page; notes that move along when the project's folder is moved or renamed.
 
 #### The Open files block (`open`)
 
-Not built yet.
+The open files as a list, one row each, in the order of their tabs.
+
+- A row has the file's name, a dot when it is unsaved, and a mark when it is the one in front.
+  When two open files have the same name, as much of their folders as tells them apart stands
+  beside it in quiet text.
+- A click brings the file to the front. The × that shows under the pointer closes it, and asks
+  first about unsaved text exactly as the × on a tab does.
+- It follows the editor block as files are opened, closed and changed, and is drawn again only
+  when one of its rows is different.
+- Not built: dragging rows into another order; closing several at once; going through the list
+  with the keys.
 
 #### The Look block (`look`)
 
