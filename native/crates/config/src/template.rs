@@ -1467,6 +1467,10 @@ mod tests {
                 assert!(["editor", "files", "changes", "output", "terminal"].contains(block), "{} names the block {block}", built_in.file);
             }
             assert!(template.programs.is_empty() && template.on.is_empty(), "{} runs something", built_in.file);
+            // Nothing in it belongs to one computer: no block in a window of its own (which
+            // has a place on one screen), and nothing the window wrote back into the file.
+            assert!(template.floating.is_empty(), "{} has a block in a window of its own", built_in.file);
+            assert!(!built_in.json.contains("\"display\""), "{} names a screen", built_in.file);
             // The picture it names is one of the files it brings along.
             if let Some(picture) = &template.look.image {
                 assert!(built_in.files.iter().any(|(name, content)| name == picture && !content.is_empty()), "{} names the picture {picture} but does not bring it", built_in.file);

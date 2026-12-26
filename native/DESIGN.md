@@ -563,23 +563,28 @@ A slim bar between the tabs and the text, for the file in front. It is a strip a
 block and not a box floating over the text, so it never covers a line that was found.
 
 - Cmd+F opens it. If part of one line is selected, that text becomes what is looked for; it
-  stands selected in the input, so typing puts something new in its place. The bar takes its
+  stands selected in the input, so typing puts something new in its place. (Not a selection
+  with a tab in it: the bar's line would turn the tab into a gap and look for another text
+  than the one selected. The bar then opens with what it held before.) The bar takes its
   room from the text below it; the line with the cursor stays in view all the same. If
   another window of the app had the keyboard, the window with the bar comes to the front.
 - Places are found while the person types, letter by letter, and again whenever the file's
   text changes. Every place is marked softly in the text. The one gone to is marked more
   strongly and brought into view (to the middle, if it was out of view). The bar counts:
   "3 of 12", "12 results" when the cursor is on none of them, "No results". Past 10,000
-  places it stops counting and says "10,000+"; going from place to place then goes round
-  after the 10,000th. (Replace All still replaces every place.)
+  places it stops counting and says "10,000+". Everything else stays as it is: far down such
+  a file the next place is still the one below the cursor, places there are marked, and
+  Replace reaches them (they are looked for in the text itself, from where the cursor is).
 - Enter or Cmd+G goes to the next place, Shift+Enter or Cmd+Shift+G to the previous one;
   after the last comes the first again. Cmd+G and Cmd+Shift+G also work with the keyboard in
   the text, and after the bar was closed: they look for what was looked for last.
 - Escape closes the bar (from the text too) and gives the keyboard back to the text. The
   place that was gone to stays selected.
 - Two switches: "Aa" (capital letters must be the same; off at first, so `Name` finds
-  `name`) and "Word" (whole words only: `cat` is not found in `category`). They stay as set
-  for as long as the window is open.
+  `name`) and "Word" (whole words only: `cat` is not found in `category`). A word is made of
+  letters, digits and the underscore, in any writing; quotes, dashes and other signs stand
+  between words, so `cat` is found in `“cat”`. They stay as set for as long as the window
+  is open.
 - Cmd+Option+F opens the bar with a second line: what to put in the place of what is found.
   The keyboard goes to that line when what to look for is settled already (it came from the
   selection, or was just being typed), else to the first line.

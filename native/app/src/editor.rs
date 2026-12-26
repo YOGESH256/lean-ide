@@ -676,7 +676,7 @@ impl EditorView {
             return Vec::new();
         }
         let Some(search) = self.search.as_mut() else { return Vec::new() };
-        find::in_lines(&search.found(&self.buffer).matches, lines).to_vec()
+        search.in_lines(&self.buffer, lines)
     }
 
     /// The room for the text is about to get lower (the find bar opens above it, or grows a

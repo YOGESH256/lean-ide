@@ -181,10 +181,12 @@ fn small_plain_form(letter: char) -> Option<u8> {
     }
 }
 
-/// Letters, digits and the underscore make up words; so does every letter outside plain
-/// English, as for moving by words and for a double click.
+/// Letters, digits and the underscore make up words, in any writing: `é` and `日` are letters.
+/// Everything else stands between words, also the signs that are not plain English: a curly
+/// quote, a long dash, three dots in one sign, a space that does not break. (Counting those
+/// as letters would hide `cat` in `“cat”` from a search for whole words.)
 fn is_word_letter(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || !c.is_ascii()
+    c.is_alphanumeric() || c == '_'
 }
 
 /// Every place in the buffer where the query is found, up to `MOST_MATCHES` of them.
@@ -205,6 +207,40 @@ pub fn find_all(buffer: &Buffer, query: &Query) -> Found {
         }
     }
     found
+}
+
+/// One place as a stretch of the text, from the columns it has on its line.
+fn place(line: usize, cols: Range<usize>) -> Range<Pos> {
+    Pos::new(line, cols.start)..Pos::new(line, cols.end)
+}
+
+/// Every place on the lines `lines`, found by looking at those lines themselves. On each line
+/// the places are the same ones a search of the whole text gives: they are counted off from
+/// the start of the line and do not overlap.
+fn places_on_lines(buffer: &Buffer, needle: &Needle, lines: Range<usize>) -> Vec<Range<Pos>> {
+    let mut places = Vec::new();
+    for line in lines.start..lines.end.min(buffer.line_count()) {
+        let text = buffer.line(line);
+        let mut from = 0;
+        while let Some(cols) = needle.next_in_line(text, from) {
+            from = cols.end;
+            places.push(place(line, cols));
+        }
+    }
+    places
+}
+
+/// The first place that starts at `from` or later, found by reading on from there. None when
+/// there is none before the end of the text.
+fn first_from(buffer: &Buffer, needle: &Needle, from: Pos) -> Option<Range<Pos>> {
+    (from.line..buffer.line_count()).find_map(|line| places_on_lines(buffer, needle, line..line + 1).into_iter().find(|place| place.start >= from))
+}
+
+/// The last place that ends at `before` or earlier, found by reading back from there. None
+/// when there is none after the start of the text.
+fn last_before(buffer: &Buffer, needle: &Needle, before: Pos) -> Option<Range<Pos>> {
+    let last_line = before.line.min(buffer.line_count().saturating_sub(1));
+    (0..=last_line).rev().find_map(|line| places_on_lines(buffer, needle, line..line + 1).into_iter().rev().find(|place| place.end <= before))
 }
 
 /// Going forwards from `from`: the first place that starts there or later. After the last
@@ -256,7 +292,12 @@ pub fn in_columns(on_one_line: &[Range<Pos>], first: usize, last: usize) -> &[Ra
 pub fn selected_line(buffer: &Buffer, selection: &Selection) -> Option<String> {
     let range = selection.range();
     let (start, end) = (buffer.clamp(range.start), buffer.clamp(range.end));
-    (start.line == end.line && start < end).then(|| buffer.slice(start..end))
+    let text = (start.line == end.line && start < end).then(|| buffer.slice(start..end))?;
+    // The find bar's input holds one line of plain letters: a tab typed or pasted into it
+    // becomes a space. A selection with a tab in it would so be looked for as another text
+    // than the one selected, found elsewhere or nowhere. Better to open the bar with what it
+    // held before.
+    (!text.chars().any(char::is_control)).then_some(text)
 }
 
 /// Puts `with` in every place where the query is found, all of them (not only the first
@@ -365,6 +406,19 @@ impl Search {
     /// and the other way round. None only when the text is found nowhere.
     pub fn step(&mut self, buffer: &Buffer, selection: &Selection, go: Go) -> Option<Range<Pos>> {
         let selected = selection.range();
+        if self.found(buffer).more {
+            // There are more places than are listed (the list stops at `MOST_MATCHES`). The
+            // list alone would send a cursor far down the file back to the top, past every
+            // place below it. So the next place is found by reading on from the cursor, in
+            // the text itself; with that many places it is never far.
+            let needle = Needle::new(&self.query);
+            let end_of_text = Pos::new(buffer.line_count(), 0);
+            return match go {
+                Go::Next => first_from(buffer, &needle, selected.end).or_else(|| first_from(buffer, &needle, Pos::new(0, 0))),
+                Go::FromCursor => first_from(buffer, &needle, selected.start).or_else(|| first_from(buffer, &needle, Pos::new(0, 0))),
+                Go::Previous => last_before(buffer, &needle, selected.start).or_else(|| last_before(buffer, &needle, end_of_text)),
+            };
+        }
         let places = &self.found(buffer).matches;
         let ix = match go {
             // Looking on from the end of a selected place gives the place after it.
@@ -375,12 +429,35 @@ impl Search {
         ix.map(|ix| places[ix].clone())
     }
 
+    /// The places on the lines `lines`, for drawing. Past the end of the list (when there
+    /// are more places than are listed) the lines themselves are looked at, so that a place
+    /// far down a file full of them is marked like any other.
+    pub fn in_lines(&mut self, buffer: &Buffer, lines: Range<usize>) -> Vec<Range<Pos>> {
+        let found = self.found(buffer);
+        let listed_to = found.matches.last().map_or(0, |last| last.start.line);
+        if found.more && lines.end > listed_to {
+            return places_on_lines(buffer, &Needle::new(&self.query), lines);
+        }
+        in_lines(&found.matches, lines).to_vec()
+    }
+
+    /// Whether the selection is exactly on a place: one of the listed ones, or one past the
+    /// end of the list.
+    fn is_on_a_place(&mut self, buffer: &Buffer, selection: &Selection) -> bool {
+        let found = self.found(buffer);
+        if current(&found.matches, selection).is_some() {
+            return true;
+        }
+        let selected = selection.range();
+        found.more && selected.start.line == selected.end.line && places_on_lines(buffer, &Needle::new(&self.query), selected.start.line..selected.start.line + 1).contains(&selected)
+    }
+
     /// One press of "Replace". With the selection exactly on a place, that place gets `with`
     /// (as one undo step of its own) and the next place is gone to. With the selection
     /// anywhere else, the first place from there on is only gone to: nothing is replaced
     /// that was not looked at first, and the press after this one replaces it.
     pub fn replace_step(&mut self, buffer: &mut Buffer, selection: &Selection, with: &str) -> ReplaceStep {
-        let on_a_place = current(&self.found(buffer).matches, selection).is_some();
+        let on_a_place = self.is_on_a_place(buffer, selection);
         let mut after = *selection;
         if on_a_place {
             // Never joined to typing before or after it.
@@ -886,5 +963,79 @@ mod tests {
         for took in [common, rare, nowhere] {
             assert!(took.as_millis() < 500, "a search took {took:?}");
         }
+    }
+
+    #[test]
+    fn a_whole_word_can_stand_next_to_signs_that_are_not_plain_english() {
+        // Curly quotes, a long dash, three dots in one sign, a space that does not break.
+        assert_eq!(places("“cat” — cat… cat\u{a0}cat", &word("cat")).len(), 4);
+        // Letters of other writings are still letters: no whole word here.
+        assert_eq!(places("écat caté 日cat cat日", &word("cat")), []);
+        assert_eq!(places("日本 日本語", &word("日本")), [(0, 0, 6)]);
+    }
+
+    /// A text with one `value` on each of `lines` lines: more places than are listed.
+    fn many_places(lines: usize) -> Buffer {
+        Buffer::new(&vec!["x = value"; lines].join("\n"))
+    }
+
+    fn at(line: usize) -> Selection {
+        Selection::at(Pos::new(line, 0))
+    }
+
+    #[test]
+    fn far_down_a_file_full_of_places_the_next_one_is_the_one_below_the_cursor() {
+        let buffer = many_places(MOST_MATCHES + 2000);
+        let mut search = Search::new(query("value"));
+        assert!(search.found(&buffer).more);
+        let last = MOST_MATCHES + 1999;
+        // Below the end of the list: on to the place on this line, not back to the top.
+        assert_eq!(search.step(&buffer, &at(11_000), Go::FromCursor).unwrap().start, Pos::new(11_000, 4));
+        let on_it = Selection { anchor: Pos::new(11_000, 4), head: Pos::new(11_000, 9) };
+        assert_eq!(search.step(&buffer, &on_it, Go::Next).unwrap().start, Pos::new(11_001, 4));
+        assert_eq!(search.step(&buffer, &on_it, Go::Previous).unwrap().start, Pos::new(10_999, 4));
+        // After the very last place comes the first; before the first, the very last (not
+        // the last one listed).
+        let on_last = Selection { anchor: Pos::new(last, 4), head: Pos::new(last, 9) };
+        assert_eq!(search.step(&buffer, &on_last, Go::Next).unwrap().start, Pos::new(0, 4));
+        assert_eq!(search.step(&buffer, &at(0), Go::Previous).unwrap().start, Pos::new(last, 4));
+        // Among the listed places nothing is different.
+        assert_eq!(search.step(&buffer, &at(5), Go::FromCursor).unwrap().start, Pos::new(5, 4));
+        // All of that without searching the text again.
+        assert_eq!(search.searches(), 1);
+    }
+
+    #[test]
+    fn places_past_the_end_of_the_list_are_marked_and_can_be_replaced() {
+        let mut buffer = many_places(MOST_MATCHES + 2000);
+        let mut search = Search::new(query("value"));
+        // Marked: ten lines far down have their ten places; so have ten lines near the top.
+        assert_eq!(search.in_lines(&buffer, 11_000..11_010).len(), 10);
+        assert_eq!(search.in_lines(&buffer, 11_000..11_010)[0], Pos::new(11_000, 4)..Pos::new(11_000, 9));
+        assert_eq!(search.in_lines(&buffer, 100..110).len(), 10);
+        // Lines past the end of the text have none.
+        assert_eq!(search.in_lines(&buffer, 20_000..20_010), []);
+        // Replaced: with the selection on such a place, Replace puts the new text there and
+        // goes to the place below.
+        let on_it = Selection { anchor: Pos::new(11_000, 4), head: Pos::new(11_000, 9) };
+        let step = search.replace_step(&mut buffer, &on_it, "number");
+        assert!(step.replaced);
+        assert_eq!(buffer.line(11_000), "x = number");
+        assert_eq!(step.selection.range(), Pos::new(11_001, 4)..Pos::new(11_001, 9));
+        // A selection that is on no place is only moved on, as everywhere.
+        let step = search.replace_step(&mut buffer, &at(11_500), "number");
+        assert!(!step.replaced);
+        assert_eq!(step.selection.range(), Pos::new(11_500, 4)..Pos::new(11_500, 9));
+    }
+
+    #[test]
+    fn a_selection_with_a_tab_in_it_is_not_taken_as_the_text_to_look_for() {
+        let buffer = Buffer::new("a\tb = 1\n\tfoo()");
+        let select = |from: (usize, usize), to: (usize, usize)| Selection { anchor: Pos::new(from.0, from.1), head: Pos::new(to.0, to.1) };
+        // Plain letters on one line: taken.
+        assert_eq!(selected_line(&buffer, &select((1, 1), (1, 4))), Some("foo".to_string()));
+        // With a tab in it: not taken (the input would turn the tab into a space).
+        assert_eq!(selected_line(&buffer, &select((0, 0), (0, 3))), None);
+        assert_eq!(selected_line(&buffer, &select((1, 0), (1, 4))), None);
     }
 }

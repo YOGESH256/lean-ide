@@ -1207,7 +1207,10 @@ impl Render for Shell {
         // in the middle when it says how wide they may be together (a page on a desk).
         let blocks = div().h_full().flex_1().min_w_0().p(px(theme.gap)).when_some(theme.max_width, |blocks, width| blocks.max_w(px(width))).children(arrangement);
         let said_by_blocks = self.shown().flat_map(|block| block.status(cx)).filter(|item| !item.text.trim().is_empty()).map(|item| item.tone);
-        let with_status_bar = has_status_bar(theme.status_bar, self.message.is_some() || self.quiet.read(cx).title().is_some(), said_by_blocks);
+        // Of the shell's own messages only a mistake counts: "Template: Greenbar", said when
+        // a template is chosen, must not bring back the bar that very template leaves out.
+        let must_be_seen = self.message.as_ref().is_some_and(|message| message.is_error) || self.quiet.read(cx).title().is_some();
+        let with_status_bar = has_status_bar(theme.status_bar, must_be_seen, said_by_blocks);
         // From the back: the window's own colour, what the template puts behind the blocks
         // (a gradient, a picture, a pattern), the bars and blocks, and last what it puts in
         // front of everything.
@@ -1240,8 +1243,8 @@ fn has_header(headers: Headers, blocks: usize) -> bool {
 }
 
 /// Whether the bar at the bottom is drawn. A template can do without it, but it comes back
-/// for as long as there is something in it that must not go unseen: a message of the shell
-/// (a mistake in the template's own file, a command that failed), or anything a block says
+/// for as long as there is something in it that must not go unseen: a mistake the shell
+/// reports (in the template's own file, a command that failed), or anything a block says
 /// there that is more than a quiet standing note (a file that could not be saved, a file
 /// that changed on disk, the problem under the cursor, a program that is running). `tones`
 /// are those of the blocks' entries that say something.
