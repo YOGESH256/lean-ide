@@ -241,6 +241,15 @@ pub fn in_lines(matches: &[Range<Pos>], lines: Range<usize>) -> &[Range<Pos>] {
     &matches[from..to.max(from)]
 }
 
+/// Of the places on ONE line, those that touch the columns from `first` to `last` (byte
+/// offsets, both counted in). A line can be very long (a file packed into one line) and hold
+/// thousands of places; only those in the part of the line that is in view are drawn.
+pub fn in_columns(on_one_line: &[Range<Pos>], first: usize, last: usize) -> &[Range<Pos>] {
+    let from = on_one_line.partition_point(|place| place.end.col < first);
+    let to = on_one_line.partition_point(|place| place.start.col <= last);
+    &on_one_line[from..to.max(from)]
+}
+
 /// The text to look for when the find bar opens: what is selected, when that is part of one
 /// line. A selection over several lines is not something to look for (the text looked for is
 /// one line), and neither is no selection at all.
@@ -642,6 +651,22 @@ mod tests {
         assert_eq!(lines_of(4..9), [5]);
         assert_eq!(lines_of(6..9), []);
         assert_eq!(lines_of(3..3), []);
+    }
+
+    #[test]
+    fn only_the_places_in_the_columns_in_view_are_handed_out_for_drawing() {
+        // One long line with a place every ten bytes: at 0, 10, 20, ... 90.
+        let buffer = Buffer::new(&"ab________".repeat(10));
+        let found = find_all(&buffer, &query("ab")).matches;
+        let starts = |first: usize, last: usize| in_columns(&found, first, last).iter().map(|place| place.start.col).collect::<Vec<_>>();
+        assert_eq!(starts(0, 100), [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
+        assert_eq!(starts(25, 55), [30, 40, 50]);
+        // A place that is cut by the edge of the view still counts, at either edge.
+        assert_eq!(starts(11, 30), [10, 20, 30]);
+        assert_eq!(starts(12, 29), [10, 20]);
+        assert_eq!(starts(13, 19), []);
+        assert_eq!(starts(95, 400), []);
+        assert_eq!(in_columns(&[], 0, 10), []);
     }
 
     #[test]

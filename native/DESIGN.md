@@ -459,7 +459,9 @@ A slim bar between the tabs and the text, for the file in front. It is a strip a
 block and not a box floating over the text, so it never covers a line that was found.
 
 - Cmd+F opens it. If part of one line is selected, that text becomes what is looked for; it
-  stands selected in the input, so typing puts something new in its place.
+  stands selected in the input, so typing puts something new in its place. The bar takes its
+  room from the text below it; the line with the cursor stays in view all the same. If
+  another window of the app had the keyboard, the window with the bar comes to the front.
 - Places are found while the person types, letter by letter, and again whenever the file's
   text changes. Every place is marked softly in the text. The one gone to is marked more
   strongly and brought into view (to the middle, if it was out of view). The bar counts:
