@@ -34,6 +34,11 @@ pub struct FrontFile {
 }
 
 impl EditorArea {
+    /// The folder that is open in the window, if one is.
+    pub fn project(&self) -> Option<&std::path::Path> {
+        self.root.as_deref()
+    }
+
     /// The open files, in the order of their tabs.
     pub fn open_tabs(&self, cx: &App) -> Vec<OpenTab> {
         self.tabs

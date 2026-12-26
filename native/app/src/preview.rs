@@ -66,6 +66,10 @@ struct Page {
     blocks: Arc<Vec<Block>>,
     /// The folder the file is in: where its pictures are looked for.
     folder: PathBuf,
+    /// The folder a picture must really lie in to be shown: the project, or the file's own
+    /// folder when the file is not part of the project. A text must not be able to show a
+    /// picture from anywhere on the disk (see `inline::inside`).
+    within: PathBuf,
     list: ListState,
     /// How far each block of code is scrolled sideways, by the place of its first part. All
     /// parts of long code share one, so that they move together.
@@ -109,6 +113,9 @@ struct Picture {
     /// What the file was like when it was read, to notice that it has changed.
     stamp: Option<(SystemTime, u64)>,
     state: PictureState,
+    /// The folder the file must really lie in to be shown. None for a picture the person
+    /// opened themselves; Some for a picture that a Markdown text names.
+    within: Option<PathBuf>,
     /// The reading that is going on. Dropping it stops it.
     _reading: Option<Task<()>>,
 }
@@ -298,8 +305,9 @@ impl PreviewArea {
                 } else {
                     let path = self.wanted.as_ref().and_then(|wanted| wanted.path.as_deref());
                     let folder = path.and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+                    let within = self.editor.read(cx).project().filter(|project| folder.starts_with(project)).map(Path::to_path_buf).unwrap_or_else(|| folder.clone());
                     // A little more than what is in view is measured, so that scrolling is smooth.
-                    self.shown = Shown::Page(Page { blocks, folder, list: ListState::new(count, ListAlignment::Top, px(400.)), sideways: HashMap::new() });
+                    self.shown = Shown::Page(Page { blocks, folder, within, list: ListState::new(count, ListAlignment::Top, px(400.)), sideways: HashMap::new() });
                 }
                 let needed = self.pictures_on_page();
                 self.keep_pictures(&needed, cx);
@@ -357,26 +365,38 @@ impl PreviewArea {
 
     /// The picture in this file. It is read when it is first asked for, which is when it comes
     /// into view: a page with a hundred pictures reads those that are looked at.
-    fn picture(&mut self, path: &Path, cx: &mut Context<Self>) -> PictureState {
-        if !self.pictures.contains_key(path) {
-            let reading = self.read_picture(path, cx);
-            self.pictures.insert(path.to_path_buf(), Picture { stamp: None, state: PictureState::Reading, _reading: Some(reading) });
+    /// `within` is the folder the file must really lie in (see `Picture::within`).
+    fn picture(&mut self, path: &Path, within: Option<&Path>, cx: &mut Context<Self>) -> PictureState {
+        // The same file asked for with another limit is read anew under that limit: a picture
+        // the person opened themselves must not stay readable for a text that names it.
+        let known = self.pictures.get(path).is_some_and(|picture| picture.within.as_deref() == within);
+        if !known {
+            let reading = self.read_picture(path, within.map(Path::to_path_buf), cx);
+            if let Some(old) = self.pictures.insert(path.to_path_buf(), Picture { stamp: None, state: PictureState::Reading, within: within.map(Path::to_path_buf), _reading: Some(reading) }) {
+                release(old, cx);
+            }
         }
         self.pictures[path].state.clone()
     }
 
-    fn read_picture(&self, path: &Path, cx: &mut Context<Self>) -> Task<()> {
+    fn read_picture(&self, path: &Path, within: Option<PathBuf>, cx: &mut Context<Self>) -> Task<()> {
         let path = path.to_path_buf();
         let svg = cx.svg_renderer();
         cx.spawn(async move |area, cx| {
             let read = cx.background_executor().spawn({
-                let path = path.clone();
-                async move { (paths::stamp(&path), load(&path, svg)) }
+                let (path, within) = (path.clone(), within.clone());
+                async move {
+                    // The check is made on the disk as it is right now, each time the file is
+                    // read: "..", and links, are followed before the answer is given.
+                    let allowed = within.as_deref().is_none_or(|within| inline::inside(&path, within));
+                    let read = if allowed { load(&path, svg) } else { Err("it is not inside the project".to_string()) };
+                    (paths::stamp(&path), read)
+                }
             });
             let (stamp, read) = read.await;
             let _ = area.update(cx, |area, cx| {
                 let state = read.map_or_else(PictureState::Failed, PictureState::Ready);
-                if let Some(old) = area.pictures.insert(path.clone(), Picture { stamp, state, _reading: None }) {
+                if let Some(old) = area.pictures.insert(path.clone(), Picture { stamp, state, within, _reading: None }) {
                     release(old, cx);
                 }
                 // The blocks that show it have another height now.
@@ -396,7 +416,8 @@ impl PreviewArea {
     fn look_at_pictures(&mut self, cx: &mut Context<Self>) {
         let changed: Vec<PathBuf> = self.pictures.iter().filter(|(path, picture)| !matches!(picture.state, PictureState::Reading) && paths::stamp(path) != picture.stamp).map(|(path, _)| path.clone()).collect();
         for path in changed {
-            let reading = self.read_picture(&path, cx);
+            let within = self.pictures.get(&path).and_then(|picture| picture.within.clone());
+            let reading = self.read_picture(&path, within, cx);
             if let Some(picture) = self.pictures.get_mut(&path) {
                 picture._reading = Some(reading);
             }
@@ -406,7 +427,7 @@ impl PreviewArea {
     // ---- drawing ----
 
     fn draw_picture_file(&mut self, path: &Path, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        match self.picture(path, cx) {
+        match self.picture(path, None, cx) {
             PictureState::Reading => div().into_any_element(),
             PictureState::Failed(why) => quiet(why, theme),
             PictureState::Ready(picture) => {
@@ -510,8 +531,9 @@ impl PreviewArea {
             }
             Kind::Picture { file, words, link } => {
                 let path = page.folder.join(file);
+                let within = page.within.clone();
                 let link = link.as_deref().and_then(inline::address_to_open);
-                let picture = match self.picture(&path, cx) {
+                let picture = match self.picture(&path, Some(&within), cx) {
                     PictureState::Ready(picture) => {
                         // Its own size, or as wide as the page when that is narrower; the
                         // height follows the width.
@@ -591,10 +613,15 @@ impl PreviewArea {
         let all: f32 = widths.iter().sum();
         let sheet = div().min_w_full().w(px(all)).flex_none().flex().flex_col().child(heading).child(rows);
         let sheet = div().id("preview-grid").flex_1().min_h_0().w_full().flex().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&grid.sideways).child(sheet);
-        let cut = grid.table.is_cut().then(|| {
-            let (shown, total) = (grouped(grid.table.rows.len()), grouped(grid.table.total));
-            div().flex_none().w_full().px(px(theme.space(3.))).py(px(theme.space(1.5))).border_t_1().border_color(theme.line).text_color(theme.ink_3).child(format!("The first {shown} of {total} rows"))
-        });
+        // What was left out is said: rows past the last one kept, columns past the last one.
+        let mut left_out = Vec::new();
+        if grid.table.is_cut() {
+            left_out.push(format!("The first {} of {} rows", grouped(grid.table.rows.len()), grouped(grid.table.total)));
+        }
+        if grid.table.is_cut_sideways() {
+            left_out.push(format!("The first {} of {} columns", grouped(preview::table::KEEP_COLUMNS), grouped(grid.table.widest)));
+        }
+        let cut = (!left_out.is_empty()).then(|| div().flex_none().w_full().px(px(theme.space(3.))).py(px(theme.space(1.5))).border_t_1().border_color(theme.line).text_color(theme.ink_3).child(left_out.join("; ")));
         div().size_full().flex().flex_col().child(sheet).children(cut).into_any_element()
     }
 }

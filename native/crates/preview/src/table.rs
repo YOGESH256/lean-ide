@@ -2,6 +2,10 @@
 
 /// How many rows are kept to be shown, besides the headings.
 pub const KEEP_ROWS: usize = 2000;
+/// How many columns are kept. A file can have a line with hundreds of thousands of fields
+/// (a matrix, or simply a line full of commas); every column kept has to be measured and
+/// drawn, so without a limit such a file would freeze the window.
+pub const KEEP_COLUMNS: usize = 200;
 /// How often a quote that is never closed may send the reader back (see `read`).
 const MOST_RETURNS: usize = 20;
 
@@ -13,6 +17,9 @@ pub struct Table {
     pub rows: Vec<Vec<String>>,
     /// How many rows the file has under the headings, shown or not.
     pub total: usize,
+    /// How many fields the longest row of the file has (its headings count as a row), kept
+    /// or not.
+    pub widest: usize,
     pub columns: Vec<Column>,
 }
 
@@ -34,7 +41,7 @@ pub struct Column {
 /// reached inside quotes, the reader goes back and takes that quote as an ordinary character.
 pub fn read(text: &str, separator: char) -> Table {
     let text = crate::without_mark(text);
-    let mut reader = Reader { table: Table::default(), seen_headings: false, row: Vec::new() };
+    let mut reader = Reader { table: Table::default(), seen_headings: false, row: Vec::new(), fields: 0 };
     let mut returns = 0;
     let mut at = 0;
     let mut field = String::new();
@@ -61,7 +68,11 @@ pub fn read(text: &str, separator: char) -> Table {
         field.push_str(&rest[..length]);
         begun |= length > 0;
         at += length;
-        reader.row.push(field.clone());
+        // Fields past the last column that is kept are counted, not kept.
+        reader.fields += 1;
+        if reader.row.len() < KEEP_COLUMNS {
+            reader.row.push(field.clone());
+        }
         match text[at..].chars().next() {
             Some(sign) if sign == separator => {
                 at += sign.len_utf8();
@@ -104,14 +115,18 @@ struct Reader {
     table: Table,
     seen_headings: bool,
     row: Vec<String>,
+    /// How many fields the row being read has so far, kept or not.
+    fields: usize,
 }
 
 impl Reader {
     fn end_row(&mut self, begun: bool) {
         let row = std::mem::take(&mut self.row);
+        let fields = std::mem::take(&mut self.fields);
         if !begun {
             return;
         }
+        self.table.widest = self.table.widest.max(fields);
         if !self.seen_headings {
             self.seen_headings = true;
             self.table.headings = row;
@@ -128,6 +143,11 @@ impl Table {
     /// Whether the file has more rows than are kept.
     pub fn is_cut(&self) -> bool {
         self.total > self.rows.len()
+    }
+
+    /// Whether the file has more columns than are kept.
+    pub fn is_cut_sideways(&self) -> bool {
+        self.widest > KEEP_COLUMNS
     }
 
     fn look_at_columns(&mut self) {
@@ -250,5 +270,25 @@ mod tests {
         for yes in ["0", "+4", ".5", "1,234,567.89", " 7 ", "3 %"] {
             assert!(is_number(yes), "{yes}");
         }
+    }
+
+    #[test]
+    fn a_file_with_very_many_columns_keeps_the_first_ones_and_says_how_many_there_are() {
+        // One line full of commas, and a row as wide under it.
+        let wide = KEEP_COLUMNS * 50;
+        let line: String = (0..wide).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let table = read(&format!("{line}\n{line}\nshort,row\n"), ',');
+        assert_eq!(table.headings.len(), KEEP_COLUMNS);
+        assert_eq!(table.rows[0].len(), KEEP_COLUMNS);
+        assert_eq!(table.columns.len(), KEEP_COLUMNS);
+        assert_eq!(table.rows[0][KEEP_COLUMNS - 1], (KEEP_COLUMNS - 1).to_string());
+        assert_eq!(table.widest, wide);
+        assert!(table.is_cut_sideways());
+        // A short row after a wide one is still short, and rows are counted as before.
+        assert_eq!(table.rows[1], ["short", "row"]);
+        assert_eq!(table.total, 2);
+        // An ordinary table is not cut.
+        let small = read("a,b\n1,2\n", ',');
+        assert_eq!((small.widest, small.is_cut_sideways()), (2, false));
     }
 }
