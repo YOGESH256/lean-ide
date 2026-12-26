@@ -16,12 +16,13 @@
 
 use crate::blocks::{Block, Command};
 use crate::shell::{Shell, put_in};
+use crate::backdrop;
 use crate::theme::Theme;
 use config::Floating;
 use dock::{Limits, Rect};
 use gpui::{
-    AnyView, AnyWindowHandle, App, Bounds, Context, FocusHandle, MouseButton, ObjectFit, Pixels, PlatformDisplay, SharedString, Subscription, Task, TitlebarOptions, WeakEntity, WeakFocusHandle,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, canvas, div, img, point, prelude::*, px, size,
+    AnyView, AnyWindowHandle, App, Bounds, Context, FocusHandle, MouseButton, Pixels, PlatformDisplay, SharedString, Subscription, Task, TitlebarOptions, WeakEntity, WeakFocusHandle,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, prelude::*, px, size,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -473,7 +474,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(theme.space(1.)))
+                .rounded(px(theme.control_radius))
                 .text_color(theme.ink_3)
                 .hover(|s| s.bg(theme.active).text_color(theme.ink))
                 .opacity(0.)
@@ -610,7 +611,7 @@ impl Render for FloatWindow {
             .px(px(theme.space(2.)))
             .flex()
             .items_center()
-            .rounded(px(theme.space(1.)))
+            .rounded(px(theme.control_radius))
             .text_color(theme.ink_3)
             .hover(|s| s.bg(theme.active).text_color(theme.ink))
             .tooltip(hint("Put back into the main window"))
@@ -630,7 +631,7 @@ impl Render for FloatWindow {
             .gap(px(theme.space(2.)))
             .pl(px(theme.traffic_width))
             .pr(px(theme.space(1.)))
-            .bg(theme.panel)
+            .bg(theme.bar)
             .border_b_1()
             .border_color(theme.line)
             .font_family(theme.ui_font.clone())
@@ -638,19 +639,21 @@ impl Render for FloatWindow {
             .child(div().flex_1().min_w_0().truncate().text_color(theme.ink_2).child(self.block.title().to_string()))
             .child(put_back);
 
-        // As in the main window: the window's own colour first, the template's picture on it,
-        // and everything else on top.
-        let picture = theme.image.clone().map(|path| img(path).absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(theme.image_opacity));
+        // The same layers as the main window: the window's own colour first, on it what the
+        // template puts behind the blocks, then the bar and the block on its coat, and last
+        // what the template puts in front of everything. The window itself is the piece the
+        // block lies on, so there is no room around it and no round corner.
         div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
             .bg(theme.window)
-            .children(picture)
+            .children(backdrop::behind(theme))
             .track_focus(&self.focus)
             .child(bar)
-            .child(div().flex_1().min_h_0().child(self.block.view()))
+            .child(div().flex_1().min_h_0().bg(theme.surface).child(self.block.view()))
+            .children(backdrop::in_front(theme))
     }
 }
 

@@ -190,13 +190,15 @@ Floating blocks are part of the template, next to the layout:
     A named `background` also picks the starting point: dark for a dark colour, light for a
     light one, whatever `theme` says, so that everything not named still suits it.
   - `line_height` is the height of a line as a multiple of the text size.
+  - More of the look (what is behind the blocks, the blocks as pieces, tabs, bars, the
+    editor's cursor and lines) is in "The look, further" below.
 - `keys`: a key runs a command by name. A key is one key with what is held down in front of
   it: `cmd-shift-f`, `ctrl-enter`, `f5`. The template's keys come on top of the built-in ones
   and win over them. A key that types or moves in text needs `cmd`, `ctrl` or `alt` in front.
 - A command's name is either one of the shell's own (`save`, `close_tab`, `next_tab`,
-  `prev_tab`, `new_file`, `open_file`, `stop`, `quit`) or the name of a command in the pack of
-  the file in front (`run`, `format`, anything a pack defines). So one key does the right
-  thing in every language.
+  `prev_tab`, `new_file`, `open_file`, `find`, `replace`, `find_next`, `find_previous`, `stop`,
+  `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
+  a pack defines). So one key does the right thing in every language.
 - `on`: when something happens, run these commands of the pack, one after the other and out of
   sight; only a failure is reported, and it stops the rest. Today the one event is `save`
   (`open file` and `open project` are to come). A file whose pack has no such command is left
@@ -204,6 +206,108 @@ Floating blocks are part of the template, next to the layout:
 - A change to the file, or a drag in the window, takes effect at once, with no restart.
 - A template with a mistake is not applied: the last working one stays and the status bar says
   what is wrong.
+
+### The look, further
+
+A template can change far more than colours. Everything here is optional; a template that
+says none of it looks as before.
+
+```json
+"look": {
+  "gradient": ["#1a4a96", "#0d2f6f"], "gradient_angle": 180,
+  "pattern": { "kind": "grid", "size": 16, "major": 5, "color": "#ffffff", "opacity": 0.07 },
+  "gap": 12, "radius": 16, "border": 1, "shadow": true, "block_opacity": 0.5, "max_width": 920,
+  "tabs": "pill", "headers": "tabs", "title_bar": true, "status_bar": true, "ui_size": 12,
+  "cursor": "block", "line_numbers": true, "current_line": false, "bands": 3, "margin": 44,
+  "colors": { "window": "#2f3640", "line": "#7f9dd0", "selection": "#fff1a1", "cursor": "#ff0000",
+              "band": "#d9ecd5", "error": "#ff7a6b", "warning": "#ffd98a" }
+}
+```
+
+**What is behind the blocks.** The window is painted in layers, from the back: its own colour
+(`colors.window`; the colour of the blocks when left out), a `gradient` between two colours
+(`gradient_angle` in degrees: 180 runs from top to bottom, 90 from left to right), the
+picture (`image`), a `pattern`, then the bars and blocks.
+
+- `pattern` draws lines or dots over the whole window: `"kind"` is `grid` (squared paper),
+  `dots` or `lines` (from left to right only). `size` is the distance from one to the next in
+  pixels; in a grid, every `major`-th line is drawn stronger. `color` is the text colour when
+  left out, and `opacity` says how strongly it shows. With `"front": true` it lies in front of
+  everything, text too (the lines of an old screen); it takes no clicks. A pattern too fine
+  for a large window is drawn wider apart rather than slowing the window down.
+- A picture can be an SVG file: small, sharp at any size, and it can be read and changed like
+  the template. One thing to avoid in it: a blur filter over a large area can take many
+  seconds to work out. Soft spots of colour are better made with gradients that fade out.
+
+**The blocks as pieces.** With `gap`, every group of blocks is a piece of its own with room
+around it, and what is behind shows between the pieces. `radius` rounds their corners (and,
+up to a point, those of buttons and inputs), `border` is the width of the line around each
+(its colour is `colors.line`), and `shadow` lets each throw a soft shadow.
+
+- `block_opacity` says how solid the blocks are over what is behind them, from 0 (clear: only
+  text and lines) to 1. Left out, the blocks are clear when the template draws something
+  behind them (a picture, glass, a gradient, a pattern behind): it was put there to be seen.
+  With only a window colour of its own they stay solid, and that colour shows between the
+  pieces and beside a narrow page.
+- Panels (the file tree, the rows of tabs, the bars) keep their own shade on solid blocks.
+  Where something shows through they thin to a light coat; inside a see-through piece with
+  round corners they have none, unless the template names `colors.panel`.
+- A shadow is only thrown by solid blocks: under a see-through one it would lie as a grey
+  cast on everything the block shows. It never reaches further than the room to the next
+  piece.
+- A piece with round corners keeps what it holds a little away from its edge, so that nothing
+  square reaches past the curve. (The toolkit can cut only to straight edges.)
+- `max_width` limits how wide the blocks are together, in pixels, and puts them in the middle
+  of the window: a page on a desk.
+
+**Tabs, names and bars.** `tabs` says how the tab in front is told from the others, for the
+names of blocks and for the editor's files alike: `underline` (a line in the accent colour,
+built in), `pill` (a rounded patch), `block` (filled with the accent colour, the name in the
+colour of the background) or `plain` (the colour of the name only). `headers` says when a
+group of blocks has its row of names: `always`, or `tabs` or `never`, which both leave it out
+where a group holds a single block. A group of several blocks always has the row: it is the
+only way to the blocks behind the one in front. Without the row a block cannot be dragged by
+its name; the file still arranges it. `title_bar: false` leaves only the room for the window's three
+buttons, and `status_bar: false` takes the bar at the bottom away; it comes back for as long
+as something in it must not go unseen (a mistake in the template, a command that failed, a
+file that could not be saved, the problem under the cursor). `ui_size` is the size of
+the text in bars, tabs and the file tree; their rows grow with it.
+
+**The editor.** `cursor` is `bar` (a thin upright line, built in), `block` (a box over the
+letter, see-through so that the letter can be read) or `underline`. `line_numbers: false`
+takes the numbers and their column away. `current_line: false` leaves the line the cursor is
+on untinted. `bands` tints every other band of that many lines, like the paper that program
+listings used to be printed on; the bands belong to the lines and scroll with them, and their
+colour is `colors.band`. `margin` is room to the left and right of the code, in pixels; a narrow editor gets less, at
+most a quarter of its width on each side, so that the code is never squeezed out.
+
+**More colours by name**, in `colors`: `window` (what is behind the blocks), `line` (the
+thin lines between and around blocks), `selection`, `cursor`, `band`, `error`, `warning`.
+They are used as written: a line that should be faint is given a faint colour.
+
+### Templates that come inside the program
+
+Besides the default one, a few templates come inside the program to show how far one file
+can take the same window. They are in the Template menu from the first start:
+
+| Template | What it is |
+|---|---|
+| Code editor | the default: files, editor, output and terminal |
+| Amber | an amber monitor: one colour in many strengths, the lines of the screen over everything, the terminal first |
+| Blueprint | a drawing sheet: white lines on blue, a grid behind clear blocks |
+| Greenbar | a program listing: one page of striped paper on a desk, nothing else |
+| Sea Glass | panes of frosted glass, round and apart, over a picture of shallow water |
+
+- Each is used as long as the templates folder has no file of its name. Dragging a block, or
+  saving a change, writes the file there, and from then on it is the user's own: theirs to
+  change, and it wins over the one inside the program. Deleting that file brings the built-in
+  one back.
+- A picture such a template brings is put into the templates folder the first time it is
+  needed, and is a file like any other from then on. It is never written over.
+- They use only blocks the shell brings and run nothing, so they need nothing installed and
+  nothing to be allowed. (A test holds each of them to that, and to having no setting this
+  version does not understand.)
+- They name fonts that come with macOS. Where a font is missing, the system's own stands in.
 
 ### Programs: a block that is a tool
 
@@ -447,11 +551,70 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 
 | Block | State today |
 |---|---|
-| editor (open files as tabs) | built |
+| editor (open files as tabs) | built; find and replace: see "Find and replace in the editor" below |
 | file tree | built |
 | output (what the last command printed) | built |
 | terminal | built: see "The Terminal block" below |
 | changes (version control) | built: see "The Changes block" below |
+
+### Find and replace in the editor
+
+A slim bar between the tabs and the text, for the file in front. It is a strip as wide as the
+block and not a box floating over the text, so it never covers a line that was found.
+
+- Cmd+F opens it. If part of one line is selected, that text becomes what is looked for; it
+  stands selected in the input, so typing puts something new in its place. (Not a selection
+  with a tab in it: the bar's line would turn the tab into a gap and look for another text
+  than the one selected. The bar then opens with what it held before.) The bar takes its
+  room from the text below it; the line with the cursor stays in view all the same. If
+  another window of the app had the keyboard, the window with the bar comes to the front.
+- Places are found while the person types, letter by letter, and again whenever the file's
+  text changes. Every place is marked softly in the text. The one gone to is marked more
+  strongly and brought into view (to the middle, if it was out of view). The bar counts:
+  "3 of 12", "12 results" when the cursor is on none of them, "No results". Past 10,000
+  places it stops counting and says "10,000+". Everything else stays as it is: far down such
+  a file the next place is still the one below the cursor, places there are marked, and
+  Replace reaches them (they are looked for in the text itself, from where the cursor is).
+- Enter or Cmd+G goes to the next place, Shift+Enter or Cmd+Shift+G to the previous one;
+  after the last comes the first again. Cmd+G and Cmd+Shift+G also work with the keyboard in
+  the text, and after the bar was closed: they look for what was looked for last.
+- Escape closes the bar (from the text too) and gives the keyboard back to the text. The
+  place that was gone to stays selected.
+- Two switches: "Aa" (capital letters must be the same; off at first, so `Name` finds
+  `name`) and "Word" (whole words only: `cat` is not found in `category`). A word is made of
+  letters, digits and the underscore, in any writing; quotes, dashes and other signs stand
+  between words, so `cat` is found in `“cat”`. They stay as set for as long as the window
+  is open.
+- Cmd+Option+F opens the bar with a second line: what to put in the place of what is found.
+  The keyboard goes to that line when what to look for is settled already (it came from the
+  selection, or was just being typed), else to the first line.
+  "Replace" (or Enter in that line) replaces the place the cursor is on and goes to the next.
+  A place the cursor is not on is first gone to and replaced on the next press, so nothing is
+  replaced unseen. "Replace All" replaces every place in one step, which one Cmd+Z takes
+  back, and says how many it replaced where the count was. Tab goes from one line to the
+  other. Cmd+Z in the bar takes back the last change of the text, since the bar's lines
+  have no undo of their own.
+- The four commands are the shell's own (`find`, `replace`, `find_next`, `find_previous`): a
+  template can give them other keys, and they are in the Edit menu. Like Save, they act on the
+  file in front wherever the keyboard is, also when the editor block is in a window of its
+  own. With no file open they do nothing.
+- What is looked for is one line: a place never runs over a line end. Places do not overlap
+  (`aa` is found twice in `aaaa`). The search goes through the text letter by letter and
+  never through a changed copy of it, so the columns are right behind letters of several
+  bytes (é, 日本, an emoji) and behind letters whose small form is longer than their capital
+  (İ). Without "Aa", two letters are the same when their small forms are; `ß` is not `SS`.
+- The text is searched when it changes or when what is looked for changes, never for every
+  frame that is drawn. Searching a file of 50,000 lines (some three million letters) took 3
+  to 4 thousandths of a second built for use (`--release`) and 17 to 25 as built while
+  developing; Replace All of 25,000 places in it took 9 and 25 (measured by two tests in
+  `crates/text/src/find.rs` on the Mac this was written on). With the bar closed, typing
+  searches nothing.
+- Not built: regular expressions; a search text of several lines, or with a tab in it (the
+  bar's lines turn a tab into a gap); finding in all files of the project; keeping the
+  capitals of what is replaced (`Name` for `name`); a list of what was looked for before;
+  Cmd+E (look for what is selected without opening the bar); copying from the bar's lines or
+  moving the cursor inside them (they are the simple one-line inputs that plugin blocks use:
+  the cursor is always at the end, and the only selection is "everything").
 
 ### The Terminal block
 
@@ -852,9 +1015,24 @@ that matter, and is tried by hand before the next begins.
     **Done** for SQLite, with no change inside the core: see "The database explorer kit" above.
 14. Music by code kit.
     **Done**, with no change inside the core: see "The music by code kit" above.
+15. Find and replace in the editor.
+    **Done**: see "Find and replace in the editor" above.
+16. The look, further; templates that come inside the program.
+    **Done.** A template can put a gradient, a picture or a pattern behind the blocks, make
+    pieces of the blocks (room between them, round corners, a line, a shadow, see-through),
+    choose how tabs are marked and which bars there are, and shape the editor's cursor, its
+    line numbers, bands across the code and room beside it. Four templates that show the
+    range come inside the program next to the default one: Amber, Blueprint, Greenbar and
+    Sea Glass. See "The look, further" and "Templates that come inside the program" above.
+    Seen in the real window: each of the four, the default look in the dark (unchanged), a
+    block's own window with the same layers, a font that does not exist (the system's stands
+    in), and the find bar in the default look and in Blueprint. Not built: fonts that a
+    template brings along, soft wrapping of long lines (so a look for writing prose has to
+    wait), a blur of what is behind a see-through block.
 
-Missing basics are fitted in beside steps 1 to 5: scrollbar, find in file, new/rename/delete in
-the file tree, noticing files changed outside the editor.
+Missing basics are fitted in beside steps 1 to 5: scrollbar, new/rename/delete in the file
+tree, noticing files changed outside the editor. Find in file is built: see "Find and replace
+in the editor" above.
 
 ## How it is checked
 

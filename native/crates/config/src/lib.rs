@@ -14,7 +14,10 @@ mod wiring;
 pub use consent::{allow, as_list, is_allowed, mark, mark_of_text, programs_lines, programs_mark, what_runs};
 pub use kit::{KIT_TEMPLATE, Kit, all_choices, is_choice, kit_folder, kit_of, kits, template_place};
 pub use wiring::{EVENTS, SHELL_COMMANDS};
-pub use template::{Appearance, COLOR_NAMES, Choice, DEFAULT_FILE, Floating, Look, PICTURE_LIMIT, Program, Template, choices, picture_path, remember, remembered};
+pub use template::{
+    Appearance, BUILT_IN_TEMPLATES, BuiltInTemplate, COLOR_NAMES, Choice, CursorShape, DEFAULT_FILE, Floating, Headers, Look, PICTURE_LIMIT, Pattern, PatternKind, Program, TabStyle,
+    Template, bring_files, built_in_template, choices, picture_path, remember, remembered,
+};
 
 use serde_json::Value;
 use std::collections::BTreeMap;

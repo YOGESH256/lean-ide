@@ -7,19 +7,20 @@
 use crate::packs::pack_for;
 use crate::paths;
 use crate::theme::Theme;
-use config::Pack;
+use config::{CursorShape, Pack};
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
+    App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextRun, UnderlineStyle,
-    UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, relative, size,
+    UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, quad, relative, size,
 };
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 use syntax::{LineState, TokenKind};
+use text::find::{self, Go, Query, Search};
 use text::{Buffer, Pos, Selection};
 
 actions!(
@@ -62,6 +63,8 @@ pub enum DiskChange {
     Unsettled,
 }
 
+/// How thick a cursor is that is a line under the letter.
+const UNDERLINE_CURSOR_H: f32 = 2.0;
 /// Gap between the gutter edge and the first character of a line.
 const TEXT_PAD: f32 = 16.0;
 /// Gap on either side of the line numbers inside the gutter.
@@ -76,6 +79,17 @@ const H_SCROLL_MARGIN: f32 = 32.0;
 const CARET_GLIDE_TAU_MS: f32 = 30.0;
 /// Thickness of the diagnostic squiggle (the wave is three times as tall).
 const DIAG_THICKNESS: f32 = 1.0;
+/// How strongly the places where the find bar's text is found are tinted, and how strongly the
+/// one that is gone to (which also gets a thin edge in the full colour). The tint is the
+/// theme's warning colour, thinned out: an amber that is told apart from the selection at a
+/// glance, on a dark and on a light background. It is kept thin enough for the quiet colours
+/// of code (comments) to stay readable on it, about as on the selection.
+const FOUND_TINT: f32 = 0.22;
+const FOUND_CHOSEN_TINT: f32 = 0.42;
+/// The marks are a little lower than a line and have round corners, so that marks on
+/// neighbouring lines stay apart.
+const FOUND_INSET: f32 = 1.0;
+const FOUND_RADIUS: f32 = 2.0;
 
 pub struct EditorView {
     pub buffer: Buffer,
@@ -119,6 +133,11 @@ pub struct EditorView {
     disk: Option<(SystemTime, u64)>,
     /// A changed file that was seen once and is not believed yet (it may be half written).
     disk_seen_once: Option<(SystemTime, u64)>,
+    /// What the find bar looks for in this text, with the places where it was found. None:
+    /// nothing is looked for.
+    search: Option<Search>,
+    /// Whether those places are marked in the text. They are while the find bar is open.
+    show_found: bool,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -157,6 +176,8 @@ impl EditorView {
             caret_time: None,
             disk,
             disk_seen_once: None,
+            search: None,
+            show_found: false,
         }
     }
 
@@ -521,6 +542,14 @@ impl EditorView {
         self.replace(None, &unit, cx)
     }
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        self.undo_step(cx)
+    }
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.redo_step(cx)
+    }
+    /// Takes back the last change. Also called by the find bar: its inputs have no undo of
+    /// their own, so Cmd+Z there takes back the last change of the text (a Replace All, say).
+    pub fn undo_step(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.buffer.undo() {
             self.selection = Selection::at(self.buffer.clamp(p));
             self.goal_col = None;
@@ -528,7 +557,8 @@ impl EditorView {
             self.changed(cx);
         }
     }
-    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+    /// Makes the change again that was last taken back.
+    pub fn redo_step(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.buffer.redo() {
             self.selection = Selection::at(self.buffer.clamp(p));
             self.goal_col = None;
@@ -552,6 +582,122 @@ impl EditorView {
             // Whatever line ends the clipboard has (Windows, old Mac), the buffer gets plain ones.
             self.replace(None, &text.replace("\r\n", "\n").replace('\r', "\n"), cx)
         }
+    }
+
+    // ---- find and replace ----
+    //
+    // The find bar belongs to the editor block (`find.rs`). It tells the editor in front what
+    // is looked for; the editor knows its own text, so the searching, the going to a place and
+    // the replacing happen here. The search itself is in the `text` crate.
+
+    /// Says what is looked for in this text (None: nothing), and whether the places where it
+    /// is found are to be marked. Nothing is searched here: that happens when the places are
+    /// asked for, and then only if the text or what is looked for has changed since.
+    pub fn set_search(&mut self, query: Option<Query>, marked: bool, cx: &mut Context<Self>) {
+        if self.search.as_ref().map(Search::query) != query.as_ref() {
+            self.search = query.map(Search::new);
+            cx.notify();
+        }
+        if self.show_found != marked {
+            self.show_found = marked;
+            cx.notify();
+        }
+    }
+
+    /// What the find bar says about the places found ("3 of 12", "No results"), and whether
+    /// that is "nothing found". None when nothing is looked for.
+    pub fn found_label(&mut self) -> Option<(String, bool)> {
+        let selection = self.selection;
+        let found = self.search.as_mut()?.found(&self.buffer);
+        let label = find::count_label(find::current(&found.matches, &selection), found);
+        Some((label, found.matches.is_empty()))
+    }
+
+    /// The text to look for when the find bar opens: what is selected, if that is part of
+    /// one line.
+    pub fn selected_line(&self) -> Option<String> {
+        find::selected_line(&self.buffer, &self.selection)
+    }
+
+    /// Goes to a place where the text looked for is found: selects it and brings it into
+    /// view. After the last place comes the first again, and the other way round. Returns
+    /// whether there was a place to go to.
+    pub fn find_go(&mut self, go: Go, cx: &mut Context<Self>) -> bool {
+        let Some(search) = self.search.as_mut() else { return false };
+        let Some(place) = search.step(&self.buffer, &self.selection, go) else { return false };
+        self.select_found(Selection { anchor: place.start, head: place.end }, cx);
+        true
+    }
+
+    /// One press of "Replace": puts `with` in the place the selection is on and goes on to
+    /// the next place. With the selection on no place it only goes to the next one, so that
+    /// nothing is replaced unseen. Returns whether something was replaced.
+    pub fn replace_found(&mut self, with: &str, cx: &mut Context<Self>) -> bool {
+        let Some(search) = self.search.as_mut() else { return false };
+        let step = search.replace_step(&mut self.buffer, &self.selection, with);
+        if step.replaced || step.selection != self.selection {
+            self.select_found(step.selection, cx);
+        }
+        step.replaced
+    }
+
+    /// Puts the selection on a place that was found (or the cursor behind a replacement),
+    /// brings it into view and tells everyone that something changed.
+    fn select_found(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        // Like every move of the cursor, this ends the current undo group.
+        self.buffer.break_undo_group();
+        self.selection = selection;
+        self.goal_col = None;
+        self.marked = None;
+        self.center_cursor(cx);
+        self.changed(cx);
+    }
+
+    /// Puts `with` in every place where the text looked for is found, as one undo step.
+    /// Returns how many places that was.
+    pub fn replace_all_found(&mut self, with: &str, cx: &mut Context<Self>) -> usize {
+        let Some(query) = self.search.as_ref().map(|search| search.query().clone()) else { return 0 };
+        let head = self.selection.head;
+        let count = find::replace_all(&mut self.buffer, &query, with);
+        if count > 0 {
+            // The cursor stays on its line, as near to where it was as the new text allows.
+            self.selection = Selection::at(self.buffer.clamp(head));
+            self.goal_col = None;
+            self.marked = None;
+            self.changed(cx);
+        }
+        count
+    }
+
+    /// The places to mark on the lines `lines`, in the order of the text. Empty while the
+    /// find bar is closed.
+    fn found_in_lines(&mut self, lines: Range<usize>) -> Vec<Range<Pos>> {
+        if !self.show_found {
+            return Vec::new();
+        }
+        let Some(search) = self.search.as_mut() else { return Vec::new() };
+        search.in_lines(&self.buffer, lines)
+    }
+
+    /// The room for the text is about to get lower (the find bar opens above it, or grows a
+    /// line). If the cursor's line can be seen now, it is kept in view: the next drawing,
+    /// which knows the new height, scrolls to it if it would otherwise be cut off at the
+    /// bottom. A cursor that the person has scrolled away from is left where it is.
+    pub fn keep_cursor_in_view(&mut self, cx: &mut Context<Self>) {
+        let lh = Self::line_h(cx);
+        if line_in_view(self.scroll_y, self.selection.head.line as f32 * lh, lh, self.viewport_h()) {
+            self.reveal_cursor = true;
+            cx.notify();
+        }
+    }
+
+    /// Scrolls so that the cursor's line is in the middle of the view, unless it can be seen
+    /// already. A place that was found is read more easily with its neighbours around it
+    /// than on the very first or last line.
+    fn center_cursor(&mut self, cx: &App) {
+        let lh = Self::line_h(cx);
+        self.scroll_y = centred_scroll(self.scroll_y, self.selection.head.line as f32 * lh, lh, self.viewport_h());
+        self.clamp_scroll(cx);
     }
 
     // ---- mouse ----
@@ -863,6 +1009,7 @@ impl Element for EditorElement {
         let font_size = px(t.font_size);
         let mono = font(t.mono_font.clone());
         let (ink, ink_3, current_line, selection_c, caret_c, err_c, warn_c) = (t.ink, t.ink_3, t.current_line, t.selection, t.caret, t.err, t.warn);
+        let (found_c, found_chosen_c) = (warn_c.opacity(FOUND_TINT), warn_c.opacity(FOUND_CHOSEN_TINT));
 
         // Which lines are visible.
         let (scroll_y, mut scroll_x, autoscroll_x, line_count, sel, head) = {
@@ -878,7 +1025,16 @@ impl Element for EditorElement {
         let digits = line_count.max(1).to_string().len().max(3);
         let num_run = |len: usize, color: Hsla| [TextRun { len, font: mono.clone(), color, background_color: None, underline: None, strikethrough: None }];
         let probe = window.text_system().shape_line(SharedString::from("0".repeat(digits)), font_size, &num_run(digits, ink_3), None);
-        let gutter_w = probe.width() + px(2.0 * GUTTER_NUM_PAD);
+        // What the template says about the editor itself: numbered lines or not, room beside
+        // the code, tinted bands across it, and the shape of the cursor.
+        let (line_numbers, margin, bands, band_c, cursor_shape) = {
+            let t = cx.global::<Theme>();
+            (t.line_numbers, fitting_margin(t.margin, f32::from(bounds.size.width)), t.bands, t.band, t.cursor)
+        };
+        // The width of one letter of the code font, for a cursor that covers a letter.
+        let letter_w = f32::from(probe.width()) / digits as f32;
+        // Without numbers there is no gutter. The template's room comes to the left of it.
+        let gutter_w = px(margin) + if line_numbers { probe.width() + px(2.0 * GUTTER_NUM_PAD) } else { px(0.) };
         let text_x = gutter_w + px(TEXT_PAD);
         let sel_range = sel.range();
         let tail = px(f32::from(font_size) * EOL_TAIL_EM);
@@ -902,7 +1058,7 @@ impl Element for EditorElement {
 
         // Horizontal scroll: after a caret move keep it in view with a margin; never scroll
         // further than the widest visible line (or the caret) needs.
-        let view_w = (f32::from(bounds.size.width) - f32::from(text_x)).max(1.0);
+        let view_w = (f32::from(bounds.size.width) - f32::from(text_x) - margin).max(1.0);
         let widest = layouts.iter().map(|(_, l)| f32::from(l.width())).fold(0.0, f32::max);
         let caret_x = layouts.iter().find(|(i, _)| *i == head.line).map(|(_, l)| f32::from(l.x_for_index(head.col)));
         let mut max_x = widest + H_SCROLL_MARGIN - view_w;
@@ -919,8 +1075,9 @@ impl Element for EditorElement {
         }
         let scroll_x = scroll_x.clamp(0.0, max_x.max(0.0));
         let text_left = bounds.left() + text_x - px(scroll_x);
-        // Text, selection, squiggles and caret are clipped at the gutter edge.
-        let text_mask = ContentMask { bounds: Bounds::from_corners(point(bounds.left() + gutter_w, bounds.top()), bounds.bottom_right()) };
+        // Text, selection, squiggles and caret are clipped at the gutter edge, and on the right
+        // where the template's room beside the code begins.
+        let text_mask = ContentMask { bounds: Bounds::from_corners(point(bounds.left() + gutter_w, bounds.top()), point(bounds.right() - px(margin), bounds.bottom())) };
 
         // Diagnostics, clamped to the current buffer (they may be stale while the user types).
         let diags: Vec<(Pos, Pos, Hsla)> = {
@@ -941,24 +1098,54 @@ impl Element for EditorElement {
                 let i = *i;
                 let y = bounds.top() + px(i as f32 * lh - scroll_y);
                 let row = Bounds::new(point(bounds.left(), y), size(bounds.size.width, px(lh)));
+                // Every other band of lines is tinted, like the paper that listings were
+                // printed on. The bands belong to the lines: they scroll with the text.
+                if bands.is_some_and(|high| (i / high as usize) % 2 == 1) {
+                    window.paint_quad(fill(row, band_c));
+                }
                 if i == head.line && sel.is_empty() {
                     window.paint_quad(fill(row, current_line));
                 }
-                // Line number, right-aligned in the gutter.
-                let num = (i + 1).to_string();
-                let color = if i == head.line { ink } else { ink_3 };
-                let n = window.text_system().shape_line(SharedString::from(num.clone()), font_size, &num_run(num.len(), color), None);
-                let nx = bounds.left() + gutter_w - px(GUTTER_NUM_PAD) - n.width();
-                let _ = n.paint(point(nx, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+                if line_numbers {
+                    // Line number, right-aligned in the gutter.
+                    let num = (i + 1).to_string();
+                    let color = if i == head.line { ink } else { ink_3 };
+                    let n = window.text_system().shape_line(SharedString::from(num.clone()), font_size, &num_run(num.len(), color), None);
+                    let nx = bounds.left() + gutter_w - px(GUTTER_NUM_PAD) - n.width();
+                    let _ = n.paint(point(nx, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+                }
             }
         });
+
+        // The places where the find bar's text is found, on the lines in view. Asking for them
+        // searches only when the text or what is looked for has changed since the last time.
+        let found = self.view.update(cx, |v, _| v.found_in_lines(first..last));
+        // The selection is on one of them: that place is drawn as "the one gone to", and the
+        // selection's own colour is left out, or the two tints would mix into a muddy third.
+        let on_found = find::current(&found, &sel).is_some();
 
         window.with_content_mask(Some(text_mask.clone()), |window| {
             for (i, shaped) in &layouts {
                 let i = *i;
                 let y = bounds.top() + px(i as f32 * lh - scroll_y);
+                // Marks on the places found, behind the text. A place is on one line, and its
+                // columns are byte offsets into that line, like the selection's.
+                let on_line = find::in_lines(&found, i..i + 1);
+                if !on_line.is_empty() {
+                    // Only the marks in the part of the line that is in view are drawn. A file
+                    // packed into one long line can hold thousands of places, and finding where
+                    // on screen a column is takes longer the further along the line it is.
+                    // (The view starts at the gutter's edge, a little before the text does.)
+                    let (first_col, last_col) = (shaped.closest_index_for_x(px((scroll_x - TEXT_PAD).max(0.0))), shaped.closest_index_for_x(px(scroll_x + view_w)));
+                    for place in find::in_columns(on_line, first_col, last_col) {
+                        let (x0, x1) = (shaped.x_for_index(place.start.col), shaped.x_for_index(place.end.col));
+                        let mark = Bounds::from_corners(point(text_left + x0, y + px(FOUND_INSET)), point(text_left + x1, y + px(lh - FOUND_INSET)));
+                        let (tint, edge) = if *place == sel_range { (found_chosen_c, warn_c) } else { (found_c, gpui::transparent_black()) };
+                        window.paint_quad(quad(mark, px(FOUND_RADIUS), tint, px(1.0), edge, BorderStyle::default()));
+                    }
+                }
                 // Selection behind the text.
-                if !sel.is_empty() && i >= sel_range.start.line && i <= sel_range.end.line {
+                if !on_found && !sel.is_empty() && i >= sel_range.start.line && i <= sel_range.end.line {
                     let x0 = if i == sel_range.start.line { shaped.x_for_index(sel_range.start.col) } else { px(0.) };
                     let x1 = if i == sel_range.end.line { shaped.x_for_index(sel_range.end.col) } else { shaped.width() + tail };
                     if x1 > x0 {
@@ -1021,9 +1208,17 @@ impl Element for EditorElement {
             }
             drawn = Some((x, y));
             if focused {
+                // How wide the letter under the cursor is: a box or a line as wide as it. At
+                // the end of a line there is no letter; then as wide as a letter usually is.
+                let under = layouts.iter().find(|(i, _)| *i == head.line).and_then(|(_, line)| {
+                    let next = head.col + line.text.get(head.col..)?.chars().next()?.len_utf8();
+                    Some(f32::from(line.x_for_index(next) - line.x_for_index(head.col)))
+                });
+                let wide = under.filter(|width| *width >= 1.0).unwrap_or(letter_w);
                 window.with_content_mask(Some(text_mask), |window| {
                     let p = point(text_left + px(x), bounds.top() + px(y - scroll_y));
-                    window.paint_quad(fill(Bounds::new(p, size(px(CARET_W), px(lh))), caret_c));
+                    let (place, colour) = cursor_mark(cursor_shape, wide, lh, caret_c);
+                    window.paint_quad(fill(Bounds::new(p + point(px(place.0), px(place.1)), size(px(place.2), px(place.3))), colour));
                 });
             }
         }
@@ -1044,6 +1239,26 @@ impl Element for EditorElement {
             v.caret_drawn = drawn;
             v.caret_time = glide_t;
         });
+    }
+}
+
+/// The room beside the code that an editor of that width can afford: what the template asks
+/// for, but never more than a quarter of the width on each side. A narrow editor (in a small
+/// part of a split, in a small window) must still show its code: with the full room on both
+/// sides there could be none left for it.
+fn fitting_margin(asked: f32, width: f32) -> f32 {
+    asked.min(width / 4.0).max(0.0)
+}
+
+/// Where the cursor's mark is painted, from the top left corner of the letter it is at (how far
+/// right, how far down, how wide, how high), and in which colour. A thin upright line in
+/// front of the letter; a box over it, see-through so that the letter can still be read; or
+/// a line under it.
+fn cursor_mark(shape: CursorShape, letter_w: f32, line_h: f32, colour: Hsla) -> ((f32, f32, f32, f32), Hsla) {
+    match shape {
+        CursorShape::Bar => ((0.0, 0.0, CARET_W, line_h), colour),
+        CursorShape::Block => ((0.0, 0.0, letter_w, line_h), colour.opacity(0.55)),
+        CursorShape::Underline => ((0.0, line_h - UNDERLINE_CURSOR_H - 1.0, letter_w, UNDERLINE_CURSOR_H), colour),
     }
 }
 
@@ -1076,6 +1291,19 @@ fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     })
 }
 
+/// The scroll offset that shows the line at `line_y` (its distance from the top of the text):
+/// unchanged when the whole line is in view already, else the one that puts the line in the
+/// middle. Near the top of the text there is nothing to scroll to above the first line.
+fn centred_scroll(scroll_y: f32, line_y: f32, line_h: f32, view_h: f32) -> f32 {
+    if line_in_view(scroll_y, line_y, line_h, view_h) { scroll_y } else { (line_y - (view_h - line_h) / 2.0).max(0.0) }
+}
+
+/// Whether the whole line at `line_y` (its distance from the top of the text) can be seen in
+/// a view `view_h` high that is scrolled to `scroll_y`.
+fn line_in_view(scroll_y: f32, line_y: f32, line_h: f32, view_h: f32) -> bool {
+    line_y >= scroll_y && line_y + line_h <= scroll_y + view_h
+}
+
 /// The scroll offset that keeps the same lines in view after the height of a line changed.
 fn rescaled_scroll(scroll_y: f32, old_line_h: f32, new_line_h: f32, line_count: usize) -> f32 {
     let lines_above = if old_line_h > 0.0 { scroll_y / old_line_h } else { 0.0 };
@@ -1085,7 +1313,37 @@ fn rescaled_scroll(scroll_y: f32, old_line_h: f32, new_line_h: f32, line_count: 
 
 #[cfg(test)]
 mod tests {
-    use super::{newline_text, rescaled_scroll, write_whole};
+    use super::{CARET_W, centred_scroll, cursor_mark, CursorShape, fitting_margin, line_in_view, newline_text, rescaled_scroll, UNDERLINE_CURSOR_H, write_whole};
+
+    #[test]
+    fn a_line_cut_off_at_an_edge_does_not_count_as_in_view() {
+        // Lines 20 pixels high, a view of 400 pixels showing lines 100 to 119.
+        let in_view = |line: f32| line_in_view(2000.0, line * 20.0, 20.0, 400.0);
+        assert!(in_view(100.0) && in_view(119.0));
+        assert!(!in_view(99.0) && !in_view(120.0));
+        // The view gets 35 pixels lower (the find bar opens): the last line is now cut off.
+        assert!(!line_in_view(2000.0, 119.0 * 20.0, 20.0, 365.0));
+        assert!(line_in_view(2000.0, 117.0 * 20.0, 20.0, 365.0));
+    }
+
+    #[test]
+    fn a_place_out_of_view_is_brought_to_the_middle_and_one_in_view_moves_nothing() {
+        // Lines 20 pixels high, a view of 400 pixels showing lines 100 to 119.
+        let (line_h, view_h, scroll_y) = (20.0, 400.0, 2000.0);
+        // In view (the first line shown, one in the middle, the last one): nothing moves.
+        for line in [100.0, 110.0, 119.0] {
+            assert_eq!(centred_scroll(scroll_y, line * line_h, line_h, view_h), scroll_y);
+        }
+        // Below the view, above it, or cut off at its edge: the line comes to the middle.
+        for line in [300.0, 50.0, 99.0, 120.0] {
+            let scrolled = centred_scroll(scroll_y, line * line_h, line_h, view_h);
+            assert_eq!(scrolled, line * line_h - 190.0);
+            // As much room above the line as below it.
+            assert_eq!(line * line_h - scrolled, scrolled + view_h - (line + 1.0) * line_h);
+        }
+        // Near the top there is no room above: the text starts at its first line.
+        assert_eq!(centred_scroll(scroll_y, 3.0 * line_h, line_h, view_h), 0.0);
+    }
 
     #[test]
     fn the_same_lines_stay_in_view_when_the_text_size_changes() {
@@ -1128,5 +1386,31 @@ mod tests {
         assert_eq!(names, vec![std::ffi::OsString::from("a.py")]);
         assert!(write_whole(&dir.join("missing").join("b.py"), "x").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_cursor_is_a_line_a_box_or_a_line_under_the_letter() {
+        let colour = gpui::red();
+        // A thin upright line, as high as the line of text.
+        assert_eq!(cursor_mark(CursorShape::Bar, 8.0, 20.0, colour), ((0.0, 0.0, CARET_W, 20.0), colour));
+        // A box as wide as the letter, see-through so that the letter can be read.
+        let (place, box_colour) = cursor_mark(CursorShape::Block, 8.0, 20.0, colour);
+        assert_eq!(place, (0.0, 0.0, 8.0, 20.0));
+        assert!(box_colour.a < 1.0 && box_colour.a > 0.3);
+        // A line under the letter, inside the line of text.
+        let ((x, y, width, height), _) = cursor_mark(CursorShape::Underline, 8.0, 20.0, colour);
+        assert_eq!((x, width, height), (0.0, 8.0, UNDERLINE_CURSOR_H));
+        assert!(y > 10.0 && y + height < 20.0);
+    }
+
+    #[test]
+    fn the_room_beside_the_code_never_takes_the_code_away() {
+        // A wide editor gets the room that was asked for.
+        assert_eq!(fitting_margin(44.0, 900.0), 44.0);
+        // A narrow one gets less: at most a quarter of its width on each side, so that half
+        // of it is left for numbers and code.
+        assert_eq!(fitting_margin(200.0, 420.0), 105.0);
+        assert_eq!(fitting_margin(200.0, 0.0), 0.0);
+        assert_eq!(fitting_margin(0.0, 900.0), 0.0);
     }
 }

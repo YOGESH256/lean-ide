@@ -6,6 +6,7 @@
 //! on the one it is in.
 
 use crate::blocks::Command;
+use crate::find::{Find, FindNext, FindPrevious, Replace};
 use crate::floating::Place;
 use crate::shell::Shell;
 use crate::keys::RunNamed;
@@ -74,6 +75,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &NewFile, cx: &mut App| pass(Command::NewFile, cx));
     cx.on_action(|_: &OpenFile, cx: &mut App| pass(Command::OpenFile, cx));
     cx.on_action(|_: &Stop, cx: &mut App| pass(Command::Stop, cx));
+    cx.on_action(|_: &Find, cx: &mut App| pass(Command::Find, cx));
+    cx.on_action(|_: &Replace, cx: &mut App| pass(Command::Replace, cx));
+    cx.on_action(|_: &FindNext, cx: &mut App| pass(Command::FindNext, cx));
+    cx.on_action(|_: &FindPrevious, cx: &mut App| pass(Command::FindPrevious, cx));
     cx.on_action(|_: &Run, cx: &mut App| pass(Command::Pack("run".to_string()), cx));
     // A key from the template that names a command of the pack.
     cx.on_action(|named: &RunNamed, cx: &mut App| pass(Command::Pack(named.name.clone()), cx));
@@ -149,6 +154,12 @@ pub fn set(choices: &[Choice], current: &str, blocks: &[BlockLine], cx: &mut App
             MenuItem::action("Copy", editor::Copy),
             MenuItem::action("Paste", editor::Paste),
             MenuItem::action("Select All", editor::SelectAll),
+            MenuItem::separator(),
+            // These four act on the file in front wherever the keyboard is, like Save.
+            MenuItem::action("Find…", Find),
+            MenuItem::action("Find Next", FindNext),
+            MenuItem::action("Find Previous", FindPrevious),
+            MenuItem::action("Replace…", Replace),
         ]),
         Menu::new("Run").items([MenuItem::action("Run", Run), MenuItem::action("Stop", Stop)]),
         Menu::new("Kit").items(kit_lines),

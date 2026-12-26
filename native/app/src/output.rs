@@ -189,7 +189,7 @@ impl Render for OutputArea {
             .id("output-stop")
             .flex_none()
             .px(px(theme.space(2.)))
-            .rounded(px(theme.space(1.)))
+            .rounded(px(theme.control_radius))
             .text_color(theme.ink_2)
             .hover(|s| s.bg(theme.hover).text_color(theme.ink))
             .on_click(cx.listener(|area, _, _, cx| {
