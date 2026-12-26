@@ -56,6 +56,10 @@ pub struct Language {
     /// One line for the status bar, e.g. "pyright-langserver running". Empty until a file of a
     /// language with a server has been opened.
     status: String,
+    /// Which server each open file was opened on, by the server's command line. A file stays
+    /// with that server until it is closed there, also when the packs are read again and now
+    /// name another: the other server was never told of the file.
+    on_server: HashMap<PathBuf, String>,
     /// Changed files whose new text has not been sent yet, with the time of the last edit.
     pending: HashMap<PathBuf, (String, Instant)>,
     /// Files opened before it was settled where programs are looked for (the user's shell is
@@ -73,6 +77,32 @@ impl EventEmitter<LanguageEvent> for Language {}
 
 impl Language {
     /// Nothing is started here: each language's server starts with its first opened file.
+    /// The packs were read again. A helper that is running keeps running. An open file whose
+    /// pack now names another helper (or none) is closed on the one it was opened on, which
+    /// would otherwise go on reporting about a file it is no longer told of. Returns those
+    /// files; whoever holds their text opens them again (`wants_opening`, `opened`), which
+    /// takes them to their new helper.
+    pub fn set_packs(&mut self, packs: Packs) -> Vec<PathBuf> {
+        self.packs = packs;
+        let moved = moved(&self.on_server, |path| self.server_key(path));
+        for path in &moved {
+            self.closed(path);
+        }
+        moved
+    }
+
+    /// Whether an open file should be handed to `opened` (again): its language names a helper
+    /// and the file is on none. True after the packs changed for a file that was moved off its
+    /// helper, and for one whose language only now has a helper.
+    pub fn wants_opening(&self, path: &Path) -> bool {
+        !self.on_server.contains_key(path) && !self.waiting.contains_key(path) && self.server_key(path).is_some()
+    }
+
+    /// The command line of the helper that the pack for `path` names now, if it names one.
+    fn server_key(&self, path: &Path) -> Option<String> {
+        Some(self.packs.for_path(path)?.server.as_ref()?.join(" "))
+    }
+
     pub fn new(root: PathBuf, packs: Packs, cx: &mut Context<Self>) -> Self {
         // The servers' events come in on background threads; hand them to the UI thread.
         let (events, rx) = mpsc::channel::<(String, lsp::Event)>();
@@ -110,7 +140,7 @@ impl Language {
                 break;
             }
         });
-        Self { root, packs, servers: HashMap::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: poll }
+        Self { root, packs, servers: HashMap::new(), on_server: HashMap::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: poll }
     }
 
     /// One short line for the status bar: "<server> running", "<server> not found", or
@@ -128,8 +158,10 @@ impl Language {
         self.start_server_for(path);
         // The server is told the language of each file: one server can serve several.
         let id = self.packs.for_path(path).map(|pack| pack.id.clone()).unwrap_or_default();
-        if let Some(client) = self.server_for(path) {
+        let Some(key) = self.server_key(path) else { return };
+        if let Some(client) = self.servers.get_mut(&key).and_then(Option::as_mut) {
             client.open(path, text, &id);
+            self.on_server.insert(path.to_path_buf(), key);
             self.pending.remove(path);
         }
     }
@@ -152,6 +184,7 @@ impl Language {
             client.close(path);
             self.pending.remove(path);
         }
+        self.on_server.remove(path);
     }
 
     /// Asks the server of `path` for the names in the file.
@@ -180,8 +213,10 @@ impl Language {
 
     /// Whether a server is running for the language of `path`.
     pub fn has_helper(&self, path: &Path) -> bool {
-        let Some(command) = self.packs.for_path(path).and_then(|pack| pack.server.clone()) else { return false };
-        self.servers.get(&command.join(" ")).is_some_and(Option::is_some)
+        // An open file is asked about on the server it was opened on; for any other file the
+        // answer is about the server its pack names now.
+        let key = self.on_server.get(path).cloned().or_else(|| self.server_key(path));
+        key.is_some_and(|key| self.servers.get(&key).is_some_and(Option::is_some))
     }
 
     /// The project folder.
@@ -223,10 +258,9 @@ impl Language {
         self.servers.insert(key, client);
     }
 
-    /// The running server for the language of `path`, if there is one.
+    /// The running server that the open file `path` was opened on, if it is on one.
     fn server_for(&mut self, path: &Path) -> Option<&mut lsp::Client> {
-        let pack = self.packs.for_path(path)?;
-        self.servers.get_mut(&pack.server.as_ref()?.join(" "))?.as_mut()
+        self.servers.get_mut(self.on_server.get(path)?)?.as_mut()
     }
 
     /// Sends the text of each changed file that has not been edited for `DEBOUNCE`.
@@ -242,6 +276,15 @@ impl Language {
             }
         }
     }
+}
+
+/// The open files that are on another server than the one their pack names now (`key_now`),
+/// or whose pack names none any more: after the packs were read again, these have to leave
+/// the server they were opened on.
+fn moved(on_server: &HashMap<PathBuf, String>, key_now: impl Fn(&Path) -> Option<String>) -> Vec<PathBuf> {
+    let mut moved: Vec<PathBuf> = on_server.iter().filter(|(path, key)| key_now(path).as_ref() != Some(*key)).map(|(path, _)| path.clone()).collect();
+    moved.sort();
+    moved
 }
 
 /// Turns the server's findings (lines and UTF-16 columns) into editor positions for `buffer`.
@@ -272,7 +315,39 @@ mod tests {
     /// The connection to the servers without a window, and with no server running yet.
     fn alone() -> Language {
         let (events, _) = mpsc::channel();
-        Language { root: PathBuf::from("/"), packs: Packs::load_from(&[]).0, servers: HashMap::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: Task::ready(()) }
+        Language { root: PathBuf::from("/"), packs: Packs::load_from(&[]).0, servers: HashMap::new(), on_server: HashMap::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: Task::ready(()) }
+    }
+
+    #[test]
+    fn a_file_whose_pack_names_another_helper_leaves_the_one_it_was_opened_on() {
+        let on_server: HashMap<PathBuf, String> =
+            [("/p/a.py", "pyright-langserver --stdio"), ("/p/b.py", "pyright-langserver --stdio"), ("/p/c.ts", "typescript-language-server --stdio")]
+                .into_iter()
+                .map(|(path, key)| (PathBuf::from(path), key.to_string()))
+                .collect();
+        // Nothing changed: nobody moves.
+        let same = |path: &Path| on_server.get(path).cloned();
+        assert!(moved(&on_server, same).is_empty());
+        // The Python pack now names another helper; the TypeScript one names none any more.
+        let now = |path: &Path| path.extension().is_some_and(|e| e == "py").then(|| "pylsp".to_string());
+        assert_eq!(moved(&on_server, now), [PathBuf::from("/p/a.py"), PathBuf::from("/p/b.py"), PathBuf::from("/p/c.ts")]);
+    }
+
+    #[test]
+    fn a_file_is_asked_about_on_the_helper_it_was_opened_on_also_after_the_packs_changed() {
+        let mut language = alone();
+        let file = Path::new("/p/a.py");
+        // Opened on pyright, which is "not available" here (no program is started in a test).
+        language.servers.insert("pyright-langserver --stdio".into(), None);
+        language.on_server.insert(file.to_path_buf(), "pyright-langserver --stdio".into());
+        assert!(!language.wants_opening(file), "it is on a helper already");
+        // The packs are read again and name the same helper: the file stays.
+        assert!(language.set_packs(Packs::load_from(&[]).0).is_empty());
+        assert!(language.on_server.contains_key(file));
+        // A file of a language with a helper that is on none wants to be opened.
+        assert!(language.wants_opening(Path::new("/p/new.py")));
+        // A file no pack covers never does.
+        assert!(!language.wants_opening(Path::new("/p/notes.txt")));
     }
 
     #[test]
@@ -299,7 +374,9 @@ mod tests {
         let key = language.packs.for_path(path).unwrap().server.clone().unwrap().join(" ");
         // `cat` stands in for a server: it takes whatever it is sent.
         let client = lsp::Client::start(Path::new("/bin/cat"), &[], Path::new("/"), |_| {}).unwrap();
-        language.servers.insert(key, Some(client));
+        language.servers.insert(key.clone(), Some(client));
+        // The file is open on that server (as `opened` notes it down).
+        language.on_server.insert(path.to_path_buf(), key);
         assert!(language.has_helper(path));
         language.changed(path, "x = 1");
         assert_eq!(language.pending.len(), 1);

@@ -23,6 +23,9 @@ pub enum Note {
     /// A program that was run has ended. It may have changed, made or removed files: whoever
     /// shows files should look again.
     CommandDone,
+    /// The packs were read again, because a pack file was added, changed or taken away while
+    /// the app runs. Whoever holds on to a file's pack should pick it again.
+    PacksChanged,
 }
 
 /// A program to run: what a command such as a pack's `"run": "python3 {file}"` comes to once

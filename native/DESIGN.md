@@ -365,7 +365,9 @@ front of everything:
 - A film that fails while it plays (the Mac slept, say) is started again from its beginning,
   after one, two and four seconds. When the third try fails too it is given up and said. One
   that is broken in the middle therefore plays its good part four times first. A film that
-  comes further than where it failed has all its tries again.
+  comes further than where it failed has all its tries again. A film that was given up gets
+  a fresh try when the template is saved again and each time the person comes back to the
+  app (once per coming back, so a film that is really broken is not tried over and over).
 - What macOS can decode can be played (H.264, HEVC, ProRes; not WebM or VP9). A film taken with
   the phone held upright is turned the right way up. A very bright (HDR) film is brought down
   to ordinary colours.
@@ -503,6 +505,19 @@ Every field except `name` and `files` may be left out:
 
 A misspelled field name, or a wrong kind of value, is reported by name; the pack is then not
 used and everything else keeps working.
+
+**Where packs come from, and when.** The packs built into the program (Python, JavaScript,
+TypeScript, each with its JSX variant) are read first, then every `*.json` in the user's
+`~/.lean/packs/`, then those a kit brings in its own `packs/`. A pack with the name of one
+read before takes its place. The folders are followed while the app runs, as a template is:
+a pack file that is put there, changed or taken away takes effect within half a second,
+without a restart. Files that are open pick their pack again, so a file that was plain text
+gets its colours, its indentation and its commands at once. A pack with a mistake is left
+out and named in the status bar until it is put right (what else the status bar was
+saying stays). The notes block's own editor follows too. A language helper (`server`) that
+is running keeps running. An open file whose pack now names another helper is closed on
+the old one and opened on the new one, and what the old one had found in it is taken off
+the screen; a file whose language only now has a helper is opened on it at once.
 
 ## Plugin (a block from someone else)
 

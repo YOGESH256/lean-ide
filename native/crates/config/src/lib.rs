@@ -223,9 +223,7 @@ impl Packs {
             }
         }
         for dir in dirs {
-            let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "json")).collect();
-            files.sort();
-            for path in files {
+            for path in pack_files(dir) {
                 let read = std::fs::read_to_string(&path).map_err(|e| e.to_string());
                 match read.and_then(|json| Pack::parse(&json)) {
                     Ok(pack) => packs.add(pack),
@@ -234,6 +232,18 @@ impl Packs {
             }
         }
         (packs, problems)
+    }
+
+    /// Every pack file in the folders with when it was last written and how long it is. Two
+    /// readings that are equal mean that no pack was added, changed or taken away in between:
+    /// that is how the app notices, while it runs, that the packs have to be read again.
+    pub fn files_in(dirs: &[PathBuf]) -> Vec<(PathBuf, Option<std::time::SystemTime>, u64)> {
+        let stamped = |path: PathBuf| {
+            let written = std::fs::metadata(&path).ok();
+            let (when, length) = (written.as_ref().and_then(|w| w.modified().ok()), written.map_or(0, |w| w.len()));
+            (path, when, length)
+        };
+        dirs.iter().flat_map(|dir| pack_files(dir)).map(stamped).collect()
     }
 
     /// Adds a pack; one with the same name (any letter case) is replaced.
@@ -251,6 +261,14 @@ impl Packs {
     pub fn all(&self) -> &[Arc<Pack>] {
         &self.packs
     }
+}
+
+/// The files in a folder that are packs: every `*.json`, in the order of their names. A folder
+/// that is not there has none.
+fn pack_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "json")).collect();
+    files.sort();
+    files
 }
 
 /// The user's own folder for packs, templates and plugins: `~/.lean`. Setting the `LEAN_DIR`
@@ -368,6 +386,34 @@ mod tests {
         assert_eq!(err(r#"{ "name": "X", "files": [".x"], "block_comment": ["/*"] }"#), "\"block_comment\" must be two marks: [\"/*\", \"*/\"]");
         assert_eq!(err(r#"{ "name": "X", "files": [".x"], "strings": [""] }"#), "\"strings\" has an empty entry");
         assert_eq!(err(r#"{ "name": "X", "files": [".x"], "commands": { "run": 1 } }"#), "command \"run\" must be text");
+    }
+
+    #[test]
+    fn a_pack_that_is_added_changed_or_taken_away_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("lean-pack-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dirs = [dir.clone(), dir.join("not-there")];
+        let nothing = Packs::files_in(&dirs);
+        assert!(nothing.is_empty());
+
+        // Added.
+        std::fs::write(dir.join("sql.json"), r#"{ "name": "SQL", "files": [".sql"] }"#).unwrap();
+        // What is no pack is not looked at.
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        let one = Packs::files_in(&dirs);
+        assert_eq!(one.iter().map(|(path, _, _)| path.clone()).collect::<Vec<_>>(), [dir.join("sql.json")]);
+        assert_eq!(Packs::files_in(&dirs), one, "the same again while nothing changes");
+
+        // Changed (a different length is enough, whatever the disk's clock does).
+        std::fs::write(dir.join("sql.json"), r#"{ "name": "SQL", "files": [".sql"], "comment": "--" }"#).unwrap();
+        let changed = Packs::files_in(&dirs);
+        assert_ne!(changed, one);
+
+        // Taken away.
+        std::fs::remove_file(dir.join("sql.json")).unwrap();
+        assert_eq!(Packs::files_in(&dirs), nothing);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

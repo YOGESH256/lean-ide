@@ -50,6 +50,16 @@ impl Films {
         }
     }
 
+    /// Closes the films that were given up, so that `keep` opens them anew: a fresh try.
+    /// Returns whether there was one. For the moments when a film that failed may well play
+    /// again: the template was saved again, or the person came back to the app (a Mac that
+    /// slept can fail a film for longer than its patience lasts).
+    pub fn forget_given_up(&mut self) -> bool {
+        let before = self.open.len();
+        self.open.retain(|_, film| film.player.problem().is_none());
+        self.open.len() != before
+    }
+
     /// Closes one film, because its file has changed. `keep` opens it anew.
     pub fn close(&mut self, path: &Path) {
         self.open.remove(path);
@@ -73,6 +83,11 @@ impl Films {
             }
         }
         (playing && !played) || appears
+    }
+
+    /// Whether films play now (see `set_playing`).
+    pub fn are_playing(&self) -> bool {
+        self.playing.get()
     }
 
     /// Why a film cannot be played; None when it can, or when that is not known yet.

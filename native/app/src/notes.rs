@@ -71,6 +71,13 @@ impl NotesArea {
                     eprintln!("editor: notes not saved: {why}");
                 }
             }),
+            // The packs were read again: the notes' own editor picks its pack again, as the
+            // editor's tabs do.
+            cx.subscribe(&crate::hub::hub(cx), |area, _, note: &crate::hub::Note, cx| {
+                if let (crate::hub::Note::PacksChanged, Notes::Open(editor)) = (note, &area.notes) {
+                    editor.update(cx, |editor, cx| editor.packs_changed(cx));
+                }
+            }),
         ];
         let file = config::user_dir().map(|dir| notes_file(&dir, root.as_deref().map(canonical).as_deref()));
         Self { file, notes: Notes::NotRead, seen_version: 0, save_soon: None, trouble: None, copy_first: false, kept: None, focus: cx.focus_handle(), watched: None, typing: None, _subscriptions: subscriptions }

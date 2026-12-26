@@ -139,6 +139,11 @@ pub struct Shell {
     /// What the status bar says about the picture right now, if anything. It is taken back as
     /// soon as it is no longer true.
     picture_problem: Option<String>,
+    /// The folders packs are read from (the user's, then the kit's), which pack files were in
+    /// them at the last look, and what the status bar says about a pack that cannot be used.
+    pack_dirs: Vec<PathBuf>,
+    pack_files: Vec<(PathBuf, Option<SystemTime>, u64)>,
+    pack_problem: Option<String>,
     /// The template file as the shell last read it: when it was changed and how long it is.
     /// Something else on disk means someone edited the file: it is read again and applied.
     template_stamp: Option<(SystemTime, u64)>,
@@ -276,6 +281,7 @@ impl Shell {
 
         // Languages: the built-in packs, then the user's own, then those the kit brings.
         let pack_dirs: Vec<PathBuf> = [user_dir.as_ref().map(|dir| dir.join("packs")), kit_dir.as_ref().map(|dir| dir.join("packs"))].into_iter().flatten().collect();
+        let pack_files = config::Packs::files_in(&pack_dirs);
         let (packs, pack_problems) = config::Packs::load_from(&pack_dirs);
         cx.set_global(PackStore(packs));
 
@@ -436,7 +442,14 @@ impl Shell {
                     let worked_in = window.is_window_active() || shell.floats.any_active(cx);
                     // A film draws its own frames once it plays (see `films.rs`). Here it is
                     // only told whether to play, and drawn when it starts to.
+                    let were_playing = cx.global::<films::Films>().are_playing();
                     let film_starts = cx.global::<films::Films>().set_playing(worked_in && !cx.reduce_motion());
+                    // The person comes back to the app: a film that was given up while they
+                    // were away gets a fresh try (once per coming back, so a film that is
+                    // really broken is not tried over and over).
+                    if worked_in && !were_playing && cx.global_mut::<films::Films>().forget_given_up() {
+                        shell.apply_look(window, cx);
+                    }
                     if film_starts || (moves && worked_in) {
                         cx.refresh_windows();
                     }
@@ -460,7 +473,7 @@ impl Shell {
         });
         // A shell that goes away (another kit takes the window) takes its floating windows along.
         cx.on_release(|shell, cx| shell.close_floats(cx)).detach();
-        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, block_picture_stamps: Vec::new(), picture_problem: None, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, block_picture_stamps: Vec::new(), picture_problem: None, pack_problem: pack_problems.first().cloned(), pack_dirs, pack_files, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
         if config::kit_of(&shell.choice).is_some() {
             shell.on_allowed = Some(shell.template.on.clone());
         }
@@ -664,6 +677,7 @@ impl Shell {
             self.save_what_waits(cx);
         }
         self.follow_picture(window, cx);
+        self.follow_packs(cx);
         // A film that turned out not to be playable is taken out of the look, and said.
         if cx.global::<films::Films>().new_problem() {
             self.apply_look(window, cx);
@@ -671,6 +685,29 @@ impl Shell {
         // The person may switch "Reduce motion" on or off while the app runs.
         cx.set_reduce_motion(films::wants_less_motion());
         self.refresh_choices(cx);
+    }
+
+    /// Follows the pack files while the app runs: a pack that is put into the folder, changed
+    /// or taken away takes effect without a restart, as a template does. Open files pick
+    /// their pack again; a pack with a mistake is left out and named in the status bar.
+    fn follow_packs(&mut self, cx: &mut Context<Self>) {
+        let files = config::Packs::files_in(&self.pack_dirs);
+        if files == self.pack_files {
+            return;
+        }
+        self.pack_files = files;
+        let (packs, problems) = config::Packs::load_from(&self.pack_dirs);
+        cx.set_global(PackStore(packs));
+        hub::post(Note::PacksChanged, cx);
+        // What the status bar said about a pack last time may no longer be true: it is taken
+        // out of the message, and what holds now is added to it. Whatever else the message
+        // says (a picture that is missing, a setting that was skipped) stays.
+        let (old, new) = (self.pack_problem.take(), problems.into_iter().next());
+        let was_error = self.message.as_ref().is_some_and(|message| message.is_error);
+        let text = with_problem_swapped(self.message.as_ref().map(|message| message.text.as_str()), old.as_deref(), new.as_deref());
+        self.message = text.map(|text| Message { text, is_error: was_error || new.is_some() });
+        self.pack_problem = new;
+        cx.notify();
     }
 
     /// The folder that is open in the window, if one is.
@@ -761,6 +798,9 @@ impl Shell {
     /// Makes a template that was just read from the chosen file the one in use.
     fn take(&mut self, mut template: Template, window: &mut Window, cx: &mut Context<Self>) {
         complete(&mut template);
+        // A template that was written again is also a wish to try again what failed: a film
+        // that was given up is opened anew when the look is applied below.
+        cx.global_mut::<films::Films>().forget_given_up();
         self.message = skipped_settings(&template).map(|text| Message { text, is_error: true });
         // A kit's template that now names other commands to run by itself is not followed in
         // that: the user allowed the kit as it was.
@@ -1555,6 +1595,32 @@ fn has_status_bar(wanted: bool, has_message: bool, tones: impl IntoIterator<Item
     wanted || has_message || tones.into_iter().any(|tone| tone != Tone::Quiet)
 }
 
+/// The status bar's words with one thing taken out and another put in: `old` is what was said
+/// about something the last time (a pack that could not be used), `new` what is to be said
+/// about it now. The message may say several things, joined with "; "; the others stay as
+/// they are. None when nothing is left to say.
+fn with_problem_swapped(text: Option<&str>, old: Option<&str>, new: Option<&str>) -> Option<String> {
+    let mut rest = text.unwrap_or_default().to_string();
+    if let Some(old) = old.filter(|old| !old.is_empty()) {
+        if rest == old {
+            rest.clear();
+        } else if let Some(before) = rest.strip_suffix(&format!("; {old}")) {
+            rest = before.to_string();
+        } else if let Some(after) = rest.strip_prefix(&format!("{old}; ")) {
+            rest = after.to_string();
+        } else {
+            rest = rest.replacen(&format!("; {old}; "), "; ", 1);
+        }
+    }
+    match new.filter(|new| !new.is_empty()) {
+        Some(new) if rest.is_empty() => Some(new.to_string()),
+        Some(new) if rest.contains(new) => Some(rest),
+        Some(new) => Some(format!("{rest}; {new}")),
+        None if rest.is_empty() => None,
+        None => Some(rest),
+    }
+}
+
 /// Makes a template that was just read usable here: one that arranges nothing gets the built-in
 /// arrangement (its other settings stay). Nothing else is added. A block the arrangement does
 /// not name is not on screen: that is how a kit shows only its own blocks.
@@ -1608,6 +1674,29 @@ fn stamp_of(path: &std::path::Path) -> Option<(SystemTime, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_status_bar_says_about_a_pack_is_swapped_without_losing_the_rest() {
+        let pack = "pack /h/packs/sql.json: unknown field \"colour\"";
+        let picture = "Template: picture x.png not found";
+        // Nothing was said, a pack has a mistake: it is said.
+        assert_eq!(with_problem_swapped(None, None, Some(pack)).as_deref(), Some(pack));
+        // Something else is being said: the pack is added, the other thing stays.
+        assert_eq!(with_problem_swapped(Some(picture), None, Some(pack)), Some(format!("{picture}; {pack}")));
+        // The pack is put right: only its part goes, wherever it stood.
+        assert_eq!(with_problem_swapped(Some(pack), Some(pack), None), None);
+        assert_eq!(with_problem_swapped(Some(&format!("{picture}; {pack}")), Some(pack), None).as_deref(), Some(picture));
+        assert_eq!(with_problem_swapped(Some(&format!("{pack}; {picture}")), Some(pack), None).as_deref(), Some(picture));
+        assert_eq!(with_problem_swapped(Some(&format!("a; {pack}; b")), Some(pack), None).as_deref(), Some("a; b"));
+        // Another mistake in the pack: the old words are replaced by the new ones.
+        let other = "pack /h/packs/sql.json: \"files\" must be a list";
+        assert_eq!(with_problem_swapped(Some(&format!("{picture}; {pack}")), Some(pack), Some(other)), Some(format!("{picture}; {other}")));
+        // The message was replaced by something else meanwhile: nothing is taken out of it.
+        assert_eq!(with_problem_swapped(Some("Template: Lava"), Some(pack), None).as_deref(), Some("Template: Lava"));
+        // The same thing is not said twice.
+        assert_eq!(with_problem_swapped(Some(pack), None, Some(pack)).as_deref(), Some(pack));
+    }
+
 
     #[test]
     fn a_window_starts_only_programs_that_were_allowed_as_they_are_now() {
