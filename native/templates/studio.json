@@ -1,0 +1,10 @@
+{
+  "name": "Studio",
+  "look": { "tabs": "underline", "headers": "always" },
+  "layout": { "split": "row", "parts": [
+    { "split": "column", "size": 250, "parts": [ { "tabs": ["files", "search", "history"] }, { "tabs": ["open"], "size": 140 } ] },
+    { "split": "column", "parts": [ { "tabs": ["editor"] }, { "tabs": ["problems", "terminal", "output", "docs"], "size": 190 } ] },
+    { "tabs": ["outline"], "size": 210 },
+    { "tabs": ["minimap"], "size": 96 }
+  ] }
+}

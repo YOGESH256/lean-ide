@@ -45,6 +45,7 @@ pub const BUILT_IN_TEMPLATES: &[BuiltInTemplate] = &[
     BuiltInTemplate { file: "matrix.json", json: include_str!("../../../templates/matrix.json"), files: &[] },
     BuiltInTemplate { file: "midnight.json", json: include_str!("../../../templates/midnight.json"), files: &[] },
     BuiltInTemplate { file: "sea-glass.json", json: include_str!("../../../templates/sea-glass.json"), files: &[("sea-glass.svg", include_bytes!("../../../templates/sea-glass.svg"))] },
+    BuiltInTemplate { file: "studio.json", json: include_str!("../../../templates/studio.json"), files: &[] },
 ];
 
 /// The built-in template of that file name, if there is one.
