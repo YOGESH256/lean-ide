@@ -589,7 +589,7 @@ impl PreviewArea {
         // The wheel up and down is for the rows, sideways for the whole table with its headings.
         let rows = one_way(uniform_list("preview-rows", grid.table.rows.len(), rows)).track_scroll(&grid.scroll).flex_1().min_h_0();
         let all: f32 = widths.iter().sum();
-        let sheet = div().h_full().min_w_full().w(px(all)).flex_none().flex().flex_col().child(heading).child(rows);
+        let sheet = div().min_w_full().w(px(all)).flex_none().flex().flex_col().child(heading).child(rows);
         let sheet = div().id("preview-grid").flex_1().min_h_0().w_full().flex().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&grid.sideways).child(sheet);
         let cut = grid.table.is_cut().then(|| {
             let (shown, total) = (grouped(grid.table.rows.len()), grouped(grid.table.total));
@@ -757,10 +757,6 @@ fn difference(old: &[Block], new: &[Block]) -> (Range<usize>, usize) {
     let least = old.len().min(new.len());
     let front = (0..least).take_while(|at| old[*at] == new[*at]).count();
     let back = (1..=least - front).take_while(|at| old[old.len() - at] == new[new.len() - at]).count();
-    // The first and the last block have more room around them than the others. When one takes
-    // the place of the other it has to be measured again, though it is the same.
-    let back = if front == 0 && old.len() != new.len() { back.min(old.len().saturating_sub(1)) } else { back };
-    let front = if back == 0 && old.len() != new.len() { front.saturating_sub(1) } else { front };
     (front..old.len() - back, new.len() - back - front)
 }
 
@@ -968,13 +964,6 @@ mod tests {
         assert_eq!(changed("a\n\nb\n\nc", "a\n\nc"), (1..2, 0));
         assert_eq!(changed("", "a"), (0..0, 1));
         assert_eq!(changed("a", ""), (0..1, 0));
-    }
-
-    #[test]
-    fn a_block_that_becomes_the_first_or_the_last_is_measured_again() {
-        // "a" was the last one and had the room at the end of the page under it.
-        assert_eq!(changed("x\n\na", "x\n\na\n\nb"), (1..2, 2));
-        assert_eq!(changed("a", "b\n\na"), (0..1, 2));
     }
 
     #[test]
