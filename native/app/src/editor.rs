@@ -35,7 +35,7 @@ actions!(
 
 // What other blocks and effects need from the text view, each in a file of its own (see there).
 mod for_language;
-mod for_minimap;
+pub mod for_minimap;
 mod for_motion;
 
 /// Sent when the text or the cursor changes, so the window around the editor can update.
@@ -103,6 +103,8 @@ pub struct EditorView {
     /// The language of this file, from its name. None means plain text.
     pack: Option<Arc<Pack>>,
     diagnostics: Vec<Diagnostic>,
+    /// Counts up whenever they are replaced, so that the minimap knows when to look again.
+    diagnostics_version: u64,
     focus: FocusHandle,
     /// Vertical scroll offset in pixels.
     scroll_y: f32,
@@ -163,6 +165,7 @@ impl EditorView {
             pack: pack_for(path.as_deref(), cx),
             path,
             diagnostics: Vec::new(),
+            diagnostics_version: 0,
             focus: cx.focus_handle(),
             scroll_y: 0.0,
             scroll_line_h: Self::line_h(cx),
@@ -234,6 +237,7 @@ impl EditorView {
     /// Replaces the problems shown in this editor (drawn as squiggles under their ranges).
     pub fn set_diagnostics(&mut self, items: Vec<Diagnostic>, cx: &mut Context<Self>) {
         self.diagnostics = items;
+        self.diagnostics_version += 1;
         cx.notify();
     }
 
@@ -1229,6 +1233,10 @@ impl Element for EditorElement {
         }
 
         self.view.update(cx, |v, cx| {
+            // Another height shows more or fewer lines: the minimap's frame has to follow.
+            if v.reveal_cursor || v.last_bounds.map(|b| b.size.height) != Some(bounds.size.height) {
+                v.tell_after_drawing(cx);
+            }
             v.last_bounds = Some(bounds);
             // The first drawing of an editor whose cursor was placed before its height was
             // known (a file opened at a line): now the cursor can really be brought into view.
