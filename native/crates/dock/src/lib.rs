@@ -8,8 +8,10 @@
 //! window goes on the screen is in `float.rs`.
 
 mod float;
+mod resize;
 
 pub use float::{Display, Limits, Rect, first_place, keep_within_reach, settle};
+pub use resize::{LEAST, drag_line, lengths};
 
 /// Which way a split lays its parts out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
