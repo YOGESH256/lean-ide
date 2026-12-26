@@ -232,6 +232,21 @@ pub fn script_from_env() -> Option<Vec<Step>> {
     }
 }
 
+/// The size the window opens in, from `LEAN_WINDOW` ("1240x760"), when that is set and makes
+/// sense. A film is cut to the window, so its maker chooses the window's size.
+pub fn window_size_from_env() -> Option<(f32, f32)> {
+    window_size(&std::env::var("LEAN_WINDOW").ok()?)
+}
+
+/// "1240x760" as a width and a height in points. None for anything written another way, and
+/// for a window too small to use or larger than any screen.
+pub fn window_size(written: &str) -> Option<(f32, f32)> {
+    let (width, height) = written.trim().split_once('x')?;
+    let (width, height) = (width.parse::<f32>().ok()?, height.parse::<f32>().ok()?);
+    let fits = |length: f32| (400.0..=8000.0).contains(&length);
+    (fits(width) && fits(height)).then_some((width, height))
+}
+
 /// How often the pointer is moved along while it glides: about sixty times a second.
 const GLIDE_STEP: Duration = Duration::from_millis(16);
 
@@ -590,5 +605,15 @@ mod tests {
         let places: Vec<f32> = (0..=100).map(|step| eased(step as f32 / 100.0)).collect();
         assert!(places.windows(2).all(|pair| pair[1] >= pair[0]));
         assert_eq!((eased(-3.0), eased(7.0)), (0.0, 1.0));
+    }
+
+    #[test]
+    fn the_windows_size_for_a_film_is_read_from_words() {
+        assert_eq!(window_size("1240x760"), Some((1240.0, 760.0)));
+        assert_eq!(window_size(" 1280x800 "), Some((1280.0, 800.0)));
+        // Written another way, too small to use, or larger than any screen: the usual size.
+        for wrong in ["", "1240", "1240*760", "wide x tall", "1240x", "100x100", "1240x90000", "-1240x760", "NaNx760"] {
+            assert_eq!(window_size(wrong), None, "{wrong}");
+        }
     }
 }

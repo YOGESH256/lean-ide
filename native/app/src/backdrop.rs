@@ -6,6 +6,7 @@
 //! the pattern again in front of everything. The main window and a block's own window paint
 //! the same layers, so they are made here once.
 
+use crate::films;
 use crate::moving;
 use crate::theme::Theme;
 use config::{Motion, Pattern, PatternKind, Pet};
@@ -34,9 +35,13 @@ pub fn seconds(cx: &App) -> f64 {
 /// The picture that one block has behind it, when the template gives it one. It fills the
 /// element it is put into, which must be `relative`, is cropped to fill it, and has corners
 /// as round as `radius`. A picture that moves (a GIF, an animated WebP) plays by itself,
-/// without sound.
+/// without sound, and so does a film (see `films.rs`).
 pub fn block_picture(theme: &Theme, block: &str, radius: f32) -> Option<AnyElement> {
     let (path, strength) = theme.block_pictures.get(block)?;
+    if config::is_film(path) {
+        let coat = theme.under_block().opacity(1.0 - strength);
+        return Some(films::layer(path.clone(), radius, coat.into()));
+    }
     // The name is what lets the toolkit remember which frame of a moving picture is showing:
     // a picture without one stays on its first frame.
     let name = SharedString::from(format!("block-picture-{block}"));
@@ -53,7 +58,15 @@ pub fn behind(theme: &Theme, seconds: f64) -> Vec<AnyElement> {
         layers.push(div().absolute().inset_0().size_full().bg(gradient).into_any_element());
     }
     // The picture is cropped to fill the window.
-    if let Some(path) = theme.image.clone() {
+    if let Some(path) = theme.image.clone().filter(|path| config::is_film(path)) {
+        // What is under a film cannot be seen through it, so it is laid over it, thinned out.
+        let rest = 1.0 - theme.image_opacity;
+        let coat = match theme.gradient {
+            Some((from, to, angle)) => linear_gradient(angle, linear_color_stop(from.opacity(rest), 0.0), linear_color_stop(to.opacity(rest), 1.0)),
+            None => theme.under_window_picture().opacity(rest).into(),
+        };
+        layers.push(films::layer(path, 0.0, coat));
+    } else if let Some(path) = theme.image.clone() {
         // Named, so that a picture that moves is played and not held on its first frame.
         layers.push(img(path).id("window-picture").absolute().inset_0().size_full().object_fit(ObjectFit::Cover).opacity(theme.image_opacity).into_any_element());
     }

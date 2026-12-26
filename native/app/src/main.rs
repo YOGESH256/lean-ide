@@ -8,6 +8,7 @@ mod controls;
 mod docs;
 mod editor;
 mod editor_area;
+mod films;
 mod find;
 mod floating;
 mod history;
@@ -99,6 +100,8 @@ fn main() {
         hub::init(cx);
         // The clock for everything that moves starts now.
         cx.set_global(backdrop::Clock(std::time::Instant::now()));
+        cx.set_global(films::Films::default());
+        cx.set_reduce_motion(films::wants_less_motion());
 
         // Keys and menus. The window binds the keys again when it knows its template.
         keys::bind(&[], cx);
@@ -139,7 +142,9 @@ fn main() {
         // The window fills in the Template menu as soon as it knows which templates there are.
         menus::set(&[], config::DEFAULT_FILE, &[], cx);
 
-        let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+        // A film wants a window of a size it chose (see `demo.rs`); otherwise the usual one.
+        let (width, height) = demo::window_size_from_env().unwrap_or((1100., 720.));
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(480.), px(320.))),
