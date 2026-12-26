@@ -1,0 +1,18 @@
+{
+  "name": "Console",
+  "look": {
+    "theme": "dark", "background": "glass", "font": "Menlo", "size": 13, "ui_font": "Menlo", "ui_size": 11,
+    "block_opacity": 0.6, "gap": 8, "radius": 10, "border": 1, "headers": "tabs", "tabs": "pill",
+    "title_bar": false, "status_bar": false, "cursor": "block",
+    "accent": "#7fdbca",
+    "colors": {
+      "background": "#0d1117", "text": "#d6deeb", "line": "#2b3344", "selection": "#1d3b53",
+      "keyword": "#c792ea", "string": "#ecc48d", "comment": "#637777", "number": "#f78c6c",
+      "definition": "#82aaff", "call": "#7fdbca", "builtin": "#7fdbca"
+    }
+  },
+  "layout": { "split": "row", "parts": [
+    { "tabs": ["terminal"] },
+    { "split": "column", "size": 460, "parts": [ { "tabs": ["terminal-2"] }, { "tabs": ["terminal-3"] } ] }
+  ] }
+}

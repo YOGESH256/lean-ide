@@ -321,6 +321,7 @@ can take the same window. They are in the Template menu from the first start:
 | Code editor | the default: files, editor, output and terminal |
 | Amber | an amber monitor: one colour in many strengths, the lines of the screen over everything, the terminal first |
 | Blueprint | a drawing sheet: white lines on blue, a grid behind clear blocks |
+| Console | a window of terminals and nothing else: three shells as panes of frosted glass |
 | Greenbar | a program listing: one page of striped paper on a desk, nothing else |
 | Lava | panes of dark glass over slow glowing patches of colour; the cursor leaves a trail |
 | Matrix | green on black, with columns of marks running down behind the code; typing throws sparks |
@@ -679,6 +680,10 @@ a tab beside Output.
 - A program that asks for the mouse (a tool with lists and buttons to click) is told of
   clicks and of the wheel. At the shell's prompt the mouse marks text; while a program has
   the mouse, holding Shift marks text all the same.
+- There are three more shells besides the first, named `terminal-2`, `terminal-3` and
+  `terminal-4` in a template: enough for a window of terminals side by side (the Console
+  template that comes inside the program is one). Each starts its shell when it is first on
+  screen, so those nobody shows cost nothing.
 - Not built: the right and middle mouse buttons for programs, links to click, a scrollbar, a
   blinking cursor, and a setting to make Option send "Meta" for letters too (which some
   people want for Option+B and Option+F in the shell).

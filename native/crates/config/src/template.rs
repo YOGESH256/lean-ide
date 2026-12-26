@@ -35,6 +35,7 @@ pub const BUILT_IN_TEMPLATES: &[BuiltInTemplate] = &[
     BuiltInTemplate { file: DEFAULT_FILE, json: DEFAULT, files: &[] },
     BuiltInTemplate { file: "amber.json", json: include_str!("../../../templates/amber.json"), files: &[] },
     BuiltInTemplate { file: "blueprint.json", json: include_str!("../../../templates/blueprint.json"), files: &[] },
+    BuiltInTemplate { file: "console.json", json: include_str!("../../../templates/console.json"), files: &[] },
     BuiltInTemplate { file: "greenbar.json", json: include_str!("../../../templates/greenbar.json"), files: &[] },
     BuiltInTemplate { file: "lava.json", json: include_str!("../../../templates/lava.json"), files: &[] },
     BuiltInTemplate { file: "matrix.json", json: include_str!("../../../templates/matrix.json"), files: &[] },
@@ -1596,7 +1597,7 @@ mod tests {
             let blocks = template.layout.blocks();
             assert!(!blocks.is_empty(), "{} arranges nothing", built_in.file);
             for block in &blocks {
-                let own = ["editor", "files", "changes", "output", "terminal", "search", "outline", "problems", "minimap", "preview", "docs", "history", "notes", "open", "look"];
+                let own = ["editor", "files", "changes", "output", "terminal", "terminal-2", "terminal-3", "terminal-4", "search", "outline", "problems", "minimap", "preview", "docs", "history", "notes", "open", "look"];
                 assert!(own.contains(block), "{} names the block {block}", built_in.file);
             }
             assert!(template.programs.is_empty() && template.on.is_empty(), "{} runs something", built_in.file);

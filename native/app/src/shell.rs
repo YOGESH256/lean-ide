@@ -294,6 +294,12 @@ impl Shell {
         blocks.push(editor);
         blocks.push(Rc::new(OutputBlock(cx.new(OutputArea::new))));
         blocks.push(Rc::new(TerminalBlock(cx.new(|cx| TerminalArea::new(root.clone(), cx)))));
+        // More shells, for a window that is mostly or only terminals: "terminal-2" and so on.
+        // Each starts its shell when it is first on screen, so those nobody shows cost nothing.
+        for number in 2..=MORE_TERMINALS + 1 {
+            let area = cx.new(|cx| TerminalArea::new(root.clone(), cx));
+            blocks.push(Rc::new(ProgramBlock { id: format!("{TERMINAL}-{number}"), title: format!("Terminal {number}"), area }));
+        }
         // More blocks of the shell's own, one line each: its name for templates, its title,
         // where it goes when the Blocks menu puts it on screen, and its view. None of them
         // is on screen unless the template names it.
@@ -312,6 +318,7 @@ impl Shell {
         // Each plugin has one program; it is started when one of its blocks is on screen.
         let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string(), TERMINAL.to_string()];
         taken.push(CHANGES.to_string());
+        taken.extend((2..=MORE_TERMINALS + 1).map(|number| format!("{TERMINAL}-{number}")));
         taken.extend([SEARCH, OUTLINE, PROBLEMS, MINIMAP, PREVIEW, DOCS, HISTORY, NOTES, OPEN_FILES, LOOK].map(String::from));
         let mut plugin_problems = Vec::new();
         // Blocks that each run one program in a terminal of its own, as the template says.
@@ -1347,6 +1354,10 @@ struct DraggedLine {
     path: Vec<usize>,
     index: usize,
 }
+
+/// How many shells there are besides the first: "terminal-2" to "terminal-4". Enough for a
+/// window of terminals side by side; a template that wants more names programs.
+const MORE_TERMINALS: usize = 3;
 
 /// How long one picture of what moves over the window stays before the next is drawn: about
 /// thirty pictures a second. Smooth enough for rain and stars, and half the work of drawing
