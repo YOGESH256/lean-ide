@@ -309,7 +309,7 @@ impl Shell {
         blocks.push(Rc::new(ViewBlock { id: MINIMAP, title: "Minimap", homes: &[(EDITOR, Side::Right, Some(120.0))], view: cx.new(|cx| crate::minimap::MinimapArea::new(area.clone(), cx)) }));
         blocks.push(Rc::new(ViewBlock { id: PREVIEW, title: "Preview", homes: &[(EDITOR, Side::Right, None)], view: cx.new(|cx| crate::preview::PreviewArea::new(area.clone(), cx)) }));
         blocks.push(Rc::new(ViewBlock { id: DOCS, title: "Docs", homes: &[(OUTPUT, Side::Center, None), (EDITOR, Side::Bottom, Some(200.0))], view: cx.new(|cx| crate::docs::DocsArea::new(area.clone(), cx)) }));
-        blocks.push(Rc::new(ViewBlock { id: HISTORY, title: "History", homes: &[(CHANGES, Side::Center, None), (FILES, Side::Center, None), (EDITOR, Side::Left, Some(280.0))], view: cx.new(|cx| crate::history::HistoryArea::new(root.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: HISTORY, title: "History", homes: &[(CHANGES, Side::Center, None), (FILES, Side::Center, None), (EDITOR, Side::Left, Some(280.0))], view: cx.new(|cx| crate::history::HistoryArea::new(&area, window, cx)) }));
         blocks.push(Rc::new(ViewBlock { id: NOTES, title: "Notes", homes: &[(EDITOR, Side::Right, Some(300.0))], view: cx.new(|cx| crate::notes::NotesArea::new(root.clone(), cx)) }));
         blocks.push(Rc::new(ViewBlock { id: OPEN_FILES, title: "Open files", homes: &[(FILES, Side::Top, Some(160.0)), (EDITOR, Side::Left, Some(220.0))], view: cx.new(|cx| crate::open_files::OpenFilesArea::new(area.clone(), cx)) }));
         blocks.push(Rc::new(ViewBlock { id: LOOK, title: "Look", homes: &[(EDITOR, Side::Right, Some(300.0))], view: cx.new(|cx| crate::look_block::LookArea::new(cx)) }));

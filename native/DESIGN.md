@@ -598,7 +598,7 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | minimap (the whole file in front, small) | not built yet: an empty shell with its name |
 | preview (the file in front as it will look) | not built yet: an empty shell with its name |
 | docs (help for whatever the cursor is on) | built: see "The Docs block" below |
-| history (the past of the file in front) | not built yet: an empty shell with its name |
+| history (the past of the file in front) | built: see "The History block" below |
 | notes (a scratchpad that belongs to the project) | built: see "The Notes block" below |
 | open (the open files as a list) | built: see "The Open files block" below |
 | look (the look of the window, to change by hand) | not built yet: an empty shell with its name |
@@ -819,7 +819,35 @@ Help for whatever the cursor is on, from the file's language server.
 
 #### The History block (`history`)
 
-Not built yet.
+Who changed the file in front, when, and what.
+
+- The file's name at the top, with how many commits changed it. Below, those commits, newest
+  first: the first line of the message, and under it the author, how long ago in plain words
+  ("3 days ago", "last year"; the full date when the pointer rests on it) and the short id.
+  The file is followed back through renames, and through a copy to the file it was copied
+  from. When it has changes that are not committed, "Not committed yet" is the first row.
+- A click on a row shows below the list what changed in this file, drawn as the Changes block
+  draws it (the same code). `×` takes it away again.
+- It follows the file in front, and looks again after a save, after a program that was run and
+  when the window comes back. It asks git only when it is drawn, so a block that nobody can
+  see asks nothing and catches up when it is seen again. One question at a time, never on the
+  window's thread; an answer about a file that is no longer in front is dropped.
+- The repository is the one the file lies in, whichever folder the window has open.
+- **Reading a history never starts a program that the folder names.** Every question goes the
+  same guarded way as those of the Changes block (`changes/src/git.rs`). `git log` can be told
+  by a repository's settings to start more programs than `git status` can: one that checks
+  signatures, one that compares files, one that turns them into text, one that shows the
+  answer page by page. Each is switched off in every call.
+- A folder whose own settings name filters is asked about first, with the same question as in
+  the Changes block. An answer given in either block counts in both, and git is asked nothing
+  until then.
+- Limits: 300 commits (it says when there are more), 5000 lines of one change. git gets 30
+  seconds; in a very large repository that can be too short, and the block then says so.
+- Not built yet: opening the file as it was, comparing two commits, the commit's other files
+  and the rest of its message, who wrote each line. A merge is not listed, also when it
+  settled a conflict in the file. A commit made in the terminal inside the window is seen at
+  the next save or when the window comes back, not at once. A file renamed outside git
+  has its history back once the rename is staged.
 
 #### The Notes block (`notes`)
 
