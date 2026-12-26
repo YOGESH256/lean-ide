@@ -190,6 +190,8 @@ Floating blocks are part of the template, next to the layout:
     A named `background` also picks the starting point: dark for a dark colour, light for a
     light one, whatever `theme` says, so that everything not named still suits it.
   - `line_height` is the height of a line as a multiple of the text size.
+  - More of the look (what is behind the blocks, the blocks as pieces, tabs, bars, the
+    editor's cursor and lines) is in "The look, further" below.
 - `keys`: a key runs a command by name. A key is one key with what is held down in front of
   it: `cmd-shift-f`, `ctrl-enter`, `f5`. The template's keys come on top of the built-in ones
   and win over them. A key that types or moves in text needs `cmd`, `ctrl` or `alt` in front.
@@ -204,6 +206,99 @@ Floating blocks are part of the template, next to the layout:
 - A change to the file, or a drag in the window, takes effect at once, with no restart.
 - A template with a mistake is not applied: the last working one stays and the status bar says
   what is wrong.
+
+### The look, further
+
+A template can change far more than colours. Everything here is optional; a template that
+says none of it looks as before.
+
+```json
+"look": {
+  "gradient": ["#1a4a96", "#0d2f6f"], "gradient_angle": 180,
+  "pattern": { "kind": "grid", "size": 16, "major": 5, "color": "#ffffff", "opacity": 0.07 },
+  "gap": 12, "radius": 16, "border": 1, "shadow": true, "block_opacity": 0.5, "max_width": 920,
+  "tabs": "pill", "headers": "tabs", "title_bar": true, "status_bar": true, "ui_size": 12,
+  "cursor": "block", "line_numbers": true, "current_line": false, "bands": 3, "margin": 44,
+  "colors": { "window": "#2f3640", "line": "#7f9dd0", "selection": "#fff1a1", "cursor": "#ff0000",
+              "band": "#d9ecd5", "error": "#ff7a6b", "warning": "#ffd98a" }
+}
+```
+
+**What is behind the blocks.** The window is painted in layers, from the back: its own colour
+(`colors.window`; the colour of the blocks when left out), a `gradient` between two colours
+(`gradient_angle` in degrees: 180 runs from top to bottom, 90 from left to right), the
+picture (`image`), a `pattern`, then the bars and blocks.
+
+- `pattern` draws lines or dots over the whole window: `"kind"` is `grid` (squared paper),
+  `dots` or `lines` (from left to right only). `size` is the distance from one to the next in
+  pixels; in a grid, every `major`-th line is drawn stronger. `color` is the text colour when
+  left out, and `opacity` says how strongly it shows. With `"front": true` it lies in front of
+  everything, text too (the lines of an old screen); it takes no clicks. A pattern too fine
+  for a large window is drawn wider apart rather than slowing the window down.
+- A picture can be an SVG file: small, sharp at any size, and it can be read and changed like
+  the template. One thing to avoid in it: a blur filter over a large area can take many
+  seconds to work out. Soft spots of colour are better made with gradients that fade out.
+
+**The blocks as pieces.** With `gap`, every group of blocks is a piece of its own with room
+around it, and what is behind shows between the pieces. `radius` rounds their corners (and,
+up to a point, those of buttons and inputs), `border` is the width of the line around each
+(its colour is `colors.line`), and `shadow` lets each throw a soft shadow.
+
+- `block_opacity` says how solid the blocks are over what is behind them, from 0 (clear: only
+  text and lines) to 1. With a picture or glass they are clear unless told otherwise; with
+  anything else behind them they are solid unless told otherwise.
+- A shadow is only thrown by solid blocks: under a see-through one it would lie as a grey
+  cast on everything the block shows.
+- A piece with round corners keeps what it holds a little away from its edge, so that nothing
+  square reaches past the curve. (The toolkit can cut only to straight edges.)
+- `max_width` limits how wide the blocks are together, in pixels, and puts them in the middle
+  of the window: a page on a desk.
+
+**Tabs, names and bars.** `tabs` says how the tab in front is told from the others, for the
+names of blocks and for the editor's files alike: `underline` (a line in the accent colour,
+built in), `pill` (a rounded patch), `block` (filled with the accent colour, the name in the
+colour of the background) or `plain` (the colour of the name only). `headers` says when a
+group of blocks has its row of names: `always`, `tabs` (only where there is more than one
+block to choose from) or `never`. Without the row a block cannot be dragged by its name; the
+file still arranges it. `title_bar: false` leaves only the room for the window's three
+buttons, and `status_bar: false` takes the bar at the bottom away; it comes back for as long
+as the shell has something to say there (a mistake in the template, a command that failed). `ui_size` is the size of
+the text in bars, tabs and the file tree; their rows grow with it.
+
+**The editor.** `cursor` is `bar` (a thin upright line, built in), `block` (a box over the
+letter, see-through so that the letter can be read) or `underline`. `line_numbers: false`
+takes the numbers and their column away. `current_line: false` leaves the line the cursor is
+on untinted. `bands` tints every other band of that many lines, like the paper that program
+listings used to be printed on; the bands belong to the lines and scroll with them, and their
+colour is `colors.band`. `margin` is room to the left and right of the code, in pixels.
+
+**More colours by name**, in `colors`: `window` (what is behind the blocks), `line` (the
+thin lines between and around blocks), `selection`, `cursor`, `band`, `error`, `warning`.
+They are used as written: a line that should be faint is given a faint colour.
+
+### Templates that come inside the program
+
+Besides the default one, a few templates come inside the program to show how far one file
+can take the same window. They are in the Template menu from the first start:
+
+| Template | What it is |
+|---|---|
+| Code editor | the default: files, editor, output and terminal |
+| Amber | an amber monitor: one colour in many strengths, the lines of the screen over everything, the terminal first |
+| Blueprint | a drawing sheet: white lines on blue, a grid behind clear blocks |
+| Greenbar | a program listing: one page of striped paper on a desk, nothing else |
+| Sea Glass | panes of frosted glass, round and apart, over a picture of shallow water |
+
+- Each is used as long as the templates folder has no file of its name. Dragging a block, or
+  saving a change, writes the file there, and from then on it is the user's own: theirs to
+  change, and it wins over the one inside the program. Deleting that file brings the built-in
+  one back.
+- A picture such a template brings is put into the templates folder the first time it is
+  needed, and is a file like any other from then on. It is never written over.
+- They use only blocks the shell brings and run nothing, so they need nothing installed and
+  nothing to be allowed. (A test holds each of them to that, and to having no setting this
+  version does not understand.)
+- They name fonts that come with macOS. Where a font is missing, the system's own stands in.
 
 ### Programs: a block that is a tool
 
