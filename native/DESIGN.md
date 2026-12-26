@@ -1008,6 +1008,20 @@ that matter, and is tried by hand before the next begins.
     **Done** for SQLite, with no change inside the core: see "The database explorer kit" above.
 14. Music by code kit.
     **Done**, with no change inside the core: see "The music by code kit" above.
+15. Find and replace in the editor.
+    **Done**: see "Find and replace in the editor" above.
+16. The look, further; templates that come inside the program.
+    **Done.** A template can put a gradient, a picture or a pattern behind the blocks, make
+    pieces of the blocks (room between them, round corners, a line, a shadow, see-through),
+    choose how tabs are marked and which bars there are, and shape the editor's cursor, its
+    line numbers, bands across the code and room beside it. Four templates that show the
+    range come inside the program next to the default one: Amber, Blueprint, Greenbar and
+    Sea Glass. See "The look, further" and "Templates that come inside the program" above.
+    Seen in the real window: each of the four, the default look in the dark (unchanged), a
+    block's own window with the same layers, a font that does not exist (the system's stands
+    in), and the find bar in the default look and in Blueprint. Not built: fonts that a
+    template brings along, soft wrapping of long lines (so a look for writing prose has to
+    wait), a blur of what is behind a see-through block.
 
 Missing basics are fitted in beside steps 1 to 5: scrollbar, new/rename/delete in the file
 tree, noticing files changed outside the editor. Find in file is built: see "Find and replace
