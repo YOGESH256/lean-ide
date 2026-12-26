@@ -5,6 +5,8 @@
 
 use std::ops::Range;
 
+pub mod find;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
     pub line: usize,
