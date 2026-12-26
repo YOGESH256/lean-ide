@@ -86,7 +86,8 @@ impl EditorArea {
             let packs = cx.try_global::<PackStore>().map(|store| store.0.clone()).unwrap_or_default();
             let lang = cx.new(|cx| Language::new(root.clone(), packs, cx));
             subscriptions.push(cx.subscribe(&lang, |area, _, event: &LanguageEvent, cx| {
-                let LanguageEvent::Diagnostics { path, items } = event;
+                // The answers to questions are for the block that asked.
+                let LanguageEvent::Diagnostics { path, items } = event else { return };
                 if let Some(tab) = area.tabs.iter().find(|t| t.editor.read(cx).path.as_deref() == Some(path)) {
                     tab.editor.update(cx, |e, cx| {
                         let diagnostics = to_editor_diagnostics(&e.buffer, items);
@@ -99,6 +100,12 @@ impl EditorArea {
         }
         let find = FindBar::new(cx);
         Self { root, language, tabs: Vec::new(), active: 0, message: None, close_armed: None, run_waits: None, disk_looks: 0, find, focus: cx.focus_handle(), _subscriptions: subscriptions }
+    }
+
+    /// The language servers of the open files, for the blocks that ask them something. None
+    /// when the window has no folder.
+    pub fn language(&self) -> Option<&Entity<Language>> {
+        self.language.as_ref()
     }
 
     // ---- what the shell asks ----
