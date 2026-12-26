@@ -349,7 +349,9 @@ front of everything:
   the 40 MB limit is for pictures, which are loaded whole. A film with a side longer than 2560
   pixels is made smaller while it is decoded.
 - The window is drawn when the film has a new frame, not as often as the screen could, and not
-  at all for a film of a single frame or one that has failed. While
+  at all for a film of a single frame or one that has failed. Between two drawings the rest
+  of the app always has its turn: on a machine that draws the window more slowly than the film
+  runs, the film loses pictures, and typing, timers and scripts go on. While
   no window of the app is being worked in the film stands still, and as nobody takes a frame
   nothing is decoded; it goes on where it was. With the Mac set to reduce motion only the
   first frame shows.

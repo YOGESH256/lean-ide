@@ -442,12 +442,11 @@ impl Shell {
                     let worked_in = window.is_window_active() || shell.floats.any_active(cx);
                     // A film draws its own frames once it plays (see `films.rs`). Here it is
                     // only told whether to play, and drawn when it starts to.
-                    let were_playing = cx.global::<films::Films>().are_playing();
                     let film_starts = cx.global::<films::Films>().set_playing(worked_in && !cx.reduce_motion());
                     // The person comes back to the app: a film that was given up while they
                     // were away gets a fresh try (once per coming back, so a film that is
                     // really broken is not tried over and over).
-                    if worked_in && !were_playing && cx.global_mut::<films::Films>().forget_given_up() {
+                    if cx.global::<films::Films>().comes_back(worked_in) && cx.global_mut::<films::Films>().forget_given_up() {
                         shell.apply_look(window, cx);
                     }
                     if film_starts || (moves && worked_in) {
