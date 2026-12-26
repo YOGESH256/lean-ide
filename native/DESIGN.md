@@ -329,10 +329,11 @@ can take the same window. They are in the Template menu from the first start:
 | Blueprint | a drawing sheet: white lines on blue, a grid behind clear blocks |
 | Console | a window of terminals and nothing else: three shells as panes of frosted glass |
 | Greenbar | a program listing: one page of striped paper on a desk, nothing else |
-| Lava | panes of dark glass over slow glowing patches of colour; the cursor leaves a trail |
+| Lava | panes of dark glass over slow glowing patches of colour; the cursor leaves a trail, and a blob lives at the bottom |
 | Matrix | green on black, with columns of marks running down behind the code; typing throws sparks |
-| Midnight | a night sky: stars flicker behind clear blocks; the cursor leaves a trail |
+| Midnight | a night sky: stars flicker behind clear blocks; the cursor leaves a trail, and a ghost floats along the bottom |
 | Sea Glass | panes of frosted glass, round and apart, over a picture of shallow water |
+| Studio | everything at once: files, search and history on the left with the open files under them, the editor over problems, terminal and docs, the outline and the minimap on the right |
 
 - Each is used as long as the templates folder has no file of its name. Dragging a block, or
   saving a change, writes the file there, and from then on it is the user's own: theirs to
