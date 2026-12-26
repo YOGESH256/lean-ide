@@ -398,6 +398,24 @@ impl Shell {
             }
         })
         .detach();
+        // What moves over the window is drawn anew about thirty times a second, for as long as
+        // the look has something that moves and the window is the one being worked in: a
+        // window nobody looks at must not keep the computer busy. Every window of the app is
+        // drawn, so that a block in a window of its own moves along.
+        cx.spawn_in(window, async move |shell, cx| {
+            loop {
+                cx.background_executor().timer(MOTION_STEP).await;
+                let alive = shell.update_in(cx, |_, window, cx| {
+                    if cx.global::<Theme>().motion.is_some() && window.is_window_active() {
+                        cx.refresh_windows();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         // The red close button asks first, like Cmd+Q. One window is the whole app, so a close
         // that goes through also quits (which stops the language servers).
@@ -1312,13 +1330,13 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .bg(theme.window)
-            .children(backdrop::behind(theme))
+            .children(backdrop::behind(theme, backdrop::seconds(cx)))
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::quit))
             .child(self.title_bar(theme, cx))
             .child(div().flex_1().min_h_0().flex().flex_row().justify_center().child(blocks))
             .when(with_status_bar, |window| window.child(self.status_bar(theme, cx)))
-            .children(backdrop::in_front(theme))
+            .children(backdrop::in_front(theme, backdrop::seconds(cx)))
     }
 }
 
@@ -1329,6 +1347,11 @@ struct DraggedLine {
     path: Vec<usize>,
     index: usize,
 }
+
+/// How long one picture of what moves over the window stays before the next is drawn: about
+/// thirty pictures a second. Smooth enough for rain and stars, and half the work of drawing
+/// as often as the screen could.
+const MOTION_STEP: Duration = Duration::from_millis(33);
 
 /// How far to either side of a hairline between two blocks the pointer still catches it.
 const LINE_REACH: f32 = 3.0;

@@ -281,6 +281,32 @@ listings used to be printed on; the bands belong to the lines and scroll with th
 colour is `colors.band`. `margin` is room to the left and right of the code, in pixels; a narrow editor gets less, at
 most a quarter of its width on each side, so that the code is never squeezed out.
 
+**What moves.** `motion` puts something that moves over the whole window, behind the blocks
+(which are then clear unless told otherwise, like for a pattern) or, with `"front": true`, in
+front of everything:
+
+```json
+"motion": { "kind": "stars", "amount": 0.5, "speed": 1, "color": "#ffffff", "opacity": 0.6 },
+"cursor_trail": true, "typing_sparks": true
+```
+
+- `kind` is `stars` (points of light that flicker), `rain`, `snow`, `matrix` (columns of marks
+  running down, each with a bright head and a fading tail), `blobs` (a few large soft patches
+  of colour drifting about) or `fireflies`. `amount` (0 to 1) says how much of it there is; a
+  larger window gets more, so that it looks as full. `speed` is 1 for the usual pace. `color`
+  is the text colour when left out.
+- Where each thing is follows from the time alone, nothing is remembered from one picture to
+  the next. So it costs no memory, the same moment always gives the same picture, and every
+  window of the app shows the same moment.
+- While something moves, the window is drawn anew about thirty times a second. That costs
+  power, so it happens only while the window is the one being worked in; behind other
+  windows the picture stands still.
+- `cursor_trail` lets the cursor leave a short fading trail where it came from, and
+  `typing_sparks` throws a few sparks from the cursor for every letter typed. Both draw only
+  while something is still fading.
+- Not built: pictures that move (a GIF or a film behind the blocks), sound, a setting for how
+  often the picture is drawn, things that react to what is typed beyond the sparks.
+
 **More colours by name**, in `colors`: `window` (what is behind the blocks), `line` (the
 thin lines between and around blocks), `selection`, `cursor`, `band`, `error`, `warning`.
 They are used as written: a line that should be faint is given a faint colour.
@@ -296,6 +322,9 @@ can take the same window. They are in the Template menu from the first start:
 | Amber | an amber monitor: one colour in many strengths, the lines of the screen over everything, the terminal first |
 | Blueprint | a drawing sheet: white lines on blue, a grid behind clear blocks |
 | Greenbar | a program listing: one page of striped paper on a desk, nothing else |
+| Lava | panes of dark glass over slow glowing patches of colour; the cursor leaves a trail |
+| Matrix | green on black, with columns of marks running down behind the code; typing throws sparks |
+| Midnight | a night sky: stars flicker behind clear blocks; the cursor leaves a trail |
 | Sea Glass | panes of frosted glass, round and apart, over a picture of shallow water |
 
 - Each is used as long as the templates folder has no file of its name. Dragging a block, or

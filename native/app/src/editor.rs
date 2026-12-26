@@ -133,6 +133,8 @@ pub struct EditorView {
     caret_drawn: Option<(f32, f32)>,
     /// When the caret was last painted, so the glide runs on time, not on frame count.
     caret_time: Option<Instant>,
+    /// What moves in the text when the template asks for it: the cursor's trail, sparks.
+    motion: for_motion::Moving,
     /// The file on disk as this editor last read or wrote it: when it was changed and how
     /// long it is. Something else there later means another program changed the file.
     disk: Option<(SystemTime, u64)>,
@@ -179,6 +181,7 @@ impl EditorView {
             dragging: false,
             caret_drawn: None,
             caret_time: None,
+            motion: Default::default(),
             disk,
             disk_seen_once: None,
             search: None,
@@ -847,6 +850,10 @@ impl EntityInputHandler for EditorView {
     fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         let range = r.map(|r| self.range_from_utf16(&r)).or(self.marked.clone());
         self.replace(range, text, cx);
+        // A letter was typed: sparks, when the template asks for them.
+        if cx.global::<Theme>().typing_sparks {
+            self.motion.typed();
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1220,11 +1227,32 @@ impl Element for EditorElement {
                     Some(f32::from(line.x_for_index(next) - line.x_for_index(head.col)))
                 });
                 let wide = under.filter(|width| *width >= 1.0).unwrap_or(letter_w);
-                window.with_content_mask(Some(text_mask), |window| {
+                window.with_content_mask(Some(text_mask.clone()), |window| {
                     let p = point(text_left + px(x), bounds.top() + px(y - scroll_y));
                     let (place, colour) = cursor_mark(cursor_shape, wide, lh, caret_c);
                     window.paint_quad(fill(Bounds::new(p + point(px(place.0), px(place.1)), size(px(place.2), px(place.3))), colour));
                 });
+            }
+        }
+
+        // What moves, when the template asks for it: the trail the cursor leaves and the
+        // sparks of typing. Both are worked out in `for_motion.rs` from where the cursor is
+        // painted right now; while something still moves, the next moment is asked for.
+        let (trail, sparks) = {
+            let t = cx.global::<Theme>();
+            (t.cursor_trail, t.typing_sparks)
+        };
+        if trail || sparks {
+            let cursor = drawn.filter(|_| focused);
+            let (dots, moving) = self.view.update(cx, |v, _| v.motion.frame(cursor, lh, now, trail, sparks));
+            window.with_content_mask(Some(text_mask), |window| {
+                for dot in dots {
+                    let place = Bounds::new(point(text_left + px(dot.x), bounds.top() + px(dot.y - scroll_y)), size(px(dot.width), px(dot.height)));
+                    window.paint_quad(fill(place, caret_c.opacity(dot.opacity)));
+                }
+            });
+            if moving {
+                window.request_animation_frame();
             }
         }
 
