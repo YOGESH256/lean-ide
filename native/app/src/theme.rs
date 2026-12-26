@@ -3,6 +3,7 @@
 
 use config::{Appearance, CursorShape, Headers, Look, Motion, Pattern, Pet, TabStyle};
 use gpui::{Global, Hsla, Rgba, SharedString, WindowAppearance, rgb, rgba};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +119,9 @@ pub struct Theme {
     pub typing_sparks: bool,
     /// A small creature at the bottom of the window, and its colour.
     pub pet: Option<(Pet, Hsla)>,
+    /// Pictures that single blocks have behind them, by the block's name: the file, and how
+    /// strongly it shows. (The shell fills this in, once it knows which files are there.)
+    pub block_pictures: BTreeMap<String, (PathBuf, f32)>,
 }
 
 impl Global for Theme {}
@@ -252,7 +256,10 @@ impl Theme {
         let motion_behind = look.motion.as_ref().is_some_and(|motion| !motion.front);
         // Whether the template draws something behind the blocks.
         let drawn_behind = theme.see_through() || look.gradient.is_some() || pattern_behind || motion_behind;
-        let layered = drawn_behind || look.block_opacity.is_some() || named_window.is_some() || pieces;
+        // A block with a picture of its own: the picture is painted on the group's coat, so the
+        // blocks themselves must not paint over it.
+        let block_pictures = look.blocks.values().any(|block| block.image.is_some());
+        let layered = drawn_behind || look.block_opacity.is_some() || named_window.is_some() || pieces || block_pictures;
         theme.panel_sheet = theme.panel;
         if layered {
             // What a template draws behind the blocks was put there to be seen: the blocks
@@ -393,6 +400,7 @@ impl Theme {
             cursor_trail: false,
             typing_sparks: false,
             pet: None,
+            block_pictures: BTreeMap::new(),
         }
     }
 
@@ -463,6 +471,7 @@ impl Theme {
             cursor_trail: false,
             typing_sparks: false,
             pet: None,
+            block_pictures: BTreeMap::new(),
         }
     }
 }
@@ -741,5 +750,16 @@ mod tests {
         let in_front = themed(&Look { motion: Some(stars(true, Some((255, 0, 0)))), ..Look::default() });
         assert_eq!((in_front.bg.a, in_front.panel.a), (1.0, 1.0));
         assert_eq!(in_front.motion.unwrap().1, colour_of(255, 0, 0).opacity(0.5));
+    }
+
+    #[test]
+    fn a_block_with_a_picture_of_its_own_lies_on_the_groups_coat() {
+        let mut look = Look::default();
+        look.blocks.insert("terminal".into(), config::BlockLook { image: Some("rain.webp".into()), image_opacity: Some(0.4) });
+        let theme = themed(&look);
+        // The blocks paint nothing over it; the group's coat under it is solid, as built in.
+        assert_eq!((theme.bg.a, theme.surface.a), (0.0, 1.0));
+        // Which files there are is for the shell to find out.
+        assert!(theme.block_pictures.is_empty());
     }
 }

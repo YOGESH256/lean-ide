@@ -20,7 +20,7 @@ pub use wiring::{EVENTS, SHELL_COMMANDS};
 pub use shuffle::shuffle;
 pub use template::{Limits, LookChange, Setting, limits, part_at};
 pub use template::{
-    Appearance, BUILT_IN_TEMPLATES, BuiltInTemplate, COLOR_NAMES, Choice, CursorShape, DEFAULT_FILE, Floating, Headers, Look, Motion, MotionKind, PICTURE_LIMIT, Pattern, PatternKind,
+    Appearance, BUILT_IN_TEMPLATES, BlockLook, BuiltInTemplate, COLOR_NAMES, Choice, CursorShape, DEFAULT_FILE, Floating, Headers, Look, Motion, MotionKind, PICTURE_LIMIT, Pattern, PatternKind,
     Pet, PetKind, Program, TabStyle,
     Template, bring_files, built_in_template, choices, picture_path, remember, remembered,
 };
