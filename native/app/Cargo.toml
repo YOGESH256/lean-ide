@@ -17,3 +17,4 @@ commands = { path = "../crates/commands" }
 plugin = { path = "../crates/plugin" }
 changes = { path = "../crates/changes" }
 term = { path = "../crates/term" }
+minimap = { path = "../crates/minimap" }
