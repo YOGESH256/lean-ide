@@ -8,6 +8,7 @@ mod controls;
 mod docs;
 mod editor;
 mod editor_area;
+mod films;
 mod find;
 mod floating;
 mod history;
@@ -99,6 +100,8 @@ fn main() {
         hub::init(cx);
         // The clock for everything that moves starts now.
         cx.set_global(backdrop::Clock(std::time::Instant::now()));
+        cx.set_global(films::Films::default());
+        cx.set_reduce_motion(films::wants_less_motion());
 
         // Keys and menus. The window binds the keys again when it knows its template.
         keys::bind(&[], cx);
