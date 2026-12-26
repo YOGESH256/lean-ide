@@ -100,9 +100,9 @@ impl EditorArea {
         true
     }
 
-    /// Opens the bar (or goes back into it when it is open), with its second line when
-    /// `with_replace` says so.
-    fn open_find(&mut self, with_replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the bar (or goes back into it when it is open), with its second line when that
+    /// was asked for.
+    fn open_find(&mut self, asked_to_replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.active_editor().cloned() else { return };
         let in_find_input = self.find.find_input.read(cx).focus.is_focused(window);
         let in_bar = in_find_input || self.find.replace_input.read(cx).focus.is_focused(window);
@@ -113,7 +113,14 @@ impl EditorArea {
         let seeded = seed.is_some();
         // The second line is there when it was asked for. Cmd+F does not take it away from a
         // bar that shows it; a bar that is opened anew with Cmd+F has one line.
-        self.find.with_replace = with_replace || (self.find.open && self.find.with_replace);
+        let with_replace = asked_to_replace || (self.find.open && self.find.with_replace);
+        if !self.find.open || with_replace != self.find.with_replace {
+            // The bar takes its room from the text below it. What the person was looking at
+            // (the line with the cursor, often the very text now looked for) must not slip
+            // out at the bottom.
+            editor.update(cx, |editor, cx| editor.keep_cursor_in_view(cx));
+        }
+        self.find.with_replace = with_replace;
         self.find.open = true;
         self.find.said = None;
         if let Some(text) = seed {
@@ -124,13 +131,20 @@ impl EditorArea {
         // The keyboard goes to the find input. Asked for replacing, it goes on to the second
         // input when what to look for is settled already: it came from the selection, or the
         // person was just typing it.
-        let input = if with_replace && (seeded || in_find_input) { self.find.replace_input.clone() } else { self.find.find_input.clone() };
+        let input = if asked_to_replace && (seeded || in_find_input) { self.find.replace_input.clone() } else { self.find.find_input.clone() };
         // Its text is selected, so that typing puts a new one in its place.
         input.update(cx, |input, cx| input.select_all(cx));
         let keyboard = input.read(cx).focus.clone();
-        // (When another window of the app has the keyboard, this window takes it by the rule
-        // in `floating.rs`: something inside it was just given the keyboard.)
         window.focus(&keyboard, cx);
+        // The command may have come while another window of the app had the keyboard (a block
+        // in a window of its own). What is typed next is meant for the bar, so its window
+        // comes to the front. The rule in `floating.rs` that lets a window take the keyboard
+        // does not cover this: it acts only when the keyboard moved inside the window (here
+        // the input may have had it all along), and it holds back when the window would lie
+        // over the one being worked in (here the person asked for the bar).
+        if !window.is_window_active() {
+            window.activate_window();
+        }
         cx.notify();
     }
 

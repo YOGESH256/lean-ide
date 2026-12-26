@@ -72,17 +72,28 @@ impl LineInput {
         let with_command = key.modifiers.platform || key.modifiers.control;
         match key.key.as_str() {
             "enter" if self.composing_from.is_none() => cx.emit(Entered(self.text.clone())),
-            "backspace" if with_command || self.all_selected => self.text.clear(),
+            "backspace" if with_command || self.all_selected => {
+                self.text.clear();
+                self.composing_from = None;
+            }
             "backspace" if self.composing_from.is_none() => {
                 self.text.pop();
             }
             "v" if with_command => {
                 if let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     let over = typed_over(self.text.len(), None, self.all_selected);
+                    if !over.is_empty() {
+                        // The whole text goes, and with it whatever was still being composed:
+                        // its place in the old text means nothing in the new one.
+                        self.composing_from = None;
+                    }
                     self.text.replace_range(over, &one_line(&pasted));
                 }
             }
-            "a" if with_command => {
+            // Select all is Cmd+A on a Mac and Ctrl+A elsewhere. On a Mac, Ctrl+A means "to the
+            // start of the line" to many hands; it must not select a text that the next letter
+            // then wipes out.
+            "a" if key.modifiers.secondary(cx) => {
                 self.select_all(cx);
                 cx.stop_propagation();
                 return;

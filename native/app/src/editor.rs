@@ -667,16 +667,26 @@ impl EditorView {
         count
     }
 
-    /// The places to mark on the lines `lines`, each with whether it is the one the selection
-    /// is on. Empty while the find bar is closed.
-    fn found_in_lines(&mut self, lines: Range<usize>) -> Vec<(Range<Pos>, bool)> {
+    /// The places to mark on the lines `lines`, in the order of the text. Empty while the
+    /// find bar is closed.
+    fn found_in_lines(&mut self, lines: Range<usize>) -> Vec<Range<Pos>> {
         if !self.show_found {
             return Vec::new();
         }
-        let selected = self.selection.range();
         let Some(search) = self.search.as_mut() else { return Vec::new() };
-        let places = &search.found(&self.buffer).matches;
-        find::in_lines(places, lines).iter().map(|place| (place.clone(), *place == selected)).collect()
+        find::in_lines(&search.found(&self.buffer).matches, lines).to_vec()
+    }
+
+    /// The room for the text is about to get lower (the find bar opens above it, or grows a
+    /// line). If the cursor's line can be seen now, it is kept in view: the next drawing,
+    /// which knows the new height, scrolls to it if it would otherwise be cut off at the
+    /// bottom. A cursor that the person has scrolled away from is left where it is.
+    pub fn keep_cursor_in_view(&mut self, cx: &mut Context<Self>) {
+        let lh = Self::line_h(cx);
+        if line_in_view(self.scroll_y, self.selection.head.line as f32 * lh, lh, self.viewport_h()) {
+            self.reveal_cursor = true;
+            cx.notify();
+        }
     }
 
     /// Scrolls so that the cursor's line is in the middle of the view, unless it can be seen
@@ -1093,7 +1103,7 @@ impl Element for EditorElement {
         let found = self.view.update(cx, |v, _| v.found_in_lines(first..last));
         // The selection is on one of them: that place is drawn as "the one gone to", and the
         // selection's own colour is left out, or the two tints would mix into a muddy third.
-        let on_found = found.iter().any(|(_, chosen)| *chosen);
+        let on_found = find::current(&found, &sel).is_some();
 
         window.with_content_mask(Some(text_mask.clone()), |window| {
             for (i, shaped) in &layouts {
@@ -1101,11 +1111,19 @@ impl Element for EditorElement {
                 let y = bounds.top() + px(i as f32 * lh - scroll_y);
                 // Marks on the places found, behind the text. A place is on one line, and its
                 // columns are byte offsets into that line, like the selection's.
-                for (place, chosen) in found.iter().filter(|(place, _)| place.start.line == i) {
-                    let (x0, x1) = (shaped.x_for_index(place.start.col), shaped.x_for_index(place.end.col));
-                    let mark = Bounds::from_corners(point(text_left + x0, y + px(FOUND_INSET)), point(text_left + x1, y + px(lh - FOUND_INSET)));
-                    let (tint, edge) = if *chosen { (found_chosen_c, warn_c) } else { (found_c, gpui::transparent_black()) };
-                    window.paint_quad(quad(mark, px(FOUND_RADIUS), tint, px(1.0), edge, BorderStyle::default()));
+                let on_line = find::in_lines(&found, i..i + 1);
+                if !on_line.is_empty() {
+                    // Only the marks in the part of the line that is in view are drawn. A file
+                    // packed into one long line can hold thousands of places, and finding where
+                    // on screen a column is takes longer the further along the line it is.
+                    // (The view starts at the gutter's edge, a little before the text does.)
+                    let (first_col, last_col) = (shaped.closest_index_for_x(px((scroll_x - TEXT_PAD).max(0.0))), shaped.closest_index_for_x(px(scroll_x + view_w)));
+                    for place in find::in_columns(on_line, first_col, last_col) {
+                        let (x0, x1) = (shaped.x_for_index(place.start.col), shaped.x_for_index(place.end.col));
+                        let mark = Bounds::from_corners(point(text_left + x0, y + px(FOUND_INSET)), point(text_left + x1, y + px(lh - FOUND_INSET)));
+                        let (tint, edge) = if *place == sel_range { (found_chosen_c, warn_c) } else { (found_c, gpui::transparent_black()) };
+                        window.paint_quad(quad(mark, px(FOUND_RADIUS), tint, px(1.0), edge, BorderStyle::default()));
+                    }
                 }
                 // Selection behind the text.
                 if !on_found && !sel.is_empty() && i >= sel_range.start.line && i <= sel_range.end.line {
@@ -1230,8 +1248,13 @@ fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 /// unchanged when the whole line is in view already, else the one that puts the line in the
 /// middle. Near the top of the text there is nothing to scroll to above the first line.
 fn centred_scroll(scroll_y: f32, line_y: f32, line_h: f32, view_h: f32) -> f32 {
-    let in_view = line_y >= scroll_y && line_y + line_h <= scroll_y + view_h;
-    if in_view { scroll_y } else { (line_y - (view_h - line_h) / 2.0).max(0.0) }
+    if line_in_view(scroll_y, line_y, line_h, view_h) { scroll_y } else { (line_y - (view_h - line_h) / 2.0).max(0.0) }
+}
+
+/// Whether the whole line at `line_y` (its distance from the top of the text) can be seen in
+/// a view `view_h` high that is scrolled to `scroll_y`.
+fn line_in_view(scroll_y: f32, line_y: f32, line_h: f32, view_h: f32) -> bool {
+    line_y >= scroll_y && line_y + line_h <= scroll_y + view_h
 }
 
 /// The scroll offset that keeps the same lines in view after the height of a line changed.
@@ -1243,7 +1266,18 @@ fn rescaled_scroll(scroll_y: f32, old_line_h: f32, new_line_h: f32, line_count: 
 
 #[cfg(test)]
 mod tests {
-    use super::{centred_scroll, newline_text, rescaled_scroll, write_whole};
+    use super::{centred_scroll, line_in_view, newline_text, rescaled_scroll, write_whole};
+
+    #[test]
+    fn a_line_cut_off_at_an_edge_does_not_count_as_in_view() {
+        // Lines 20 pixels high, a view of 400 pixels showing lines 100 to 119.
+        let in_view = |line: f32| line_in_view(2000.0, line * 20.0, 20.0, 400.0);
+        assert!(in_view(100.0) && in_view(119.0));
+        assert!(!in_view(99.0) && !in_view(120.0));
+        // The view gets 35 pixels lower (the find bar opens): the last line is now cut off.
+        assert!(!line_in_view(2000.0, 119.0 * 20.0, 20.0, 365.0));
+        assert!(line_in_view(2000.0, 117.0 * 20.0, 20.0, 365.0));
+    }
 
     #[test]
     fn a_place_out_of_view_is_brought_to_the_middle_and_one_in_view_moves_nothing() {
