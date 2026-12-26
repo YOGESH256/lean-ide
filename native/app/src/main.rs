@@ -22,6 +22,7 @@ mod open_files;
 mod outline;
 mod output;
 mod packs;
+mod pet;
 mod paths;
 mod plugin_block;
 mod plugins;

@@ -413,7 +413,8 @@ impl Shell {
             loop {
                 cx.background_executor().timer(MOTION_STEP).await;
                 let alive = shell.update_in(cx, |_, window, cx| {
-                    if cx.global::<Theme>().motion.is_some() && window.is_window_active() {
+                    let theme = cx.global::<Theme>();
+                    if (theme.motion.is_some() || theme.pet.is_some()) && window.is_window_active() {
                         cx.refresh_windows();
                     }
                 });
@@ -1343,7 +1344,8 @@ impl Render for Shell {
             .child(self.title_bar(theme, cx))
             .child(div().flex_1().min_h_0().flex().flex_row().justify_center().child(blocks))
             .when(with_status_bar, |window| window.child(self.status_bar(theme, cx)))
-            .children(backdrop::in_front(theme, backdrop::seconds(cx)))
+            // The pet stands on the status bar when there is one, else on the window's edge.
+            .children(backdrop::in_front(theme, backdrop::seconds(cx), Some(if with_status_bar { theme.status_height } else { 0.0 })))
     }
 }
 

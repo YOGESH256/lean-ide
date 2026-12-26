@@ -218,6 +218,28 @@ pub struct Look {
     pub cursor_trail: Option<bool>,
     /// Typing throws a few sparks from the cursor.
     pub typing_sparks: Option<bool>,
+    /// A small creature that lives at the bottom of the window.
+    pub pet: Option<Pet>,
+}
+
+/// A small creature that hops along the bottom of the window, in front of everything. It
+/// takes no clicks and changes nothing: it is company.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pet {
+    pub kind: PetKind,
+    /// Its colour; the accent colour when left out.
+    pub color: Option<(u8, u8, u8)>,
+    /// How large it is: 1 is the usual size (about a line of text high), up to 4.
+    pub size: f32,
+}
+
+/// Which creature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PetKind {
+    /// A round soft one that hops and squashes when it lands.
+    Blob,
+    /// A little ghost that floats a hand above the ground and bobs.
+    Ghost,
 }
 
 /// Something that moves over the whole window.
@@ -652,6 +674,13 @@ fn look_from(value: &Value) -> (Look, Vec<String>) {
                 }
                 Err(problem) => Some(problem),
             },
+            ("pet", _) => match pet_from(value) {
+                Ok(pet) => {
+                    look.pet = Some(pet);
+                    None
+                }
+                Err(problem) => Some(problem),
+            },
             ("cursor_trail", _) => set(&mut look.cursor_trail, value.as_bool(), "\"cursor_trail\" in \"look\" must be true or false"),
             ("typing_sparks", _) => set(&mut look.typing_sparks, value.as_bool(), "\"typing_sparks\" in \"look\" must be true or false"),
             ("tabs", text) => {
@@ -749,6 +778,43 @@ fn motion_from(value: &Value) -> Result<Motion, String> {
         return Err(format!("\"motion\" in \"look\" needs a \"kind\": {kinds}"));
     }
     Ok(motion)
+}
+
+/// The `pet` part of `look`: `"blob"`, or `{ "kind": "ghost", "color": "#ffffff", "size": 2 }`.
+fn pet_from(value: &Value) -> Result<Pet, String> {
+    let kinds = "\"blob\" or \"ghost\"";
+    let kind_of = |text: Option<&str>| match text.map(str::trim) {
+        Some("blob") => Ok(PetKind::Blob),
+        Some("ghost") => Ok(PetKind::Ghost),
+        _ => Err(format!("a pet's kind must be {kinds}")),
+    };
+    // The short way: just its kind.
+    if value.is_string() {
+        return Ok(Pet { kind: kind_of(value.as_str())?, color: None, size: 1.0 });
+    }
+    let Some(fields) = value.as_object() else {
+        return Err(format!("\"pet\" in \"look\" must be {kinds}, or an object: {{ \"kind\": \"blob\" }}"));
+    };
+    let mut pet = Pet { kind: PetKind::Blob, color: None, size: 1.0 };
+    let mut has_kind = false;
+    for (field, value) in fields {
+        if value.is_null() {
+            continue;
+        }
+        match field.as_str() {
+            "kind" => {
+                pet.kind = kind_of(value.as_str())?;
+                has_kind = true;
+            }
+            "color" => pet.color = Some(value.as_str().map(str::trim).and_then(colour).ok_or("\"color\" in \"pet\" must be a colour like \"#3b6bff\"")?),
+            "size" => pet.size = value.as_f64().filter(|n| (0.5..=4.0).contains(n)).ok_or("\"size\" in \"pet\" must be a number from 0.5 to 4")? as f32,
+            _ => return Err(format!("unknown field \"{field}\" in \"pet\"")),
+        }
+    }
+    if !has_kind {
+        return Err(format!("\"pet\" in \"look\" needs a \"kind\": {kinds}"));
+    }
+    Ok(pet)
 }
 
 /// The `pattern` part of `look`: `{ "kind": "grid", "size": 24, "major": 5 }`. Only `kind` has
@@ -1349,6 +1415,26 @@ mod tests {
         let t = Template::parse(r#"{ "name": "X", "look": { "cursor_trail": "yes", "typing_sparks": 1 } }"#).unwrap();
         assert_eq!(t.look, Look::default());
         assert_eq!(t.notes.len(), 2);
+    }
+
+    #[test]
+    fn a_pet_is_named_by_its_kind_alone_or_with_its_colour_and_size() {
+        let pet = |json: &str| {
+            let t = Template::parse(&format!(r##"{{ "name": "X", "look": {{ "pet": {json} }} }}"##)).unwrap();
+            (t.look.pet.clone(), t.notes.join("; "))
+        };
+        assert_eq!(pet(r#""blob""#), (Some(Pet { kind: PetKind::Blob, color: None, size: 1.0 }), String::new()));
+        assert_eq!(pet(r##"{ "kind": "ghost", "color": "#fff", "size": 2 }"##), (Some(Pet { kind: PetKind::Ghost, color: Some((255, 255, 255)), size: 2.0 }), String::new()));
+        for (json, problem) in [
+            (r#""dragon""#, "a pet's kind must be \"blob\" or \"ghost\" (ignored)"),
+            ("3", "\"pet\" in \"look\" must be \"blob\" or \"ghost\", or an object: { \"kind\": \"blob\" } (ignored)"),
+            (r#"{ "size": 2 }"#, "\"pet\" in \"look\" needs a \"kind\": \"blob\" or \"ghost\" (ignored)"),
+            (r#"{ "kind": "blob", "size": 9 }"#, "\"size\" in \"pet\" must be a number from 0.5 to 4 (ignored)"),
+            (r#"{ "kind": "blob", "color": "pink" }"#, "\"color\" in \"pet\" must be a colour like \"#3b6bff\" (ignored)"),
+            (r#"{ "kind": "blob", "hat": true }"#, "unknown field \"hat\" in \"pet\" (ignored)"),
+        ] {
+            assert_eq!(pet(json), (None, problem.to_string()), "{json}");
+        }
     }
 
     #[test]
