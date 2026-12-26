@@ -357,11 +357,12 @@ impl Buffer {
         let tail = self.lines[at.line].split_off(at.col);
         let mut parts = text.split('\n');
         self.lines[at.line].push_str(parts.next().unwrap_or(""));
-        let mut line = at.line;
-        for part in parts {
-            line += 1;
-            self.lines.insert(line, part.to_string());
-        }
+        // The further lines go in all at once. Put in one by one, each would push every line
+        // after it along again: 25,000 lines into the middle of a file of 50,000 (a Replace
+        // All, a big paste, their undo) took a third of a second that way.
+        let more: Vec<String> = parts.map(String::from).collect();
+        let line = at.line + more.len();
+        self.lines.splice(at.line + 1..at.line + 1, more);
         let end = Pos { line, col: self.lines[line].len() };
         self.lines[line].push_str(&tail);
         self.version += 1;
