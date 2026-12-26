@@ -519,7 +519,9 @@ out and named in the status bar until it is put right (what else the status bar 
 saying stays). The notes block's own editor follows too. A language helper (`server`) that
 is running keeps running. An open file whose pack now names another helper is closed on
 the old one and opened on the new one, and what the old one had found in it is taken off
-the screen; a file whose language only now has a helper is opened on it at once.
+the screen (in the editor and in the Problems block; what that helper still says about the
+file afterwards is not shown); a file whose language only now has a helper is opened on it
+at once.
 
 ## Plugin (a block from someone else)
 
