@@ -4,6 +4,7 @@ mod blocks;
 mod changes;
 mod editor;
 mod editor_area;
+mod find;
 mod floating;
 mod hub;
 mod keys;

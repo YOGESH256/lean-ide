@@ -194,9 +194,9 @@ Floating blocks are part of the template, next to the layout:
   it: `cmd-shift-f`, `ctrl-enter`, `f5`. The template's keys come on top of the built-in ones
   and win over them. A key that types or moves in text needs `cmd`, `ctrl` or `alt` in front.
 - A command's name is either one of the shell's own (`save`, `close_tab`, `next_tab`,
-  `prev_tab`, `new_file`, `open_file`, `stop`, `quit`) or the name of a command in the pack of
-  the file in front (`run`, `format`, anything a pack defines). So one key does the right
-  thing in every language.
+  `prev_tab`, `new_file`, `open_file`, `find`, `replace`, `find_next`, `find_previous`, `stop`,
+  `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
+  a pack defines). So one key does the right thing in every language.
 - `on`: when something happens, run these commands of the pack, one after the other and out of
   sight; only a failure is reported, and it stops the rest. Today the one event is `save`
   (`open file` and `open project` are to come). A file whose pack has no such command is left
@@ -447,11 +447,63 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 
 | Block | State today |
 |---|---|
-| editor (open files as tabs) | built |
+| editor (open files as tabs) | built; find and replace: see "Find and replace in the editor" below |
 | file tree | built |
 | output (what the last command printed) | built |
 | terminal | built: see "The Terminal block" below |
 | changes (version control) | built: see "The Changes block" below |
+
+### Find and replace in the editor
+
+A slim bar between the tabs and the text, for the file in front. It is a strip as wide as the
+block and not a box floating over the text, so it never covers a line that was found.
+
+- Cmd+F opens it. If part of one line is selected, that text becomes what is looked for; it
+  stands selected in the input, so typing puts something new in its place.
+- Places are found while the person types, letter by letter, and again whenever the file's
+  text changes. Every place is marked softly in the text. The one gone to is marked more
+  strongly and brought into view (to the middle, if it was out of view). The bar counts:
+  "3 of 12", "12 results" when the cursor is on none of them, "No results". Past 10,000
+  places it stops counting and says "10,000+"; going from place to place then goes round
+  after the 10,000th. (Replace All still replaces every place.)
+- Enter or Cmd+G goes to the next place, Shift+Enter or Cmd+Shift+G to the previous one;
+  after the last comes the first again. Cmd+G and Cmd+Shift+G also work with the keyboard in
+  the text, and after the bar was closed: they look for what was looked for last.
+- Escape closes the bar (from the text too) and gives the keyboard back to the text. The
+  place that was gone to stays selected.
+- Two switches: "Aa" (capital letters must be the same; off at first, so `Name` finds
+  `name`) and "Word" (whole words only: `cat` is not found in `category`). They stay as set
+  for as long as the window is open.
+- Cmd+Option+F opens the bar with a second line: what to put in the place of what is found.
+  The keyboard goes to that line when what to look for is settled already (it came from the
+  selection, or was just being typed), else to the first line.
+  "Replace" (or Enter in that line) replaces the place the cursor is on and goes to the next.
+  A place the cursor is not on is first gone to and replaced on the next press, so nothing is
+  replaced unseen. "Replace All" replaces every place in one step, which one Cmd+Z takes
+  back, and says how many it replaced where the count was. Tab goes from one line to the
+  other. Cmd+Z in the bar takes back the last change of the text, since the bar's lines
+  have no undo of their own.
+- The four commands are the shell's own (`find`, `replace`, `find_next`, `find_previous`): a
+  template can give them other keys, and they are in the Edit menu. Like Save, they act on the
+  file in front wherever the keyboard is, also when the editor block is in a window of its
+  own. With no file open they do nothing.
+- What is looked for is one line: a place never runs over a line end. Places do not overlap
+  (`aa` is found twice in `aaaa`). The search goes through the text letter by letter and
+  never through a changed copy of it, so the columns are right behind letters of several
+  bytes (é, 日本, an emoji) and behind letters whose small form is longer than their capital
+  (İ). Without "Aa", two letters are the same when their small forms are; `ß` is not `SS`.
+- The text is searched when it changes or when what is looked for changes, never for every
+  frame that is drawn. Searching a file of 50,000 lines (some three million letters) took 3
+  to 4 thousandths of a second built for use (`--release`) and 17 to 25 as built while
+  developing; Replace All of 25,000 places in it took 9 and 25 (measured by two tests in
+  `crates/text/src/find.rs` on the Mac this was written on). With the bar closed, typing
+  searches nothing.
+- Not built: regular expressions; a search text of several lines, or with a tab in it (the
+  bar's lines turn a tab into a gap); finding in all files of the project; keeping the
+  capitals of what is replaced (`Name` for `name`); a list of what was looked for before;
+  Cmd+E (look for what is selected without opening the bar); copying from the bar's lines or
+  moving the cursor inside them (they are the simple one-line inputs that plugin blocks use:
+  the cursor is always at the end, and the only selection is "everything").
 
 ### The Terminal block
 
@@ -853,8 +905,9 @@ that matter, and is tried by hand before the next begins.
 14. Music by code kit.
     **Done**, with no change inside the core: see "The music by code kit" above.
 
-Missing basics are fitted in beside steps 1 to 5: scrollbar, find in file, new/rename/delete in
-the file tree, noticing files changed outside the editor.
+Missing basics are fitted in beside steps 1 to 5: scrollbar, new/rename/delete in the file
+tree, noticing files changed outside the editor. Find in file is built: see "Find and replace
+in the editor" above.
 
 ## How it is checked
 
