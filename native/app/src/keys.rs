@@ -5,6 +5,7 @@
 //! again: first the built-in ones, then the editor's, then the template's on top.
 
 use crate::editor::EditorView;
+use crate::find::{Find, FindNext, FindPrevious, Replace};
 use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Run, Save, Stop};
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
 use std::rc::Rc;
@@ -30,6 +31,10 @@ pub fn bind(template_keys: &[(String, String)], cx: &mut App) -> Vec<String> {
         KeyBinding::new("cmd-o", OpenFile, None),
         KeyBinding::new("cmd-r", Run, None),
         KeyBinding::new("cmd-.", Stop, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-alt-f", Replace, None),
+        KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-shift-g", FindPrevious, None),
         KeyBinding::new("cmd-}", NextTab, None),
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -66,6 +71,10 @@ fn action_for(command: &str) -> Box<dyn Action> {
         "prev_tab" => Box::new(PrevTab),
         "new_file" => Box::new(NewFile),
         "open_file" => Box::new(OpenFile),
+        "find" => Box::new(Find),
+        "replace" => Box::new(Replace),
+        "find_next" => Box::new(FindNext),
+        "find_previous" => Box::new(FindPrevious),
         "stop" => Box::new(Stop),
         "quit" => Box::new(Quit),
         "run" => Box::new(Run),
