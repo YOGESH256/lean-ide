@@ -1,0 +1,7 @@
+[package]
+name = "minimap"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+syntax = { path = "../syntax" }
