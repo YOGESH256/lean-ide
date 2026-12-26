@@ -2,7 +2,10 @@
 //! short queue between that thread and whoever draws.
 
 use crate::pacing::{Queue, Reel};
+use crate::patience::{PAUSES, Patience};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// One frame as it was taken out of a file.
 pub struct Taken<F> {
@@ -46,29 +49,42 @@ impl<F> Shared<F> {
     fn state(&self) -> MutexGuard<'_, State<F>> {
         self.state.lock().unwrap_or_else(|broken| broken.into_inner())
     }
+
+    /// Lets a time pass, but no longer than until the film is closed. Returns whether it is.
+    fn is_closed_within(&self, time: Duration) -> bool {
+        let waited = self.wake.wait_timeout_while(self.state(), time, |state| !state.closed);
+        waited.unwrap_or_else(|broken| broken.into_inner()).0.closed
+    }
 }
 
 /// A film that is being played. Dropping it stops its thread and lets go of its frames.
 pub struct Player<F> {
     shared: Arc<Shared<F>>,
+    /// The film's thread; None when the system could not start one.
+    thread: Option<JoinHandle<()>>,
 }
 
 impl<F: Clone + Send + 'static> Player<F> {
     /// Starts to play what `open` opens. Opening happens on the film's own thread, because it
     /// takes a moment and the window must not wait; a film that cannot be opened says so in
-    /// `problem` afterwards.
-    pub fn start<S: Source<Frame = F>>(open: impl FnOnce() -> Result<S, String> + Send + 'static) -> Self {
+    /// `problem` afterwards. A film that fails after it has played is opened again.
+    pub fn start<S: Source<Frame = F>>(open: impl Fn() -> Result<S, String> + Send + 'static) -> Self {
+        Self::start_with(open, Patience::new(PAUSES))
+    }
+
+    /// The same with a patience of one's own: tests do not want to wait for seconds.
+    fn start_with<S: Source<Frame = F>>(open: impl Fn() -> Result<S, String> + Send + 'static, patience: Patience) -> Self {
         let shared = Arc::new(Shared { state: Mutex::new(State { queue: Queue::default(), problem: None, closed: false }), wake: Condvar::new() });
         let thread_side = shared.clone();
         let thread = std::thread::Builder::new().name("film".into()).spawn(move || {
-            if let Err(why) = open().and_then(|source| fill(source, &thread_side)) {
+            if let Err(why) = run(open, &thread_side, patience) {
                 thread_side.state().problem = Some(why);
             }
         });
         if thread.is_err() {
             shared.state().problem = Some("the system has no room for another thread".into());
         }
-        Self { shared }
+        Self { shared, thread: thread.ok() }
     }
 
     /// Plays the film up to `now` and returns the frame to show with its number, or None
@@ -90,6 +106,14 @@ impl<F: Clone + Send + 'static> Player<F> {
         state.queue.showing().is_some() || state.queue.len() > 0
     }
 
+    /// Whether another frame may still come. Not when the film's thread has ended (after the
+    /// one frame of a still film, or because the film failed) and no frame is left waiting.
+    pub fn has_more(&self) -> bool {
+        // Asked in this order: a thread that has ended adds nothing to the queue afterwards.
+        let has_ended = self.thread.as_ref().is_none_or(|thread| thread.is_finished());
+        !has_ended || self.waiting() > 0
+    }
+
     /// How many frames wait for their turn: never more than `MOST_WAITING`.
     pub fn waiting(&self) -> usize {
         self.shared.state().queue.len()
@@ -108,13 +132,30 @@ impl<F> Drop for Player<F> {
     }
 }
 
-/// The work of a film's thread: keeps the queue full, from the first frame to the last and
-/// then from the first again, until the film is closed.
-fn fill<S: Source>(mut source: S, shared: &Shared<S::Frame>) -> Result<(), String> {
+/// The work of a film's thread: opens the film and plays it until it is closed. A film that
+/// fails after it has played is opened anew, a few times (see `patience.rs`); the error is the
+/// reason of the last failure.
+fn run<S: Source>(open: impl Fn() -> Result<S, String>, shared: &Shared<S::Frame>, mut patience: Patience) -> Result<(), String> {
     let mut reel = Reel::default();
+    loop {
+        let Err(why) = open().and_then(|source| fill(source, shared, &mut reel, &mut patience)) else {
+            return Ok(());
+        };
+        let Some(pause) = patience.film_failed() else { return Err(why) };
+        reel.start_again();
+        if shared.is_closed_within(pause) {
+            return Ok(());
+        }
+    }
+}
+
+/// Keeps the queue full, from the first frame of the film to the last and then from the first
+/// again, until the film is closed or fails.
+fn fill<S: Source>(mut source: S, shared: &Shared<S::Frame>, reel: &mut Reel, patience: &mut Patience) -> Result<(), String> {
     loop {
         source.rewind()?;
         while let Some(taken) = source.next()? {
+            patience.frame_came();
             let at = reel.place(taken.at, taken.lasts);
             let mut state = shared.state();
             while !state.queue.has_room() && !state.closed {
@@ -129,7 +170,7 @@ fn fill<S: Source>(mut source: S, shared: &Shared<S::Frame>) -> Result<(), Strin
             0 => return Err("there is no picture in it".into()),
             // A film of a single frame is a picture. There is nothing to play again.
             1 => return Ok(()),
-            _ => {}
+            _ => patience.film_ended(),
         }
     }
 }
@@ -171,7 +212,7 @@ mod tests {
     fn play_numbers(frames: usize) -> (Player<usize>, Arc<AtomicUsize>) {
         let taken = Arc::new(AtomicUsize::new(0));
         let count = taken.clone();
-        (Player::start(move || Ok(Numbers { frames, next: 0, taken: count })), taken)
+        (Player::start(move || Ok(Numbers { frames, next: 0, taken: count.clone() })), taken)
     }
 
     /// Waits until something is true; fails the test when it does not become true in time.
@@ -235,6 +276,98 @@ mod tests {
         assert!(!broken.has_picture() && broken.look(0.0, true).is_none());
         let (empty, _) = play_numbers(0);
         wait_until("the problem", || empty.problem().is_some());
+    }
+
+    /// Tries again at once: three times, like the real one.
+    const AT_ONCE: &[Duration] = &[Duration::ZERO; 3];
+
+    /// A made-up film of ten frames whose reading fails after `good` of them while there are
+    /// `failures` left.
+    struct Flaky {
+        film: Numbers,
+        good: usize,
+        failures: Arc<AtomicUsize>,
+    }
+
+    impl Source for Flaky {
+        type Frame = usize;
+
+        fn rewind(&mut self) -> Result<(), String> {
+            self.film.rewind()
+        }
+
+        fn next(&mut self) -> Result<Option<Taken<usize>>, String> {
+            if self.film.next == self.good && self.failures.load(Ordering::SeqCst) > 0 {
+                self.failures.fetch_sub(1, Ordering::SeqCst);
+                return Err("interrupted".into());
+            }
+            self.film.next()
+        }
+    }
+
+    /// Plays a flaky film until its thread ends or so many frames were shown; returns those.
+    fn play_flaky(failures: usize, most: usize) -> (Vec<usize>, Option<String>) {
+        let (left, taken) = (Arc::new(AtomicUsize::new(failures)), Arc::new(AtomicUsize::new(0)));
+        let open = move || Ok(Flaky { film: Numbers { frames: 10, next: 0, taken: taken.clone() }, good: 3, failures: left.clone() });
+        let player = Player::start_with(open, Patience::new(AT_ONCE));
+        let (mut shown, mut last, mut now) = (Vec::new(), 0, 0.0);
+        wait_until("the end", || {
+            // Only a full queue, or one that nothing is added to any more, is played on.
+            if is_full(&player) || player.problem().is_some() {
+                now += 0.1001;
+                if let Some((number, frame)) = player.look(now, true).filter(|(number, _)| *number != last) {
+                    last = number;
+                    shown.push(frame);
+                }
+            }
+            shown.len() >= most || !player.has_more()
+        });
+        (shown, player.problem())
+    }
+
+    #[test]
+    fn a_film_that_fails_for_a_moment_starts_again() {
+        let (shown, problem) = play_flaky(2, 16);
+        assert_eq!(shown, [0, 1, 2, 0, 1, 2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(problem, None);
+    }
+
+    #[test]
+    fn a_film_that_goes_on_failing_is_given_up() {
+        let (shown, problem) = play_flaky(100, 1000);
+        // The first time and three tries; what was decoded is still shown.
+        assert_eq!(shown, [0, 1, 2].repeat(4));
+        assert_eq!(problem.as_deref(), Some("interrupted"));
+    }
+
+    #[test]
+    fn closing_a_film_does_not_wait_for_the_next_try() {
+        const IN_AN_HOUR: &[Duration] = &[Duration::from_secs(3600)];
+        let failures = Arc::new(AtomicUsize::new(100));
+        let (left, taken) = (failures.clone(), Arc::new(AtomicUsize::new(0)));
+        let open = move || Ok(Flaky { film: Numbers { frames: 10, next: 0, taken: taken.clone() }, good: 3, failures: left.clone() });
+        let mut player = Player::start_with(open, Patience::new(IN_AN_HOUR));
+        wait_until("the failure", || failures.load(Ordering::SeqCst) < 100);
+        // Before the next try the film is still one that plays.
+        assert!(player.problem().is_none() && player.has_more());
+        let thread = player.thread.take().unwrap();
+        drop(player);
+        wait_until("the end of the thread", || thread.is_finished());
+    }
+
+    #[test]
+    fn a_film_says_whether_more_is_to_come() {
+        let (film, _) = play_numbers(10);
+        assert!(film.has_more());
+        // A single frame: more to come until it is shown.
+        let (still, _) = play_numbers(1);
+        wait_until("the end of the thread", || still.thread.as_ref().unwrap().is_finished());
+        assert!(still.has_more());
+        still.look(0.0, true);
+        assert!(!still.has_more());
+        // No film at all.
+        let broken = Player::<usize>::start(|| Err::<Numbers, _>("no such luck".into()));
+        wait_until("the end of the thread", || !broken.has_more());
     }
 
     #[test]
