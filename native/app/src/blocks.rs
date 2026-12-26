@@ -31,6 +31,8 @@ pub enum Command {
     /// Go to the next or the previous place where the text of the find bar is found.
     FindNext,
     FindPrevious,
+    /// Look for a text in every file of the project.
+    FindInFiles,
     /// Stop the program that is running.
     Stop,
     /// A command of the language in front, by its name in the pack: "run", "format".

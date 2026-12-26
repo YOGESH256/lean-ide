@@ -4,6 +4,9 @@
 //! view can draw it with a plain loop. The only other state is the set of open folders; the rows
 //! are rebuilt from the disk and that set whenever something changes. Simple beats fast here.
 
+pub mod names;
+pub mod notes;
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
