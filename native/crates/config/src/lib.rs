@@ -6,14 +6,19 @@
 //! Packs built into the program live in `native/packs/`; a file of the same name in
 //! `~/.lean/packs/` replaces the built-in one.
 
+mod colour;
 mod consent;
 mod kit;
+mod shuffle;
 mod template;
 mod wiring;
 
+pub use colour::{Hsl, Rgb, colour_code, contrast, least_contrast, typed_colour};
 pub use consent::{allow, as_list, is_allowed, mark, mark_of_text, programs_lines, programs_mark, what_runs};
 pub use kit::{KIT_TEMPLATE, Kit, all_choices, is_choice, kit_folder, kit_of, kits, template_place};
 pub use wiring::{EVENTS, SHELL_COMMANDS};
+pub use shuffle::shuffle;
+pub use template::{Limits, LookChange, Setting, limits, part_at};
 pub use template::{
     Appearance, BUILT_IN_TEMPLATES, BuiltInTemplate, COLOR_NAMES, Choice, CursorShape, DEFAULT_FILE, Floating, Headers, Look, Motion, MotionKind, PICTURE_LIMIT, Pattern, PatternKind,
     Pet, PetKind, Program, TabStyle,

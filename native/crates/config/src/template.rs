@@ -13,6 +13,10 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod change;
+
+pub use change::{Limits, LookChange, Setting, limits, part_at};
+
 /// The template that comes inside the program.
 const DEFAULT: &str = include_str!("../../../templates/default.json");
 
@@ -421,6 +425,8 @@ pub struct Template {
     pub notes: Vec<String>,
     /// The whole file as read, so fields this version does not use survive a save.
     rest: Map<String, Value>,
+    /// The `look` as it was written before each shuffle, the last one last, to bring it back.
+    before_shuffles: Vec<Option<Value>>,
 }
 
 impl Template {
@@ -469,7 +475,7 @@ impl Template {
             None | Some(Value::Null) => Vec::new(),
             Some(programs) => programs_from(programs, &mut notes),
         };
-        Ok(Template { name, layout, floating, floating_unread, programs, look, keys, on, notes, rest })
+        Ok(Template { name, layout, floating, floating_unread, programs, look, keys, on, notes, rest, before_shuffles: Vec::new() })
     }
 
     /// Whether the block is in a window of its own.
@@ -880,7 +886,7 @@ fn colours_from(value: &Value, look: &mut Look, notes: &mut Vec<String>) {
 }
 
 /// Reads `#rrggbb` (or the short `#rgb`).
-fn colour(text: &str) -> Option<(u8, u8, u8)> {
+pub(crate) fn colour(text: &str) -> Option<(u8, u8, u8)> {
     let hex = text.strip_prefix('#')?;
     if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
