@@ -1,0 +1,52 @@
+{
+  "name": "Plain fifteen",
+  "layout": {
+    "split": "column",
+    "parts": [
+      {
+        "split": "row",
+        "parts": [
+          {
+            "tabs": [
+              "files",
+              "search",
+              "history"
+            ],
+            "size": 200
+          },
+          {
+            "tabs": [
+              "editor"
+            ]
+          },
+          {
+            "tabs": [
+              "outline",
+              "preview",
+              "look"
+            ],
+            "size": 250
+          },
+          {
+            "tabs": [
+              "minimap"
+            ],
+            "size": 84
+          }
+        ]
+      },
+      {
+        "tabs": [
+          "terminal",
+          "output",
+          "problems",
+          "docs",
+          "changes",
+          "notes",
+          "open"
+        ],
+        "size": 190
+      }
+    ]
+  }
+}

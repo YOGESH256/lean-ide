@@ -1,0 +1,75 @@
+{
+  "name": "Film in a Block",
+  "layout": {
+    "split": "column",
+    "parts": [
+      {
+        "split": "row",
+        "parts": [
+          {
+            "tabs": [
+              "files",
+              "search",
+              "history"
+            ],
+            "size": 200
+          },
+          {
+            "tabs": [
+              "editor"
+            ]
+          },
+          {
+            "tabs": [
+              "outline",
+              "preview",
+              "look"
+            ],
+            "size": 250
+          },
+          {
+            "tabs": [
+              "minimap"
+            ],
+            "size": 84
+          }
+        ]
+      },
+      {
+        "tabs": [
+          "terminal",
+          "output",
+          "problems",
+          "docs",
+          "changes",
+          "notes",
+          "open"
+        ],
+        "size": 190
+      }
+    ]
+  },
+  "look": {
+    "accent": "#3b6bff",
+    "gradient": [
+      "#1b1440",
+      "#070b1f"
+    ],
+    "gap": 12,
+    "radius": 14,
+    "block_opacity": 0.45,
+    "tabs": "pill",
+    "motion": {
+      "kind": "stars"
+    },
+    "blocks": {
+      "terminal": {
+        "image": "waves.webp",
+        "image_opacity": 0.5
+      }
+    },
+    "font": "Monaco",
+    "ui_font": "Avenir Next",
+    "cursor": "block"
+  }
+}

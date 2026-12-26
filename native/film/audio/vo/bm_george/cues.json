@@ -1,0 +1,128 @@
+[
+ {
+  "file": "01_settings.wav",
+  "start": 0.9,
+  "length": 2.556,
+  "words": "Every editor has a settings file."
+ },
+ {
+  "file": "02_the_file.wav",
+  "start": 4.2,
+  "length": 2.461,
+  "words": "In Lean, the file is the editor."
+ },
+ {
+  "file": "03_write.wav",
+  "start": 8.6,
+  "length": 2.416,
+  "words": "Write a block's name. Save. It's there."
+ },
+ {
+  "file": "04_fifteen.wav",
+  "start": 13.4,
+  "length": 2.801,
+  "words": "Fifteen blocks. Zero extensions."
+ },
+ {
+  "file": "05a_look.wav",
+  "start": 16.1,
+  "length": 1.086,
+  "words": "Now the look."
+ },
+ {
+  "file": "05b_sky.wav",
+  "start": 17.1,
+  "length": 1.162,
+  "words": "A night sky."
+ },
+ {
+  "file": "05c_panes.wav",
+  "start": 18.55,
+  "length": 1.288,
+  "words": "Floating panes."
+ },
+ {
+  "file": "05d_ghost.wav",
+  "start": 19.6,
+  "length": 0.888,
+  "words": "A ghost."
+ },
+ {
+  "file": "06_film.wav",
+  "start": 21.7,
+  "length": 2.47,
+  "words": "Even a film, behind your terminal."
+ },
+ {
+  "file": "07_or.wav",
+  "start": 25.2,
+  "length": 1.536,
+  "words": "Or don't write anything."
+ },
+ {
+  "file": "08_pick.wav",
+  "start": 27.7,
+  "length": 0.943,
+  "words": "Pick one."
+ },
+ {
+  "file": "09_real.wav",
+  "start": 38.4,
+  "length": 2.091,
+  "words": "And it is a real editor."
+ },
+ {
+  "file": "10a_outline.wav",
+  "start": 40.5,
+  "length": 0.83,
+  "words": "Outline."
+ },
+ {
+  "file": "10b_problems.wav",
+  "start": 41.5,
+  "length": 1.758,
+  "words": "Problems, as you type."
+ },
+ {
+  "file": "10c_run.wav",
+  "start": 43.0,
+  "length": 0.751,
+  "words": "Run."
+ },
+ {
+  "file": "10d_preview.wav",
+  "start": 43.5,
+  "length": 0.895,
+  "words": "Preview."
+ },
+ {
+  "file": "10e_history.wav",
+  "start": 44.05,
+  "length": 0.879,
+  "words": "History."
+ },
+ {
+  "file": "10f_move.wav",
+  "start": 45.2,
+  "length": 2.382,
+  "words": "Move a block, and the file follows."
+ },
+ {
+  "file": "11_one_file.wav",
+  "start": 50.5,
+  "length": 2.305,
+  "words": "Your whole setup is one file."
+ },
+ {
+  "file": "12_friend.wav",
+  "start": 53.5,
+  "length": 1.497,
+  "words": "Send it to a friend."
+ },
+ {
+  "file": "13_lean.wav",
+  "start": 56.6,
+  "length": 2.532,
+  "words": "Lean. The editor you write yourself."
+ }
+]

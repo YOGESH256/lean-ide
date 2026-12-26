@@ -1,0 +1,72 @@
+{
+ "_read_me": "THE ONE TABLE. Every real picture in the film comes from here. After a change run: python3 scripts/prep.py. Times are seconds in the take. 'window' is the Lean window inside the recording. Pixels everywhere are inside the window (2704x1520, two per point). 'noCode' empties the code area, because the film draws the template's text itself. 'fix' blends over a small spot (x0, x1, y0, y1).",
+ "_never": "take3-clean: do not use 185.9-188.3 s (the desktop slides in) and 213.5-218.4 s below y 1090 (a traceback with the home folder's path). From 197 s a Dock tooltip sits on the window's bottom edge.",
+ "takes": {
+  "take3": {"file": "../film-kit/take3-clean.mp4", "window": [88, 106, 2704, 1520]},
+  "take4": {"file": "../film-kit/take4-extra.mp4", "window": [88, 106, 2704, 1520]}
+ },
+ "stills": {
+  "bare": {"take": "take3", "at": 33.0, "noCode": [384, 192, 2030, 1088]},
+  "bare_ft": {"take": "take3", "at": 16.5},
+  "sky": {"take": "take3", "at": 39.2, "noCode": [404, 192, 2030, 1088]},
+  "glass": {"take": "take3", "at": 43.7, "noCode": [462, 230, 1950, 1034]},
+  "mine": {"take": "take3", "at": 77.6},
+  "codeeditor": {"take": "take3", "at": 165.0},
+  "amber": {"take": "take3", "at": 170.0},
+  "blueprint": {"take": "take3", "at": 174.0},
+  "console": {"take": "take3", "at": 178.0},
+  "greenbar": {"take": "take3", "at": 181.5},
+  "lava": {"take": "take3", "at": 158.2},
+  "matrix": {"take": "take3", "at": 156.4},
+  "midnight": {"take": "take3", "at": 194.3},
+  "seaglass": {"take": "take3", "at": 199.0, "fix": {"lerp": [1970, 2150, 1484, 1520]}},
+  "studio": {"take": "take3", "at": 203.0, "fix": {"lerp": [1970, 2150, 1484, 1520]}},
+  "shuffle1": {"take": "take3", "at": 145.4},
+  "shuffle2": {"take": "take3", "at": 147.4},
+  "shuffle3": {"take": "take3", "at": 149.4}
+ },
+ "clips": {
+  "waves": {"take": "take3", "at": 56.4, "len": 4.0, "crop": [26, 1070, 2652, 376], "fix": {"lerp": [2040, 2420, 1380, 1470]}},
+  "matrix": {"take": "take3", "at": 155.65, "len": 1.4},
+  "lava": {"take": "take3", "at": 157.4, "len": 1.4},
+  "midnight": {"take": "take3", "at": 193.0, "len": 1.6},
+  "mine": {"take": "take3", "at": 77.3, "len": 1.2},
+  "terminal": {"take": "take3", "at": 97.75, "len": 1.8, "rate": 1.5},
+  "typing": {"take": "take3", "at": 74.4, "len": 1.9, "rate": 1.7},
+  "outline": {"take": "take3", "at": 64.5, "len": 3.2, "rate": 3.0},
+  "problems": {"take": "take3", "at": 85.4, "len": 1.9, "rate": 1.1},
+  "output": {"take": "take3", "at": 78.95, "len": 0.8, "rate": 1.0},
+  "preview": {"take": "take3", "at": 116.75, "len": 0.8, "rate": 1.0},
+  "history": {"take": "take3", "at": 110.45, "len": 1.3, "rate": 1.0},
+  "drag": {"take": "take3", "at": 138.2, "len": 2.3, "rate": 1.5}
+ },
+ "blocks": {
+  "outline": {"take": "take3", "at": 248.3, "pane": "right"},
+  "minimap": {"take": "take3", "at": 249.9, "pane": "map"},
+  "search": {"take": "take3", "at": 238.0, "pane": "left"},
+  "history": {"take": "take3", "at": 235.6, "pane": "left"},
+  "preview": {"take": "take3", "at": 242.5, "pane": "right"},
+  "look": {"take": "take3", "at": 246.5, "pane": "right"},
+  "output": {"take": "take3", "at": 165.0, "pane": "output"},
+  "problems": {"take": "take3", "at": 219.0, "pane": "bottom"},
+  "docs": {"take": "take3", "at": 222.5, "pane": "bottom"},
+  "changes": {"take": "take3", "at": 225.5, "pane": "bottom"},
+  "notes": {"take": "take3", "at": 226.3, "pane": "bottom"},
+  "open": {"take": "take3", "at": 232.0, "pane": "bottom"}
+ },
+ "panes": {
+  "left": [0, 70, 400, 1020],
+  "right": [2034, 70, 500, 1020],
+  "map": [2536, 70, 168, 1020],
+  "bottom": [0, 1090, 2704, 380],
+  "output": [484, 1074, 2216, 312]
+ },
+ "_waiting": "Shots of the second take. Fill in the seconds, move the entry to clips (or change the entry of the same name there), run prep.py. The film uses 'sql' by itself as soon as it is in clips; until then src/scenes/Pack.tsx DRAWS THE SQL WINDOW: A PLACEHOLDER.",
+ "waiting": {
+  "sql": {"take": "take4", "at": null, "len": 4.2, "rate": 1.0, "note": "at = the second the colours appear, minus 2.05"},
+  "waves": {"take": "take4", "at": null, "len": 4.0, "crop": [26, 1070, 2652, 376], "note": "mark 'film in block': the terminal film without the ghost; replaces clips.waves and its fix"},
+  "filmwindow": {"take": "take4", "at": null, "len": 2.5, "note": "mark 'film behind window': for bar 12, beats 3-4"},
+  "outline": {"take": "take4", "at": null, "len": 2.4, "rate": 2.0, "note": "two jumps one second apart; replaces clips.outline"},
+  "shuffles": {"take": "take4", "at": null, "len": 6.5, "note": "six shuffles, one a second: stills shuffle1-6 for the middle of the wall"}
+ }
+}
