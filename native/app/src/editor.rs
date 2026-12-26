@@ -884,7 +884,7 @@ impl Element for EditorElement {
         // the code, tinted bands across it, and the shape of the cursor.
         let (line_numbers, margin, bands, band_c, cursor_shape) = {
             let t = cx.global::<Theme>();
-            (t.line_numbers, t.margin, t.bands, t.band, t.cursor)
+            (t.line_numbers, fitting_margin(t.margin, f32::from(bounds.size.width)), t.bands, t.band, t.cursor)
         };
         // The width of one letter of the code font, for a cursor that covers a letter.
         let letter_w = f32::from(probe.width()) / digits as f32;
@@ -1074,6 +1074,14 @@ impl Element for EditorElement {
     }
 }
 
+/// The room beside the code that an editor of that width can afford: what the template asks
+/// for, but never more than a quarter of the width on each side. A narrow editor (in a small
+/// part of a split, in a small window) must still show its code: with the full room on both
+/// sides there could be none left for it.
+fn fitting_margin(asked: f32, width: f32) -> f32 {
+    asked.min(width / 4.0).max(0.0)
+}
+
 /// Where the cursor's mark is painted, from the top left corner of the letter it is at (how far
 /// right, how far down, how wide, how high), and in which colour. A thin upright line in
 /// front of the letter; a box over it, see-through so that the letter can still be read; or
@@ -1124,7 +1132,7 @@ fn rescaled_scroll(scroll_y: f32, old_line_h: f32, new_line_h: f32, line_count: 
 
 #[cfg(test)]
 mod tests {
-    use super::{CARET_W, cursor_mark, CursorShape, newline_text, rescaled_scroll, UNDERLINE_CURSOR_H, write_whole};
+    use super::{CARET_W, CursorShape, UNDERLINE_CURSOR_H, cursor_mark, fitting_margin, newline_text, rescaled_scroll, write_whole};
 
     #[test]
     fn the_same_lines_stay_in_view_when_the_text_size_changes() {
@@ -1182,5 +1190,16 @@ mod tests {
         let ((x, y, width, height), _) = cursor_mark(CursorShape::Underline, 8.0, 20.0, colour);
         assert_eq!((x, width, height), (0.0, 8.0, UNDERLINE_CURSOR_H));
         assert!(y > 10.0 && y + height < 20.0);
+    }
+
+    #[test]
+    fn the_room_beside_the_code_never_takes_the_code_away() {
+        // A wide editor gets the room that was asked for.
+        assert_eq!(fitting_margin(44.0, 900.0), 44.0);
+        // A narrow one gets less: at most a quarter of its width on each side, so that half
+        // of it is left for numbers and code.
+        assert_eq!(fitting_margin(200.0, 420.0), 105.0);
+        assert_eq!(fitting_margin(200.0, 0.0), 0.0);
+        assert_eq!(fitting_margin(0.0, 900.0), 0.0);
     }
 }

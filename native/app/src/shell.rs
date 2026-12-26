@@ -908,7 +908,10 @@ impl Shell {
                     }
                     let is_last = i + 1 == parts.len();
                     let fixed = part.size.filter(|_| any_flexible || !is_last);
-                    let slot = div().overflow_hidden().child(self.draw_node(part, theme, cx));
+                    // What a part holds is cut to its place. Not where the blocks are pieces with
+                    // room between them: there a piece cuts what it holds itself, and its
+                    // shadow lies outside its place, in that room.
+                    let slot = div().when(theme.gap <= 0.0, |slot| slot.overflow_hidden()).child(self.draw_node(part, theme, cx));
                     split = split.child(match (row, fixed) {
                         (true, Some(width)) => slot.w(px(width)).h_full().flex_none(),
                         (true, None) => slot.flex_1().min_w_0().h_full(),
@@ -983,14 +986,7 @@ impl Shell {
             .font_family(theme.ui_font.clone())
             .text_size(px(theme.ui_size - 1.))
             .children(names.collect::<Vec<_>>());
-        // The row of names can be left out: always, or where there is nothing to choose.
-        // (Without it a block cannot be dragged by its name; the template's file still
-        // arranges it.)
-        let with_header = match theme.headers {
-            Headers::Always => true,
-            Headers::Tabs => many,
-            Headers::Never => false,
-        };
+        let with_header = has_header(theme.headers, ids.len());
 
         let front = ids.get(active).and_then(|id| self.block(id));
         let target = ids.first().cloned().unwrap_or_default();
@@ -1009,6 +1005,7 @@ impl Shell {
             .relative()
             .flex()
             .flex_col()
+            .overflow_hidden()
             .when(with_header, |group| group.child(header))
             .child(content)
             .child(self.floats.measure(ids))
@@ -1209,6 +1206,8 @@ impl Render for Shell {
         // The blocks keep the template's room around them as well as between them, and sit
         // in the middle when it says how wide they may be together (a page on a desk).
         let blocks = div().h_full().flex_1().min_w_0().p(px(theme.gap)).when_some(theme.max_width, |blocks, width| blocks.max_w(px(width))).children(arrangement);
+        let said_by_blocks = self.shown().flat_map(|block| block.status(cx)).filter(|item| !item.text.trim().is_empty()).map(|item| item.tone);
+        let with_status_bar = has_status_bar(theme.status_bar, self.message.is_some() || self.quiet.read(cx).title().is_some(), said_by_blocks);
         // From the back: the window's own colour, what the template puts behind the blocks
         // (a gradient, a picture, a pattern), the bars and blocks, and last what it puts in
         // front of everything.
@@ -1223,12 +1222,31 @@ impl Render for Shell {
             .on_action(cx.listener(Self::quit))
             .child(self.title_bar(theme, cx))
             .child(div().flex_1().min_h_0().flex().flex_row().justify_center().child(blocks))
-            // A template can do without the bar at the bottom. It comes back for as long as
-            // the shell has something to say there (a mistake in the template's own file, a
-            // command that failed): that must never go unseen.
-            .when(theme.status_bar || self.message.is_some(), |window| window.child(self.status_bar(theme, cx)))
+            .when(with_status_bar, |window| window.child(self.status_bar(theme, cx)))
             .children(backdrop::in_front(theme))
     }
+}
+
+/// Whether a group of that many blocks shows the row with their names. A template can leave
+/// the row out where it holds a single name (without it that block cannot be dragged by its
+/// name; the template's file still arranges it). A group of several blocks always has it:
+/// the row is the only place to choose between them, and a block that cannot be reached is
+/// as good as gone.
+fn has_header(headers: Headers, blocks: usize) -> bool {
+    match headers {
+        Headers::Always => true,
+        Headers::Tabs | Headers::Never => blocks > 1,
+    }
+}
+
+/// Whether the bar at the bottom is drawn. A template can do without it, but it comes back
+/// for as long as there is something in it that must not go unseen: a message of the shell
+/// (a mistake in the template's own file, a command that failed), or anything a block says
+/// there that is more than a quiet standing note (a file that could not be saved, a file
+/// that changed on disk, the problem under the cursor, a program that is running). `tones`
+/// are those of the blocks' entries that say something.
+fn has_status_bar(wanted: bool, has_message: bool, tones: impl IntoIterator<Item = Tone>) -> bool {
+    wanted || has_message || tones.into_iter().any(|tone| tone != Tone::Quiet)
 }
 
 /// Makes a template that was just read usable here: one that arranges nothing gets the built-in
@@ -1314,5 +1332,29 @@ mod tests {
         config::allow(&home, "kits/git", &config::mark(&kit)).unwrap();
         assert_eq!(allowed_programs(Some(&home), "kits/git", Some(&kit), &wanted), Some(wanted));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_group_of_several_blocks_always_has_its_row_of_names() {
+        assert!(has_header(Headers::Always, 1) && has_header(Headers::Always, 3));
+        // Left out where there is a single name…
+        assert!(!has_header(Headers::Tabs, 1) && !has_header(Headers::Never, 1));
+        // …but never where it is the only way to the other blocks.
+        assert!(has_header(Headers::Tabs, 2) && has_header(Headers::Never, 2));
+    }
+
+    #[test]
+    fn a_status_bar_that_was_left_out_comes_back_while_something_must_be_seen() {
+        let none: [Tone; 0] = [];
+        // Wanted: always there.
+        assert!(has_status_bar(true, false, none));
+        // Left out, and only quiet standing notes (the language, "Saved"): stays away.
+        assert!(!has_status_bar(false, false, none));
+        assert!(!has_status_bar(false, false, [Tone::Quiet, Tone::Quiet]));
+        // A message of the shell, or a block's error, warning or news: back.
+        assert!(has_status_bar(false, true, none));
+        for tone in [Tone::Error, Tone::Warn, Tone::Normal] {
+            assert!(has_status_bar(false, false, [Tone::Quiet, tone]), "{tone:?}");
+        }
     }
 }

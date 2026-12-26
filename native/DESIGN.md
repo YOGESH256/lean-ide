@@ -245,10 +245,16 @@ up to a point, those of buttons and inputs), `border` is the width of the line a
 (its colour is `colors.line`), and `shadow` lets each throw a soft shadow.
 
 - `block_opacity` says how solid the blocks are over what is behind them, from 0 (clear: only
-  text and lines) to 1. With a picture or glass they are clear unless told otherwise; with
-  anything else behind them they are solid unless told otherwise.
+  text and lines) to 1. Left out, the blocks are clear when the template draws something
+  behind them (a picture, glass, a gradient, a pattern behind): it was put there to be seen.
+  With only a window colour of its own they stay solid, and that colour shows between the
+  pieces and beside a narrow page.
+- Panels (the file tree, the rows of tabs, the bars) keep their own shade on solid blocks.
+  Where something shows through they thin to a light coat; inside a see-through piece with
+  round corners they have none, unless the template names `colors.panel`.
 - A shadow is only thrown by solid blocks: under a see-through one it would lie as a grey
-  cast on everything the block shows.
+  cast on everything the block shows. It never reaches further than the room to the next
+  piece.
 - A piece with round corners keeps what it holds a little away from its edge, so that nothing
   square reaches past the curve. (The toolkit can cut only to straight edges.)
 - `max_width` limits how wide the blocks are together, in pixels, and puts them in the middle
@@ -258,11 +264,13 @@ up to a point, those of buttons and inputs), `border` is the width of the line a
 names of blocks and for the editor's files alike: `underline` (a line in the accent colour,
 built in), `pill` (a rounded patch), `block` (filled with the accent colour, the name in the
 colour of the background) or `plain` (the colour of the name only). `headers` says when a
-group of blocks has its row of names: `always`, `tabs` (only where there is more than one
-block to choose from) or `never`. Without the row a block cannot be dragged by its name; the
-file still arranges it. `title_bar: false` leaves only the room for the window's three
+group of blocks has its row of names: `always`, or `tabs` or `never`, which both leave it out
+where a group holds a single block. A group of several blocks always has the row: it is the
+only way to the blocks behind the one in front. Without the row a block cannot be dragged by
+its name; the file still arranges it. `title_bar: false` leaves only the room for the window's three
 buttons, and `status_bar: false` takes the bar at the bottom away; it comes back for as long
-as the shell has something to say there (a mistake in the template, a command that failed). `ui_size` is the size of
+as something in it must not go unseen (a mistake in the template, a command that failed, a
+file that could not be saved, the problem under the cursor). `ui_size` is the size of
 the text in bars, tabs and the file tree; their rows grow with it.
 
 **The editor.** `cursor` is `bar` (a thin upright line, built in), `block` (a box over the
@@ -270,7 +278,8 @@ letter, see-through so that the letter can be read) or `underline`. `line_number
 takes the numbers and their column away. `current_line: false` leaves the line the cursor is
 on untinted. `bands` tints every other band of that many lines, like the paper that program
 listings used to be printed on; the bands belong to the lines and scroll with them, and their
-colour is `colors.band`. `margin` is room to the left and right of the code, in pixels.
+colour is `colors.band`. `margin` is room to the left and right of the code, in pixels; a narrow editor gets less, at
+most a quarter of its width on each side, so that the code is never squeezed out.
 
 **More colours by name**, in `colors`: `window` (what is behind the blocks), `line` (the
 thin lines between and around blocks), `selection`, `cursor`, `band`, `error`, `warning`.
