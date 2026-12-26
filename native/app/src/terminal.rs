@@ -408,6 +408,32 @@ fn whole_lines(rest: f32, moved: f32) -> (i32, f32) {
     (lines as i32, all - lines)
 }
 
+/// How strongly the lines of boxes are drawn, of the text's own colour.
+const FRAME_INK: f32 = 0.34;
+
+/// Whether a character is one of the lines boxes and tables are drawn with.
+fn is_frame(c: char) -> bool {
+    ('\u{2500}'..='\u{257f}').contains(&c)
+}
+
+/// Cuts a run of text into the pieces that are frame lines and the pieces that are not, each
+/// with the cell it starts at (counted from the run's first cell). A run that needs no
+/// cutting, or whose characters do not sit one to a cell, comes back whole.
+fn frame_pieces(run: &term::Run) -> Vec<(usize, String, bool)> {
+    let whole = || vec![(0, run.text.clone(), false)];
+    if run.wide || !run.text.chars().any(is_frame) || run.text.chars().count() != run.cells {
+        return whole();
+    }
+    let mut pieces: Vec<(usize, String, bool)> = Vec::new();
+    for (cell, c) in run.text.chars().enumerate() {
+        match pieces.last_mut() {
+            Some((_, text, frame)) if *frame == is_frame(c) => text.push(c),
+            _ => pieces.push((cell, c.to_string(), is_frame(c))),
+        }
+    }
+    pieces
+}
+
 /// The keys held with a click, as a terminal program is told them.
 fn mods_of(held: &gpui::Modifiers) -> Mods {
     Mods { shift: held.shift, alt: held.alt, ctrl: held.control }
@@ -471,7 +497,7 @@ impl Colours {
     /// are the colours the look already has, so that a terminal fits every template: red is
     /// the colour of errors, green the colour of strings in code, and so on.
     fn of(theme: &Theme) -> Colours {
-        let back = Hsla { a: 1.0, ..theme.window };
+        let back = theme.sheet;
         // Colours of the look can be see-through. Here each one becomes the solid colour it
         // gives on the background, so that it is the same wherever it is used.
         let solid = |colour: Hsla| mix(back, Hsla { a: 1.0, ..colour }, colour.a);
@@ -606,7 +632,8 @@ impl Render for TerminalArea {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scrolled))
-            .child(div().flex_1().min_h_0().px(px(theme.space(3.))).py(px(theme.space(1.))).child(TerminalElement { area: cx.entity() }))
+            // Room around the cells: a tool's own frame must not touch the block's.
+            .child(div().flex_1().min_h_0().px(px(theme.space(4.))).py(px(theme.space(3.))).child(TerminalElement { area: cx.entity() }))
             .children(notice)
     }
 }
@@ -750,7 +777,15 @@ impl Element for TerminalElement {
                 }
                 for run in term::runs(line) {
                     let colour = colours.for_text(&run.look, run.back);
-                    kind.draw(run.text, &run.look, colour, !run.wide, place(run.column, row), window, cx);
+                    // The lines that tools draw their boxes with are part of the frame, not of
+                    // what is said. In the plain text colour they would be as loud as the
+                    // text; drawn fainter, they are hairlines and the text stands out. A line
+                    // the tool gave a colour of its own (the panel in use) keeps it.
+                    let plain = run.look.colour == Colour::Text && run.back == Colour::Back;
+                    for (offset, text, is_frame) in frame_pieces(&run) {
+                        let colour = if is_frame && plain { colour.opacity(FRAME_INK) } else { colour };
+                        kind.draw(text, &run.look, colour, !run.wide, place(run.column + offset, row), window, cx);
+                    }
                 }
             }
             if let Some(cursor) = cursor {
@@ -868,6 +903,20 @@ mod tests {
         // Without Option nothing changes, and with Control the key is a command.
         assert!(!option_types(false, false, Some("a")));
         assert!(!option_types(true, true, Some("@")));
+    }
+
+    #[test]
+    fn the_lines_of_a_box_are_told_from_what_is_written_in_it() {
+        let run = |text: &str, cells: usize, wide: bool| term::Run { column: 4, cells, text: text.into(), look: Look::default(), back: Colour::Back, wide };
+        // A row of a table: its bars, and the words between them, each with its first cell.
+        assert_eq!(frame_pieces(&run("│ box  │ drawing │", 18, false)), [(0, "│".to_string(), true), (1, " box  ".to_string(), false), (7, "│".to_string(), true), (8, " drawing ".to_string(), false), (17, "│".to_string(), true)]);
+        assert_eq!(frame_pieces(&run("┌──┬──┐", 7, false)), [(0, "┌──┬──┐".to_string(), true)]);
+        // Nothing to cut, and blocks that fill (bars of a meter) are no frame.
+        assert_eq!(frame_pieces(&run("ls -la", 6, false)), [(0, "ls -la".to_string(), false)]);
+        assert_eq!(frame_pieces(&run("████░░", 6, false)), [(0, "████░░".to_string(), false)]);
+        // Characters that do not sit one to a cell are left as they are.
+        assert_eq!(frame_pieces(&run("│e\u{301}│", 3, false)).len(), 1);
+        assert_eq!(frame_pieces(&run("文", 2, true)).len(), 1);
     }
 
     #[test]
