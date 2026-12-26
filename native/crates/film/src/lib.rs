@@ -23,5 +23,5 @@ mod player;
 pub use elsewhere::{Frame, open};
 #[cfg(target_os = "macos")]
 pub use mac::{Frame, open};
-pub use pacing::MOST_WAITING;
+pub use pacing::{LONGEST_STEP, MOST_WAITING};
 pub use player::{Player, Source, Taken};
