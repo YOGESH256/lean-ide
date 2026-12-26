@@ -13,6 +13,7 @@
 
 use crate::blocks::{Block, Command, EDITOR, EditorBlock, FILES, FilesBlock, OUTPUT, OutputBlock, PluginBlock, ProgramBlock, StatusItem, TERMINAL, TerminalBlock, Tone};
 use crate::blocks::{CHANGES, ChangesBlock};
+use crate::blocks::{DOCS, HISTORY, LOOK, MINIMAP, NOTES, OPEN_FILES, OUTLINE, PREVIEW, PROBLEMS, SEARCH, ViewBlock};
 use crate::changes::ChangesArea;
 use crate::editor_area::EditorArea;
 use crate::floating::Floats;
@@ -293,11 +294,25 @@ impl Shell {
         blocks.push(editor);
         blocks.push(Rc::new(OutputBlock(cx.new(OutputArea::new))));
         blocks.push(Rc::new(TerminalBlock(cx.new(|cx| TerminalArea::new(root.clone(), cx)))));
+        // More blocks of the shell's own, one line each: its name for templates, its title,
+        // where it goes when the Blocks menu puts it on screen, and its view. None of them
+        // is on screen unless the template names it.
+        blocks.push(Rc::new(ViewBlock { id: SEARCH, title: "Search", homes: &[(FILES, Side::Center, None), (EDITOR, Side::Left, Some(280.0))], view: cx.new(|cx| crate::search::SearchArea::new(root.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: OUTLINE, title: "Outline", homes: &[(EDITOR, Side::Right, Some(240.0))], view: cx.new(|cx| crate::outline::OutlineArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: PROBLEMS, title: "Problems", homes: &[(OUTPUT, Side::Center, None), (EDITOR, Side::Bottom, Some(200.0))], view: cx.new(|cx| crate::problems::ProblemsArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: MINIMAP, title: "Minimap", homes: &[(EDITOR, Side::Right, Some(120.0))], view: cx.new(|cx| crate::minimap::MinimapArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: PREVIEW, title: "Preview", homes: &[(EDITOR, Side::Right, None)], view: cx.new(|cx| crate::preview::PreviewArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: DOCS, title: "Docs", homes: &[(OUTPUT, Side::Center, None), (EDITOR, Side::Bottom, Some(200.0))], view: cx.new(|cx| crate::docs::DocsArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: HISTORY, title: "History", homes: &[(CHANGES, Side::Center, None), (FILES, Side::Center, None), (EDITOR, Side::Left, Some(280.0))], view: cx.new(|cx| crate::history::HistoryArea::new(root.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: NOTES, title: "Notes", homes: &[(EDITOR, Side::Right, Some(300.0))], view: cx.new(|cx| crate::notes::NotesArea::new(root.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: OPEN_FILES, title: "Open files", homes: &[(FILES, Side::Top, Some(160.0)), (EDITOR, Side::Left, Some(220.0))], view: cx.new(|cx| crate::open_files::OpenFilesArea::new(area.clone(), cx)) }));
+        blocks.push(Rc::new(ViewBlock { id: LOOK, title: "Look", homes: &[(EDITOR, Side::Right, Some(300.0))], view: cx.new(|cx| crate::look_block::LookArea::new(cx)) }));
 
         // Blocks from plugins: the user's own (~/.lean/plugins), then those the kit brings.
         // Each plugin has one program; it is started when one of its blocks is on screen.
         let mut taken: Vec<String> = vec![FILES.to_string(), EDITOR.to_string(), OUTPUT.to_string(), TERMINAL.to_string()];
         taken.push(CHANGES.to_string());
+        taken.extend([SEARCH, OUTLINE, PROBLEMS, MINIMAP, PREVIEW, DOCS, HISTORY, NOTES, OPEN_FILES, LOOK].map(String::from));
         let mut plugin_problems = Vec::new();
         // Blocks that each run one program in a terminal of its own, as the template says.
         // The program starts when its block is first on screen.

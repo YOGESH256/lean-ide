@@ -556,6 +556,16 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | output (what the last command printed) | built |
 | terminal | built: see "The Terminal block" below |
 | changes (version control) | built: see "The Changes block" below |
+| search (find a text in every file of the project) | not built yet: an empty shell with its name |
+| outline (the functions and classes of the file in front) | not built yet: an empty shell with its name |
+| problems (every mistake the language helpers found) | not built yet: an empty shell with its name |
+| minimap (the whole file in front, small) | not built yet: an empty shell with its name |
+| preview (the file in front as it will look) | not built yet: an empty shell with its name |
+| docs (help for whatever the cursor is on) | not built yet: an empty shell with its name |
+| history (the past of the file in front) | not built yet: an empty shell with its name |
+| notes (a scratchpad that belongs to the project) | not built yet: an empty shell with its name |
+| open (the open files as a list) | not built yet: an empty shell with its name |
+| look (the look of the window, to change by hand) | not built yet: an empty shell with its name |
 
 ### Find and replace in the editor
 
@@ -674,6 +684,54 @@ What has changed in the project's git repository, as a tab beside the file tree.
   were never in question. A repository inside the repository is not looked into.
 - Limits: 2000 files, 5000 lines of one file's changes. git gets 30 seconds.
 - Not built yet: writing a commit, push and pull, discarding changes.
+
+### More blocks of the shell's own
+
+Ten more blocks have their names and their places in the Blocks menu. None is on screen unless
+a template names it or the menu puts it there. Each is one view in a file of its own
+(`app/src/search.rs` and so on) that says what it adds to being a block through `BlockView`
+(`app/src/blocks.rs`); what they may ask the editor block is in
+`app/src/editor_area/for_blocks.rs`.
+
+#### The Search block (`search`)
+
+Not built yet.
+
+#### The Outline block (`outline`)
+
+Not built yet.
+
+#### The Problems block (`problems`)
+
+Not built yet.
+
+#### The Minimap block (`minimap`)
+
+Not built yet.
+
+#### The Preview block (`preview`)
+
+Not built yet.
+
+#### The Docs block (`docs`)
+
+Not built yet.
+
+#### The History block (`history`)
+
+Not built yet.
+
+#### The Notes block (`notes`)
+
+Not built yet.
+
+#### The Open files block (`open`)
+
+Not built yet.
+
+#### The Look block (`look`)
+
+Not built yet.
 
 ## Where things live
 
