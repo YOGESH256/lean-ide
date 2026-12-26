@@ -250,6 +250,14 @@ impl EditorView {
         self.diagnostics.iter().find(|d| d.range.start <= pos && pos <= d.range.end)
     }
 
+    /// The packs were read again: pick this file's pack again and colour from the top. The
+    /// file itself is not touched.
+    pub fn packs_changed(&mut self, cx: &mut Context<Self>) {
+        self.pack = pack_for(self.path.as_deref(), cx);
+        self.states_version = u64::MAX;
+        cx.notify();
+    }
+
     /// Gives the buffer a (new) file and writes it there. The buffer keeps its old name when the
     /// write fails, so a failed Save As can simply be tried again.
     pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {

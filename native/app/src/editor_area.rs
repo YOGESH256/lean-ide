@@ -81,6 +81,14 @@ impl EditorArea {
                 }
             }),
         ];
+        // A pack file was added, changed or taken away while the app runs: every open file
+        // picks its pack again. (This one may come straight from the hub: it gives nobody the
+        // keyboard.)
+        subscriptions.push(cx.subscribe(&crate::hub::hub(cx), |area, _, note: &Note, cx| {
+            if matches!(note, Note::PacksChanged) {
+                area.packs_changed(cx);
+            }
+        }));
         let mut language = None;
         if let Some(root) = &root {
             let packs = cx.try_global::<PackStore>().map(|store| store.0.clone()).unwrap_or_default();
@@ -118,6 +126,19 @@ impl EditorArea {
             None => ("Untitled".to_string(), String::new()),
         };
         Some(Heading { name, detail, unsaved: editor.is_dirty() })
+    }
+
+    /// The packs were read again: every open file picks its pack again, and the language
+    /// helper learns of the new packs.
+    fn packs_changed(&mut self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            tab.editor.update(cx, |editor, cx| editor.packs_changed(cx));
+        }
+        let packs = cx.try_global::<PackStore>().map(|store| store.0.clone()).unwrap_or_default();
+        if let Some(language) = &self.language {
+            language.update(cx, |language, _| language.set_packs(packs));
+        }
+        cx.notify();
     }
 
     /// For the status bar: cursor position, a message or the problem under the cursor, the

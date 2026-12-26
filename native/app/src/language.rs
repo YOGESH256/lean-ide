@@ -73,6 +73,12 @@ impl EventEmitter<LanguageEvent> for Language {}
 
 impl Language {
     /// Nothing is started here: each language's server starts with its first opened file.
+    /// The packs were read again. A helper that is running already keeps running as it was
+    /// started; a file opened from now on is asked about with the new packs.
+    pub fn set_packs(&mut self, packs: Packs) {
+        self.packs = packs;
+    }
+
     pub fn new(root: PathBuf, packs: Packs, cx: &mut Context<Self>) -> Self {
         // The servers' events come in on background threads; hand them to the UI thread.
         let (events, rx) = mpsc::channel::<(String, lsp::Event)>();
