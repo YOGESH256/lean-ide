@@ -4,11 +4,22 @@
 //! One `Client` owns one server process. Calls from the app (`open`, `change`, `close`) become
 //! notifications; a reader thread assembles the server's messages, answers its requests and turns
 //! `textDocument/publishDiagnostics` into `Event::Diagnostics` for the app.
+//!
+//! The app can also ask something (`ask_outline`, `ask_help`). Asking returns at once with a
+//! number; the answer comes later as an event with the same number.
+
+mod help;
+mod outline;
+mod problems;
+pub use help::{Help, read_help};
+pub use outline::{Kind, Place, Symbol, entry_at, outline_from_text, read_symbols};
+pub use problems::{ProblemRow, Problems};
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -50,6 +61,11 @@ pub struct Diagnostic {
 pub enum Event {
     /// The complete, current list of problems for one file (replaces the previous list).
     Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
+    /// The answer to `ask_outline`. Empty when the server knows no names in the file, and also
+    /// when it could not answer: for the person looking, the two are the same.
+    Outline { id: u64, symbols: Vec<Symbol> },
+    /// The answer to `ask_help`. Empty when nothing is known about that place.
+    Help { id: u64, parts: Vec<Help> },
     /// The server's output has ended: the server is gone (it was stopped, or it could not
     /// run at all, such as a script whose own interpreter is not found).
     Stopped,
@@ -58,6 +74,37 @@ pub enum Event {
 /// The id of our `initialize` request; its reply means the server is ready.
 const INIT_ID: u64 = 0;
 const SHUTDOWN_ID: u64 = 1;
+/// The number of the next question. It is shared by all servers, so an answer can never be
+/// taken for the answer of another server, or of the one that ran before.
+static NEXT_ID: AtomicU64 = AtomicU64::new(2);
+
+/// What was asked under a number: it says how the answer is to be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Question {
+    Outline,
+    Help,
+}
+
+impl Question {
+    fn method(self) -> &'static str {
+        match self {
+            Question::Outline => "textDocument/documentSymbol",
+            Question::Help => "textDocument/hover",
+        }
+    }
+
+    /// The event for the server's reply. A reply that is an error (the server does not know
+    /// the question, or the text changed while it was thinking) has no `result`, which reads
+    /// as an answer that says nothing.
+    fn answer(self, id: u64, reply: &Value) -> Event {
+        let result = reply.get("result").unwrap_or(&Value::Null);
+        match self {
+            Question::Outline => Event::Outline { id, symbols: read_symbols(result) },
+            Question::Help => Event::Help { id, parts: read_help(result) },
+        }
+    }
+}
+
 /// How long a dropped client waits for the server to leave on its own before killing it.
 const EXIT_GRACE: Duration = Duration::from_millis(1500);
 
@@ -70,6 +117,8 @@ struct Writer {
     out: Option<Sender<Vec<u8>>>,
     ready: bool,
     queue: Vec<Value>,
+    /// The questions that are not answered yet, by their number.
+    asked: HashMap<u64, Question>,
 }
 
 impl Writer {
@@ -89,6 +138,27 @@ impl Writer {
         } else {
             self.queue.push(msg);
         }
+    }
+
+    /// Asks the server something and returns the number of the question. Only the last question
+    /// of each kind counts: the cursor has moved on, or the text has changed. So one of the
+    /// same kind that is still open is taken back, and a slow server is not kept busy with
+    /// answers nobody waits for.
+    fn ask(&mut self, question: Question, params: Value) -> u64 {
+        let old: Vec<u64> = self.asked.iter().filter(|(_, asked)| **asked == question).map(|(id, _)| *id).collect();
+        for old in old {
+            self.asked.remove(&old);
+            if self.ready {
+                self.write(&json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": old } }));
+            } else {
+                // Not even sent yet.
+                self.queue.retain(|msg| msg.get("id").and_then(Value::as_u64) != Some(old));
+            }
+        }
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        self.asked.insert(id, question);
+        self.send_or_queue(json!({ "jsonrpc": "2.0", "id": id, "method": question.method(), "params": params }));
+        id
     }
 
     /// The server answered `initialize`: say `initialized`, then send what waited.
@@ -146,7 +216,7 @@ impl Client {
         }
         let stdout = child.stdout.take().expect("stdout is piped");
 
-        let writer = Arc::new(Mutex::new(Writer { out: Some(out), ready: false, queue: Vec::new() }));
+        let writer = Arc::new(Mutex::new(Writer { out: Some(out), ready: false, queue: Vec::new(), asked: HashMap::new() }));
         let root_uri = path_to_uri(root);
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         writer.lock().unwrap().write(&json!({
@@ -161,6 +231,8 @@ impl Client {
                     "textDocument": {
                         "synchronization": { "dynamicRegistration": false, "didSave": false },
                         "publishDiagnostics": { "relatedInformation": false },
+                        "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
+                        "hover": { "contentFormat": ["markdown", "plaintext"] },
                     },
                     "workspace": { "configuration": true, "workspaceFolders": true },
                 },
@@ -203,6 +275,19 @@ impl Client {
     pub fn close(&mut self, path: &Path) {
         self.versions.remove(path);
         self.notify("textDocument/didClose", json!({ "textDocument": { "uri": path_to_uri(path) } }));
+    }
+
+    /// Asks for the names in an open file. The answer comes as `Event::Outline` with the number
+    /// returned here. A second question of this kind takes the first one back.
+    pub fn ask_outline(&self, path: &Path) -> u64 {
+        self.writer.lock().unwrap().ask(Question::Outline, json!({ "textDocument": { "uri": path_to_uri(path) } }))
+    }
+
+    /// Asks what is known about a place in an open file. The answer comes as `Event::Help` with
+    /// the number returned here. A second question of this kind takes the first one back.
+    pub fn ask_help(&self, path: &Path, (line, utf16): Place) -> u64 {
+        let params = json!({ "textDocument": { "uri": path_to_uri(path) }, "position": { "line": line, "character": utf16 } });
+        self.writer.lock().unwrap().ask(Question::Help, params)
     }
 
     fn notify(&self, method: &str, params: Value) {
@@ -277,8 +362,17 @@ fn handle(msg: &Value, writer: &Mutex<Writer>, on_event: &impl Fn(Event)) {
         }
         // A reply to one of ours.
         (Some(id), None) => {
-            if id.as_u64() == Some(INIT_ID) {
+            let Some(id) = id.as_u64() else { return };
+            if id == INIT_ID {
                 writer.lock().unwrap().become_ready();
+                return;
+            }
+            // Taken out first, in a statement of its own, so that the lock is free again while
+            // the answer is read: the window may be about to send something.
+            let question = writer.lock().unwrap().asked.remove(&id);
+            // Without a question the reply is to one that was taken back: nobody waits for it.
+            if let Some(question) = question {
+                on_event(question.answer(id, msg));
             }
         }
         (None, Some(_)) => {
@@ -403,6 +497,11 @@ pub fn utf16_to_byte(line: &str, utf16: usize) -> usize {
         units += ch.len_utf16();
     }
     line.len()
+}
+
+/// How many UTF-16 units the first `byte` bytes of `line` are: the way back of `utf16_to_byte`.
+pub fn byte_to_utf16(line: &str, byte: usize) -> usize {
+    line.char_indices().take_while(|(at, _)| *at < byte).map(|(_, ch)| ch.len_utf16()).sum()
 }
 
 #[cfg(test)]

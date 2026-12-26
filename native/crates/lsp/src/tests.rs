@@ -177,3 +177,117 @@ fn real_pyright_reports_and_clears_an_error() {
     assert_eq!(reported[0].start_line, 0);
     assert!(cleared.is_some(), "an empty list after fixing the code within 20 s");
 }
+
+#[test]
+fn byte_columns_become_utf16_columns() {
+    for (line, byte, utf16) in [("hello", 3, 3), ("hello", 99, 5), ("café x", 5, 4), ("a😀b", 5, 3), ("", 0, 0)] {
+        assert_eq!(byte_to_utf16(line, byte), utf16, "{line:?}");
+    }
+}
+
+/// A writer without a server behind it, and what would have been sent to the server.
+fn writer_alone(ready: bool) -> (Mutex<Writer>, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let (out, sent) = channel();
+    (Mutex::new(Writer { out: Some(out), ready, queue: Vec::new(), asked: HashMap::new() }), sent)
+}
+
+/// The messages sent so far, each as its method and its id (of a question taken back: that one's).
+fn sent_so_far(sent: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<(String, Option<u64>)> {
+    let mut bytes: Vec<u8> = sent.try_iter().flatten().collect();
+    let read = |body: &String| {
+        let msg: Value = serde_json::from_str(body).unwrap();
+        (msg["method"].as_str().unwrap_or_default().to_string(), msg["id"].as_u64().or(msg["params"]["id"].as_u64()))
+    };
+    take_frames(&mut bytes).iter().map(read).collect()
+}
+
+/// What the app hears when the server says `msg`.
+fn heard(writer: &Mutex<Writer>, msg: Value) -> Vec<Event> {
+    let events = std::cell::RefCell::new(Vec::new());
+    handle(&msg, writer, &|event| events.borrow_mut().push(event));
+    events.into_inner()
+}
+
+#[test]
+fn an_answer_goes_to_the_question_with_its_number() {
+    let (writer, _sent) = writer_alone(true);
+    let outline = writer.lock().unwrap().ask(Question::Outline, json!({}));
+    let help = writer.lock().unwrap().ask(Question::Help, json!({}));
+    // The answers come in the other order.
+    let events = heard(&writer, json!({ "jsonrpc": "2.0", "id": help, "result": { "contents": "words" } }));
+    assert!(matches!(&events[..], [Event::Help { id, parts }] if *id == help && parts.len() == 1));
+    let events = heard(&writer, json!({ "jsonrpc": "2.0", "id": outline, "result": [{ "name": "f", "kind": 12 }] }));
+    assert!(matches!(&events[..], [Event::Outline { id, symbols }] if *id == outline && symbols.len() == 1));
+    // The same answer once more, and an answer to nothing.
+    assert!(heard(&writer, json!({ "jsonrpc": "2.0", "id": outline, "result": [] })).is_empty());
+    assert!(heard(&writer, json!({ "jsonrpc": "2.0", "id": null, "error": {} })).is_empty());
+}
+
+#[test]
+fn a_server_that_does_not_know_the_question_gives_an_empty_answer() {
+    let (writer, _sent) = writer_alone(true);
+    let help = writer.lock().unwrap().ask(Question::Help, json!({}));
+    let events = heard(&writer, json!({ "jsonrpc": "2.0", "id": help, "error": { "code": -32601, "message": "Unhandled method" } }));
+    assert!(matches!(&events[..], [Event::Help { id, parts }] if *id == help && parts.is_empty()));
+}
+
+#[test]
+fn a_new_question_takes_back_the_open_one_of_its_kind() {
+    let (writer, sent) = writer_alone(true);
+    let outline = writer.lock().unwrap().ask(Question::Outline, json!({}));
+    let first = writer.lock().unwrap().ask(Question::Help, json!({}));
+    let second = writer.lock().unwrap().ask(Question::Help, json!({}));
+    let expected = [("textDocument/documentSymbol", outline), ("textDocument/hover", first), ("$/cancelRequest", first), ("textDocument/hover", second)];
+    assert_eq!(sent_so_far(&sent), expected.map(|(method, id)| (method.to_string(), Some(id))));
+    assert!(heard(&writer, json!({ "jsonrpc": "2.0", "id": first, "result": { "contents": "late" } })).is_empty());
+    assert_eq!(heard(&writer, json!({ "jsonrpc": "2.0", "id": second, "result": null })).len(), 1);
+}
+
+#[test]
+fn of_the_questions_asked_before_the_server_is_ready_only_the_last_is_sent() {
+    let (writer, sent) = writer_alone(false);
+    writer.lock().unwrap().ask(Question::Help, json!({}));
+    writer.lock().unwrap().send_or_queue(json!({ "method": "textDocument/didOpen" }));
+    let last = writer.lock().unwrap().ask(Question::Help, json!({}));
+    assert!(sent_so_far(&sent).is_empty());
+    heard(&writer, json!({ "jsonrpc": "2.0", "id": INIT_ID, "result": {} }));
+    assert_eq!(sent_so_far(&sent)[2..], [("textDocument/didOpen".to_string(), None), ("textDocument/hover".to_string(), Some(last))]);
+}
+
+#[test]
+fn real_pyright_answers_questions_about_a_file() {
+    let Some(server) = real_server() else {
+        println!("skipped: no pyright-langserver (set PYRIGHT_LANGSERVER or put it on the PATH)");
+        return;
+    };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("lsp-ask-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.canonicalize().unwrap();
+    let file = root.join("shape.py");
+    let text = "class Shape:\n    \"\"\"A shape.\"\"\"\n    def area(self, unit):\n        return 0\n";
+    std::fs::write(&file, text).unwrap();
+    let (tx, rx) = channel();
+    let mut client = Client::start(&server, &["--stdio".to_string()], &root, move |event| {
+        let _ = tx.send(event);
+    })
+    .expect("server starts");
+    client.open(&file, text, "python");
+    // Asked at once, before the server is ready: the questions wait for it.
+    let (outline, help) = (client.ask_outline(&file), client.ask_help(&file, (0, 7)));
+    let (mut names, mut parts) = (None, None);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while names.is_none() || parts.is_none() {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Event::Outline { id, symbols }) if id == outline => names = Some(symbols),
+            Ok(Event::Help { id, parts: found }) if id == help => parts = Some(found),
+            Ok(Event::Stopped) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    drop(client);
+    let _ = std::fs::remove_dir_all(&root);
+    let names: Vec<(String, usize)> = names.expect("an outline within 20 s").into_iter().map(|symbol| (symbol.name, symbol.depth)).collect();
+    assert_eq!(names, [("Shape".to_string(), 0), ("area".to_string(), 1)]);
+    assert_eq!(parts.expect("help within 20 s"), [Help::Code("(class) Shape".into()), Help::Text("A shape.".into())]);
+}
