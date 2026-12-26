@@ -38,7 +38,7 @@ use crate::shell::Shell;
 use crate::theme::Theme;
 use gpui::{
     AnyElement, App, AsyncWindowContext, FillOptions, FillRule, FontWeight, Global, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle,
-    PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, WeakEntity, canvas, div, fill, point, prelude::*, px, size,
+    PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -235,10 +235,35 @@ pub fn script_from_env() -> Option<Vec<Step>> {
 /// How often the pointer is moved along while it glides: about sixty times a second.
 const GLIDE_STEP: Duration = Duration::from_millis(16);
 
-/// Plays a script in the shell's window, step by step.
-pub async fn play(steps: Vec<Step>, shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
+/// Starts the script named in the environment, once for the whole run of the app.
+///
+/// A shell calls this when it is made, and a window gets a new shell whenever a kit is chosen
+/// (or a template with programs of its own). The script must not start again from the top
+/// each time, with the first copy still typing: so the stage, which is put up when a script
+/// starts, also says that one is playing already.
+pub fn start_once(window: &mut Window, cx: &mut App) {
+    if cx.has_global::<Stage>() {
+        return;
+    }
+    let Some(steps) = script_from_env() else { return };
+    cx.set_global(Stage { pointer_shown: true, ..Stage::default() });
+    window.spawn(cx, async move |cx| play(steps, cx).await).detach();
+}
+
+/// Does something with the shell that is in the window right now. It is looked up every time:
+/// choosing a kit swaps the window's shell for a new one, and the script goes on playing to
+/// that one. Fails when the window is gone.
+fn with_shell(cx: &mut AsyncWindowContext, act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>)) -> gpui::Result<()> {
+    cx.update(|window, cx| {
+        if let Some(shell) = window.root::<Shell>().flatten() {
+            shell.update(cx, |shell, cx| act(shell, window, cx));
+        }
+    })
+}
+
+/// Plays a script in the window, step by step.
+async fn play(steps: Vec<Step>, cx: &mut AsyncWindowContext) {
     let started = Instant::now();
-    let _ = cx.update(|_, cx| cx.set_global(Stage { pointer_shown: true, ..Stage::default() }));
     for step in steps {
         let alive = match step {
             Step::Wait(seconds) => {
@@ -252,8 +277,8 @@ pub async fn play(steps: Vec<Step>, shell: WeakEntity<Shell>, cx: &mut AsyncWind
                 eprintln!("DEMO {:.2} {words}", started.elapsed().as_secs_f32());
                 Ok(())
             }
-            Step::Template(choice) => shell.update_in(cx, |shell, window, cx| shell.use_template(&choice, window, cx)),
-            Step::Open { file, line } => shell.update_in(cx, |shell, _, cx| {
+            Step::Template(choice) => with_shell(cx, |shell, window, cx| shell.use_template(&choice, window, cx)),
+            Step::Open { file, line } => with_shell(cx, |shell, _, cx| {
                 let path = shell.project().map(|root| root.join(&file)).unwrap_or_else(|| PathBuf::from(&file));
                 hub::post(Note::OpenFile(path, line), cx);
             }),
@@ -322,6 +347,10 @@ pub async fn play(steps: Vec<Step>, shell: WeakEntity<Shell>, cx: &mut AsyncWind
                 alive
             }
             Step::Quit => {
+                // What still waits to be written (sizes that were dragged a moment ago, where
+                // the floating windows are) goes to disk first, as on Cmd+Q. Unsaved text is
+                // not asked about: a script ends the app when it says so.
+                let _ = with_shell(cx, |shell, _, cx| shell.save_before_leaving(cx));
                 let _ = cx.update(|_, cx| cx.quit());
                 return;
             }
