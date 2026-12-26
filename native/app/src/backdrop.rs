@@ -57,7 +57,7 @@ pub fn piece(theme: &Theme) -> Div {
     // see-through it would show as a grey cast on everything the piece holds, so only a solid
     // piece throws one.
     if theme.shadow && theme.surface.a >= 0.99 {
-        piece = piece.shadow(shadow(theme.is_dark));
+        piece = piece.shadow(shadow(theme.is_dark, theme.gap));
     }
     piece
 }
@@ -71,14 +71,33 @@ pub fn inset(radius: f32) -> f32 {
 
 /// A soft shadow in two parts, as a thing a little above a table throws: a tight dark one
 /// right under it and a wide faint one around it. Darker on a dark window, where a faint
-/// shadow would not be seen at all.
-fn shadow(is_dark: bool) -> Vec<BoxShadow> {
+/// shadow would not be seen at all. The wide one never reaches further than the room between
+/// two pieces: a shadow that fell on the next piece would be painted over its edge.
+fn shadow(is_dark: bool, gap: f32) -> Vec<BoxShadow> {
     let black = gpui::black();
     let (near, far) = if is_dark { (0.5, 0.35) } else { (0.14, 0.1) };
+    let (down, blur, spread) = far_shadow(gap);
     vec![
         BoxShadow { color: black.opacity(near), offset: point(px(0.), px(1.)), blur_radius: px(2.), spread_radius: px(0.), inset: false },
-        BoxShadow { color: black.opacity(far), offset: point(px(0.), px(8.)), blur_radius: px(24.), spread_radius: px(-4.), inset: false },
+        BoxShadow { color: black.opacity(far), offset: point(px(0.), px(down)), blur_radius: px(blur), spread_radius: px(spread), inset: false },
     ]
+}
+
+/// The wide part of a piece's shadow for a given room between pieces: how far down it is
+/// moved, how much it is blurred, and how much it is drawn in. With plenty of room it is 8
+/// down and 24 blurred; with less it shrinks so that it ends before the next piece begins.
+fn far_shadow(gap: f32) -> (f32, f32, f32) {
+    let blur = (gap * 1.2).clamp(0.0, 24.0);
+    let down = (gap * 0.4).clamp(0.0, 8.0);
+    (down, blur, -blur / 6.0)
+}
+
+/// How far below a piece its wide shadow can still be seen: moved down, plus half the blur
+/// (a blur spreads half its width to each side), less what it is drawn in.
+#[cfg(test)]
+fn shadow_reach(gap: f32) -> f32 {
+    let (down, blur, spread) = far_shadow(gap);
+    down + blur / 2.0 + spread
 }
 
 /// One line or dot of a pattern: where it is in the window, how large, and whether it is one
@@ -207,6 +226,20 @@ mod tests {
         assert!(!dots.is_empty());
         // An area with no size has nothing in it.
         assert!(marks(&pattern(PatternKind::Grid, 10.0, 0), 0.0, 100.0).is_empty());
+    }
+
+    #[test]
+    fn a_shadow_ends_before_the_next_piece_begins() {
+        // With plenty of room: 8 down, 24 blurred.
+        assert_eq!(far_shadow(26.0), (8.0, 24.0, -4.0));
+        assert_eq!(far_shadow(40.0), (8.0, 24.0, -4.0));
+        // With any room at all it stays inside that room, downwards (where it reaches
+        // furthest) and so to the sides too.
+        for gap in [1.0_f32, 4.0, 8.0, 12.0, 16.0, 20.0, 26.0, 40.0] {
+            assert!(shadow_reach(gap) <= gap, "a gap of {gap} and a shadow that reaches {}", shadow_reach(gap));
+        }
+        // Without room there is no wide shadow at all.
+        assert_eq!(far_shadow(0.0), (0.0, 0.0, 0.0));
     }
 
     #[test]

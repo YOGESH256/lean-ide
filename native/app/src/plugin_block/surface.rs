@@ -235,7 +235,7 @@ fn colour(colour: Colour, theme: &Theme) -> Hsla {
         // The colour the block is filled with, solid also where the window is see-through:
         // it is asked for to cover what was drawn before.
         Tone::Background => theme.sheet,
-        Tone::Panel => theme.panel,
+        Tone::Panel => theme.panel_sheet,
         Tone::Rgb(r, g, b) => rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into(),
     };
     solid.opacity(colour.opacity)

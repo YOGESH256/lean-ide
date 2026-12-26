@@ -177,6 +177,8 @@ pub struct Look {
     /// A shadow under every group of blocks, as if it lay a little above the window.
     pub shadow: Option<bool>,
     /// How solid the blocks are over what is behind them, from 0 (clear: only the text) to 1.
+    /// Left out, they are clear when the template draws something behind them (a picture,
+    /// glass, a gradient, a pattern) and solid otherwise.
     pub block_opacity: Option<f32>,
     /// The blocks together are at most this wide, in pixels, and sit in the middle of the
     /// window: a page on a desk.
@@ -254,6 +256,8 @@ pub enum Headers {
     Always,
     /// Only where a group holds more than one block, so that there is something to choose.
     Tabs,
+    /// Never for a single block. A group of several still has it: it is the only way to
+    /// the blocks behind the one in front.
     Never,
 }
 

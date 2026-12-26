@@ -76,6 +76,9 @@ pub struct Theme {
     /// What the bars at the top and the bottom are filled with: the coat of a piece with a
     /// panel's coat on it.
     pub bar: Hsla,
+    /// The colour of panels as a solid colour, whatever shows through them: for a drawing
+    /// that fills something with it.
+    pub panel_sheet: Hsla,
     /// Two colours the window's background runs between, and the direction in degrees.
     pub gradient: Option<(Hsla, Hsla, f32)>,
     /// Lines or dots over the whole window, and their colour (how strongly they show is in
@@ -233,20 +236,34 @@ impl Theme {
         // picture, a gradient, a pattern, or a window of another colour than the blocks.
         // Then the blocks must not each lay a full coat of the background over it (two
         // near-solid coats would hide what is behind, and unevenly). Instead every group of
-        // blocks lays ONE coat, the `surface`, as solid as the template says; the blocks on
-        // it add nothing, and bars and panels add a thin coat of their own. Text stays solid.
+        // blocks lays ONE coat, the `surface`, as solid as the template says, and the blocks
+        // on it add nothing. Text stays solid.
         let pattern_behind = look.pattern.as_ref().is_some_and(|pattern| !pattern.front);
-        let layered = theme.see_through() || look.block_opacity.is_some() || look.gradient.is_some() || pattern_behind || named_window.is_some() || pieces;
+        // Whether the template draws something behind the blocks.
+        let drawn_behind = theme.see_through() || look.gradient.is_some() || pattern_behind;
+        let layered = drawn_behind || look.block_opacity.is_some() || named_window.is_some() || pieces;
+        theme.panel_sheet = theme.panel;
         if layered {
-            // With a picture or glass the blocks are clear unless told otherwise (that is
-            // what such a template looked like before there was a setting for it); with
-            // anything else behind them they are solid unless told otherwise.
-            let solid = look.block_opacity.unwrap_or(if theme.see_through() { 0.0 } else { 1.0 });
+            // What a template draws behind the blocks was put there to be seen: the blocks
+            // are clear unless it says otherwise. With only a window of another colour, or
+            // pieces, they are solid unless it says otherwise: that colour shows between and
+            // around them.
+            let solid = look.block_opacity.unwrap_or(if drawn_behind { 0.0 } else { 1.0 });
             theme.surface = theme.sheet.opacity(solid);
             theme.bg = theme.bg.opacity(0.0);
-            // A piece with round corners is of one material all over: a coat for a panel
-            // inside it would be a square patch that does not follow the corners.
-            theme.panel = theme.panel.opacity(if theme.radius > 0.0 { 0.0 } else { 0.35 });
+            // Panels (the file tree, the rows of tabs) are a shade of their own on that coat.
+            // On a solid coat they keep their colour. Where something shows through, a solid
+            // panel would hide it, so it thins to a light coat. And inside a see-through
+            // piece with round corners it is left out, because it would be a square patch
+            // inside the curve; unless the template names the colour, which is a wish for it.
+            let strength = if solid >= 1.0 {
+                1.0
+            } else if theme.radius > 0.0 && !look.colors.contains_key("panel") {
+                0.0
+            } else {
+                0.35
+            };
+            theme.panel = theme.panel.opacity(strength);
         }
         // A bar lies on the window itself, not on a piece: it lays the piece's coat and its
         // own in one.
@@ -331,6 +348,7 @@ impl Theme {
             sheet: rgb(0x151a22).into(),
             surface: gpui::transparent_black(),
             bar: rgb(0x10151c).into(),
+            panel_sheet: rgb(0x10151c).into(),
             gradient: None,
             pattern: None,
             gap: 0.0,
@@ -396,6 +414,7 @@ impl Theme {
             sheet: rgb(0xffffff).into(),
             surface: gpui::transparent_black(),
             bar: rgb(0xf7f9fc).into(),
+            panel_sheet: rgb(0xf7f9fc).into(),
             gradient: None,
             pattern: None,
             gap: 0.0,
@@ -627,13 +646,52 @@ mod tests {
         // Clear blocks over a gradient: only the thin coat of a panel.
         let clear = themed(&Look { gradient: Some(((0x17, 0x45, 0x8f), (0x0e, 0x2f, 0x6e))), block_opacity: Some(0.0), ..Look::default() });
         assert!((clear.bar.a - 0.35).abs() < 0.01);
-        // Solid pieces with round corners: a bar is of the same solid material.
-        let round = themed(&Look { gap: Some(10.0), ..Look::default() });
-        assert_eq!((round.panel.a, round.bar.a), (0.0, 1.0));
-        assert!((round.bar.l - round.sheet.l).abs() < 0.01);
+        // Solid pieces: a bar is the panel colour, solid, as built in.
+        let pieces = themed(&Look { gap: Some(10.0), ..Look::default() });
+        assert_eq!((pieces.panel.a, pieces.bar.a), (1.0, 1.0));
+        assert!((pieces.bar.l - pieces.panel_sheet.l).abs() < 0.01);
         // Two half-solid coats together are three quarters solid.
         let half = Hsla { h: 0.0, s: 0.0, l: 1.0, a: 0.5 };
         assert!((over(half, half).a - 0.75).abs() < 0.001);
         assert_eq!(over(gpui::transparent_black(), gpui::transparent_black()).a, 0.0);
+    }
+
+    #[test]
+    fn what_a_template_draws_behind_the_blocks_is_seen_without_asking_twice() {
+        // A gradient and nothing else: the blocks are clear, or it would be drawn for nobody.
+        let gradient = themed(&Look { gradient: Some(((0x17, 0x45, 0x8f), (0x0e, 0x2f, 0x6e))), ..Look::default() });
+        assert_eq!((gradient.surface.a, gradient.bg.a), (0.0, 0.0));
+        assert!(gradient.bar.a < 0.5);
+        // The same for a pattern behind the blocks.
+        let grid = config::Pattern { kind: config::PatternKind::Grid, size: 24.0, major: 0, color: None, opacity: 0.1, front: false };
+        assert_eq!(themed(&Look { pattern: Some(grid.clone()), ..Look::default() }).surface.a, 0.0);
+        // A pattern in front of everything is seen anyway: the blocks stay as built in.
+        let in_front = themed(&Look { pattern: Some(config::Pattern { front: true, ..grid }), ..Look::default() });
+        assert_eq!((in_front.surface.a, in_front.bg.a, in_front.panel.a), (0.0, 1.0, 1.0));
+        // What the template says wins.
+        assert_eq!(themed(&Look { gradient: Some(((0, 0, 0), (9, 9, 9))), block_opacity: Some(1.0), ..Look::default() }).surface.a, 1.0);
+        // A window of another colour is not something drawn behind: the blocks stay solid on
+        // it, and it shows between and around them.
+        assert_eq!(themed(&colours(&[("window", (0x23, 0x42, 0x3a))])).surface.a, 1.0);
+    }
+
+    #[test]
+    fn panels_keep_their_colour_on_solid_blocks_and_thin_out_where_something_shows_through() {
+        let red = ("panel", (0xff, 0x00, 0x00));
+        // Solid pieces with round corners: the panel colour as named, solid.
+        let solid = themed(&Look { gap: Some(10.0), ..colours(&[red]) });
+        assert_eq!(solid.panel, colour_of(0xff, 0, 0));
+        assert_eq!(solid.panel_sheet, colour_of(0xff, 0, 0));
+        // Over a picture with square corners: a thin coat, as before.
+        let picture = |look: &Look| Theme::from_look(look, WindowAppearance::Dark, Some(PathBuf::from("/x.png")));
+        assert!((picture(&Look::default()).panel.a - 0.35).abs() < 0.01);
+        // See-through pieces with round corners: no patch inside the curve…
+        let glass = Look { gap: Some(12.0), radius: Some(16.0), block_opacity: Some(0.5), ..Look::default() };
+        assert_eq!(picture(&glass).panel.a, 0.0);
+        // …unless the template names the colour, which is a wish for it.
+        let named = picture(&Look { colors: colours(&[red]).colors, ..glass });
+        assert!((named.panel.a - 0.35).abs() < 0.01);
+        // Whatever shows through, the solid colour is kept for what needs one.
+        assert_eq!((named.panel_sheet.a, named.panel_sheet), (1.0, colour_of(0xff, 0, 0)));
     }
 }
