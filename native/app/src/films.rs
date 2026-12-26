@@ -10,10 +10,11 @@
 
 use crate::backdrop;
 use film::{Frame, Player};
-use gpui::{AnyElement, App, Background, Bounds, Global, Pixels, Window, WindowId, canvas, fill, point, prelude::*, px, size};
+use gpui::{AnyElement, App, AsyncWindowContext, Background, Bounds, Global, Pixels, Window, WindowId, canvas, fill, point, prelude::*, px, size};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The films that are open. A film named in two places, or shown in two windows, is open once.
 #[derive(Default)]
@@ -23,6 +24,8 @@ pub struct Films {
     /// did not ask for less motion. While they do not, nobody asks for a frame, so nothing is
     /// decoded either.
     playing: Cell<bool>,
+    /// Whether one of the app's windows was being worked in at the last look.
+    worked_in: Cell<bool>,
     /// The films that already wait for their next frame, and in which window. A window is
     /// drawn for many reasons; this keeps one wait from becoming many.
     waiting: RefCell<HashSet<(WindowId, PathBuf)>>,
@@ -85,9 +88,12 @@ impl Films {
         (playing && !played) || appears
     }
 
-    /// Whether films play now (see `set_playing`).
-    pub fn are_playing(&self) -> bool {
-        self.playing.get()
+    /// Whether the person comes back to the app right now: a window is being `worked_in`, and
+    /// none was at the last look. (Not the same as films that begin to play: with less motion
+    /// asked for they never do, and every look would seem to be a coming back.)
+    pub fn comes_back(&self, worked_in: bool) -> bool {
+        let before = self.worked_in.replace(worked_in);
+        worked_in && !before
     }
 
     /// Why a film cannot be played; None when it can, or when that is not known yet.
@@ -110,6 +116,13 @@ impl Films {
     /// Whether another frame may still come from a film; never from one that is not open.
     fn has_more(&self, path: &Path) -> bool {
         self.open.get(path).is_some_and(|film| film.player.has_more())
+    }
+
+    /// What is to be done about a film whose frame `drawn` is on screen and whose frame `due`
+    /// is the one to show at the moment `now`.
+    fn what_next(&self, path: &Path, drawn: Option<u64>, due: Option<u64>, now: f64) -> Next {
+        let next_in = self.open.get(path).and_then(|film| film.player.next_in(now));
+        what_next(self.playing.get(), self.has_more(path), drawn, due, next_in)
     }
 
     /// The frame of a film to show at a moment of the clock, and its number.
@@ -153,27 +166,47 @@ pub fn layer(path: PathBuf, radius: f32, coat: Background) -> AnyElement {
     .into_any_element()
 }
 
-/// What is to be done about a film each time the display is about to show something new.
+/// What is to be done about a film that a window shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Next {
     /// Another frame is due than the one that was drawn: draw the window.
     Draw,
-    /// Another frame will come: look again the next time.
-    Wait,
+    /// Another frame will come: look again after this time.
+    Wait(Duration),
     /// Nothing will change by itself, so there is no need to look again. Whatever changes it
     /// (films begin to play, a film is opened) draws the window, and that begins anew.
     Stop,
 }
 
+/// How long to wait when a frame is on its way and nobody can say when it comes: the film is
+/// being opened, or the decoder is behind.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+/// From this long before a frame is due the film is looked at with every picture the display
+/// shows: about as long as an ordinary display shows one. Shorter than `LOOK_AGAIN`, so that
+/// a decoder that is behind is waited for asleep.
+const NEARLY_DUE: Duration = Duration::from_millis(17);
+
+/// The shortest wait. Never none at all: between two looks everything else has its turn.
+const SHORTEST_WAIT: Duration = Duration::from_millis(1);
+
+/// The longest wait, for a film whose frames are far apart. A film that is not looked at for
+/// longer than `film::LONGEST_STEP` is taken to have been standing still, and would play too
+/// slowly.
+const LONGEST_WAIT: Duration = Duration::from_millis(150);
+
 /// Decides it from the number of the frame that was `drawn` last, the number that is `due`
-/// now (each None while there is no frame), and whether the film has more frames to come.
-fn what_next(playing: bool, has_more: bool, drawn: Option<u64>, due: Option<u64>) -> Next {
+/// now (each None while there is no frame), whether the film has more frames to come, and in
+/// how many seconds the next one is due (None when that is not known).
+fn what_next(playing: bool, has_more: bool, drawn: Option<u64>, due: Option<u64>, next_in: Option<f64>) -> Next {
     if !playing {
         Next::Stop
     } else if due != drawn {
         Next::Draw
     } else if has_more {
-        Next::Wait
+        let longest = LONGEST_WAIT.as_secs_f64();
+        let known = next_in.and_then(|seconds| Duration::try_from_secs_f64(seconds.min(longest)).ok());
+        Next::Wait(known.unwrap_or(LOOK_AGAIN).max(SHORTEST_WAIT))
     } else {
         Next::Stop
     }
@@ -181,27 +214,53 @@ fn what_next(playing: bool, has_more: bool, drawn: Option<u64>, due: Option<u64>
 
 /// Has the window drawn again as soon as the film has another frame than the one that was
 /// `drawn`. Nothing happens for a film that stands still or has no more frames.
+///
+/// The wait has two parts. First a task sleeps until shortly before the frame is due; then
+/// the film is looked at with each picture the display shows, so that its frame appears with
+/// the first one after it is due.
+///
+/// The sleep comes first after EVERY drawing, and that matters. macOS runs what is asked for
+/// a display picture before everything else. When drawing the window takes longer than a frame
+/// of the film, the next frame is due as soon as one is drawn; asked for with the display's
+/// pictures alone, the window would be drawn without a pause, and no task, timer or script of
+/// the app would have its turn any more. A task waits in line like all others: on a slow
+/// machine the film loses pictures and the app goes on working.
 fn draw_again_when_due(path: PathBuf, drawn: Option<u64>, window: &Window, cx: &App) {
     let films = cx.global::<Films>();
     let place = (window.window_handle().window_id(), path);
-    let will_change = what_next(films.playing.get(), films.has_more(&place.1), drawn, drawn) == Next::Wait;
-    if will_change && films.waiting.borrow_mut().insert(place.clone()) {
-        wait_for_another(place, drawn, window);
+    let next = films.what_next(&place.1, drawn, drawn, backdrop::seconds(cx));
+    if let Next::Wait(pause) = next
+        && films.waiting.borrow_mut().insert(place.clone())
+    {
+        sleep_until_nearly_due(place, drawn, pause, window, cx);
     }
 }
 
-/// Looks at a film each time the display is about to show something new, until another frame
-/// is due. So the window is drawn as often as the film has frames, not as often as the
-/// display could show them.
+/// The first part of a wait: lets a task sleep until shortly before the frame is due.
+fn sleep_until_nearly_due(place: (WindowId, PathBuf), drawn: Option<u64>, pause: Duration, window: &Window, cx: &App) {
+    let sleep = pause.saturating_sub(NEARLY_DUE).max(SHORTEST_WAIT);
+    let waiting = async move |cx: &mut AsyncWindowContext| {
+        cx.background_executor().timer(sleep).await;
+        // An error here means that the window is gone: nothing left to draw.
+        let _ = cx.update(|window, _| look_with_the_display(place, drawn, window));
+    };
+    window.spawn(cx, waiting).detach();
+}
+
+/// The second part of a wait: looks at the film when the display shows its next picture, and
+/// has the window drawn when another frame is due.
 ///
 /// The window as a whole is drawn then, not the part the film was drawn in: when another kit
-/// takes the window in the meantime, that part is gone, and the new one shows the film.
-fn wait_for_another(place: (WindowId, PathBuf), drawn: Option<u64>, window: &Window) {
+/// takes the window in the meantime, that part is gone, and the new one shows the film. A
+/// window that cannot be seen gets no pictures of the display; the wait then simply lasts
+/// until it can be seen again, and nothing runs until then.
+fn look_with_the_display(place: (WindowId, PathBuf), drawn: Option<u64>, window: &Window) {
     window.on_next_frame(move |window, cx| {
-        let films = cx.global::<Films>();
-        let due = films.look(&place.1, backdrop::seconds(cx)).map(|(number, _)| number);
-        match what_next(films.playing.get(), films.has_more(&place.1), drawn, due) {
-            Next::Wait => wait_for_another(place, drawn, window),
+        let (films, now) = (cx.global::<Films>(), backdrop::seconds(cx));
+        let due = films.look(&place.1, now).map(|(number, _)| number);
+        match films.what_next(&place.1, drawn, due, now) {
+            Next::Wait(pause) if pause <= NEARLY_DUE => look_with_the_display(place, drawn, window),
+            Next::Wait(pause) => sleep_until_nearly_due(place, drawn, pause, window, cx),
             Next::Draw => {
                 films.waiting.borrow_mut().remove(&place);
                 window.refresh();
@@ -282,7 +341,7 @@ fn rows(width: f32, height: f32, radius: f32, scale: f32) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     #[test]
     fn without_round_corners_a_film_is_one_rectangle() {
@@ -387,21 +446,78 @@ mod tests {
 
     #[test]
     fn a_window_waits_only_for_a_film_that_will_change() {
-        // An ordinary film: wait while its frame is the one that was drawn, then draw.
-        assert_eq!(what_next(true, true, Some(4), Some(4)), Next::Wait);
-        assert_eq!(what_next(true, true, Some(4), Some(5)), Next::Draw);
-        // One that is being opened: wait for its first frame.
-        assert_eq!(what_next(true, true, None, None), Next::Wait);
-        assert_eq!(what_next(true, true, None, Some(1)), Next::Draw);
+        let wait = |millis| Next::Wait(Duration::from_millis(millis));
+        // An ordinary film: wait until its next frame is due, then draw.
+        assert_eq!(what_next(true, true, Some(4), Some(4), Some(0.025)), wait(25));
+        assert_eq!(what_next(true, true, Some(4), Some(5), Some(0.025)), Next::Draw);
+        // One that is being opened, or whose decoder is behind: look again soon.
+        assert_eq!(what_next(true, true, None, None, None), Next::Wait(LOOK_AGAIN));
+        assert_eq!(what_next(true, true, None, Some(1), None), Next::Draw);
         // The last frame of a film that ended or failed is still drawn; then it is over.
-        assert_eq!(what_next(true, false, Some(4), Some(5)), Next::Draw);
-        assert_eq!(what_next(true, false, Some(5), Some(5)), Next::Stop);
+        assert_eq!(what_next(true, false, Some(4), Some(5), None), Next::Draw);
+        assert_eq!(what_next(true, false, Some(5), Some(5), None), Next::Stop);
         // One that cannot be played, or is not open any more.
-        assert_eq!(what_next(true, false, None, None), Next::Stop);
+        assert_eq!(what_next(true, false, None, None, None), Next::Stop);
         // It was opened anew (its file changed): the old frame is not left standing.
-        assert_eq!(what_next(true, true, Some(5), None), Next::Draw);
+        assert_eq!(what_next(true, true, Some(5), None, None), Next::Draw);
         // Nothing plays.
-        assert_eq!(what_next(false, true, Some(4), Some(5)), Next::Stop);
+        assert_eq!(what_next(false, true, Some(4), Some(5), Some(0.025)), Next::Stop);
+    }
+
+    #[test]
+    fn between_two_looks_at_a_film_there_is_always_time_for_something_else() {
+        // The next frame is late already, as on a machine that draws slowly.
+        for next_in in [Some(0.0), Some(1e-9), Some(-1.0), Some(f64::NAN)] {
+            let Next::Wait(pause) = what_next(true, true, Some(4), Some(4), next_in) else { panic!("{next_in:?}") };
+            assert!(pause >= SHORTEST_WAIT, "{next_in:?}: {pause:?}");
+        }
+        // A frame that is far away: the film is looked at in between, or it would count as one
+        // that stood still. With room for a timer that comes late.
+        assert_eq!(what_next(true, true, Some(4), Some(4), Some(1e30)), Next::Wait(LONGEST_WAIT));
+        assert!(LONGEST_WAIT.as_secs_f64() * 1.5 < film::LONGEST_STEP);
+    }
+
+    #[test]
+    fn coming_back_to_the_app_happens_once() {
+        let films = Films::default();
+        films.comes_back(true);
+        assert!(!films.comes_back(true) && !films.comes_back(false));
+        assert!(films.comes_back(true));
+        // Also when nothing plays because the person asked for less motion.
+        films.set_playing(false);
+        assert!(!films.comes_back(true));
+    }
+
+    /// Plays the small film the way a window does, with a look when `what_next` says so, until
+    /// so many frames were drawn. Returns their numbers.
+    #[cfg(target_os = "macos")]
+    fn draw_frames(films: &Films, count: usize) -> Vec<u64> {
+        let (start, mut drawn) = (Instant::now(), Vec::new());
+        while drawn.len() < count {
+            assert!(start.elapsed() < Duration::from_secs(10), "waited too long: only {drawn:?} was drawn");
+            let now = start.elapsed().as_secs_f64();
+            let due = films.look(&small_film(), now).map(|(number, _)| number);
+            match films.what_next(&small_film(), drawn.last().copied(), due, now) {
+                Next::Draw => drawn.extend(due),
+                Next::Wait(pause) => std::thread::sleep(pause),
+                Next::Stop => panic!("the film stopped after {drawn:?}"),
+            }
+        }
+        drawn
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_film_that_was_closed_is_drawn_again_when_it_is_opened_again() {
+        let mut films = Films::default();
+        films.set_playing(true);
+        for _ in 0..3 {
+            films.keep(&HashSet::from([small_film()]));
+            assert_eq!(draw_frames(&films, 3).first(), Some(&1));
+            // A look without the film, and nothing is left to wait for.
+            films.keep(&HashSet::new());
+            assert_eq!(films.what_next(&small_film(), None, None, 0.0), Next::Stop);
+        }
     }
 
     #[test]
