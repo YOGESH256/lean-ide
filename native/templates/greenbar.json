@@ -1,0 +1,16 @@
+{
+  "name": "Greenbar",
+  "look": {
+    "theme": "light", "font": "Courier", "size": 13.5, "line_height": 1.45, "ui_font": "Courier", "ui_size": 12,
+    "max_width": 920, "gap": 26, "radius": 3, "border": 0, "shadow": true,
+    "headers": "never", "title_bar": false, "status_bar": false, "tabs": "plain",
+    "bands": 3, "margin": 44, "cursor": "block", "current_line": false,
+    "accent": "#2f7d4f",
+    "colors": {
+      "window": "#2f3640", "background": "#fcfcf7", "band": "#d9ecd5", "text": "#1b2530", "selection": "#fff1a1",
+      "keyword": "#0f3d8a", "string": "#8a3a12", "comment": "#6d8271", "number": "#8a1c3a",
+      "definition": "#101418", "call": "#1b2530", "builtin": "#0f3d8a"
+    }
+  },
+  "layout": { "tabs": ["editor"] }
+}
