@@ -30,13 +30,14 @@ use crate::run::{self, Lookup};
 use crate::sidebar::Sidebar;
 use crate::terminal::TerminalArea;
 use crate::theme::Theme;
-use crate::{Quit, backdrop};
+use crate::{Quit, backdrop, films};
 use config::{Choice, DEFAULT_FILE, Headers, TabStyle, Template};
 use dock::{Axis, Kind, Node, Side};
 use gpui::{
-    AnyElement, Context, DragMoveEvent, EmptyView, Entity, FocusHandle, PromptButton, PromptLevel, Focusable, FontWeight, ImgResourceLoader, Resource, SharedString, Subscription, Window,
+    AnyElement, App, Context, DragMoveEvent, EmptyView, Entity, FocusHandle, PromptButton, PromptLevel, Focusable, FontWeight, ImgResourceLoader, Resource, SharedString, Subscription, Window,
     WindowBackgroundAppearance, deferred, div, prelude::*, px, relative,
 };
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -430,7 +431,15 @@ impl Shell {
                 let alive = shell.update_in(cx, |shell, window, cx| {
                     let theme = cx.global::<Theme>();
                     let moves = theme.motion.is_some() || theme.pet.is_some();
-                    if moves && (window.is_window_active() || shell.floats.any_active(cx)) {
+                    let films = cx.global::<films::Films>().any();
+                    if !moves && !films {
+                        return;
+                    }
+                    let worked_in = window.is_window_active() || shell.floats.any_active(cx);
+                    // A film draws its own frames once it plays (see `films.rs`). Here it is
+                    // only told whether to play, and drawn when it starts to.
+                    let film_starts = cx.global::<films::Films>().set_playing(worked_in && !cx.reduce_motion());
+                    if film_starts || (moves && worked_in) {
                         cx.refresh_windows();
                     }
                 });
@@ -484,14 +493,14 @@ impl Shell {
         if let Some(dir) = &self.templates_dir {
             let _ = config::bring_files(dir, &self.template_file);
         }
-        let (picture, mut problems) = match self.picture() {
+        let (picture, mut problems) = match self.picture(cx) {
             Some(Ok(path)) => (Some(path), Vec::new()),
             Some(Err(why)) => (None, vec![why]),
             None => (None, Vec::new()),
         };
         // The pictures of single blocks: the same rules, and the same place to say what is
         // wrong with one.
-        let (block_pictures, block_problems) = self.block_pictures();
+        let (block_pictures, block_problems) = self.block_pictures(cx);
         problems.extend(block_problems);
         let problem = (!problems.is_empty()).then(|| format!("Template: {}", problems.join("; ")));
         // What the status bar said about the picture last time may no longer be true: it is
@@ -531,6 +540,12 @@ impl Shell {
             .map(|path| (stamp_of(&path), path))
             .map(|(stamp, path)| (path, stamp))
             .collect();
+        // The films among them that are there are opened (those that are open already play on),
+        // and the films of the look before are closed.
+        let window_picture = self.picture_file.iter().map(|path| (path, &self.picture_stamp));
+        let there = window_picture.chain(self.block_picture_stamps.iter().map(|(path, stamp)| (path, stamp))).filter(|(_, stamp)| stamp.is_some());
+        let named: HashSet<PathBuf> = there.map(|(path, _)| path.clone()).filter(|path| config::is_film(path)).collect();
+        cx.global_mut::<films::Films>().keep(&named);
 
         let mut theme = Theme::from_look(&self.template.look, window.appearance(), picture);
         theme.block_pictures = block_pictures;
@@ -579,16 +594,16 @@ impl Shell {
 
     /// The template's picture as a file that can be shown, or the reason it cannot be. None
     /// when the template names no picture.
-    fn picture(&self) -> Option<Result<PathBuf, String>> {
-        self.picture_named(self.template.look.image.as_deref()?)
+    fn picture(&self, cx: &App) -> Option<Result<PathBuf, String>> {
+        self.picture_named(self.template.look.image.as_deref()?, cx)
     }
 
     /// The pictures that single blocks have behind them, as files that can be shown, by the
     /// block's name; and what is wrong with those that cannot be.
-    fn block_pictures(&self) -> (std::collections::BTreeMap<String, (PathBuf, f32)>, Vec<String>) {
+    fn block_pictures(&self, cx: &App) -> (std::collections::BTreeMap<String, (PathBuf, f32)>, Vec<String>) {
         let (mut pictures, mut problems) = (std::collections::BTreeMap::new(), Vec::new());
         for (block, look) in &self.template.look.blocks {
-            match look.image.as_deref().and_then(|written| self.picture_named(written)) {
+            match look.image.as_deref().and_then(|written| self.picture_named(written, cx)) {
                 Some(Ok(path)) => {
                     pictures.insert(block.clone(), (path, look.image_opacity.unwrap_or(1.0)));
                 }
@@ -600,17 +615,26 @@ impl Shell {
     }
 
     /// A picture named in the template as a file that can be shown, or the reason it cannot.
-    fn picture_named(&self, written: &str) -> Option<Result<PathBuf, String>> {
+    /// Whether a film can be played is only known a moment after it was opened: until then it
+    /// counts as one that can, and `look_at_templates` looks again.
+    fn picture_named(&self, written: &str, cx: &App) -> Option<Result<PathBuf, String>> {
         let path = match config::picture_path(written, self.templates_dir.as_deref(), config::home_dir().as_deref()) {
             Ok(path) => path,
             Err(why) => return Some(Err(why)),
         };
-        Some(match std::fs::metadata(&path) {
-            Err(_) => Err(format!("picture {} not found", path.display())),
-            Ok(meta) if !meta.is_file() => Err(format!("picture {} is not a file", path.display())),
-            Ok(meta) if meta.len() > config::PICTURE_LIMIT => Err(format!("picture {} is too large (more than {} MB)", path.display(), config::PICTURE_LIMIT / (1024 * 1024))),
-            Ok(_) => Ok(path),
-        })
+        let what = if config::is_film(&path) { "film" } else { "picture" };
+        let meta = match std::fs::metadata(&path) {
+            Err(_) => return Some(Err(format!("{what} {} not found", path.display()))),
+            Ok(meta) if !meta.is_file() => return Some(Err(format!("{what} {} is not a file", path.display()))),
+            Ok(meta) => meta,
+        };
+        if let Some(limit) = config::picture_limit(&path).filter(|limit| meta.len() > *limit) {
+            return Some(Err(format!("{what} {} is too large (more than {} MB)", path.display(), limit / (1024 * 1024))));
+        }
+        if let Some(why) = cx.global::<films::Films>().problem(&path) {
+            return Some(Err(format!("{what} {} cannot be played: {why}", path.display())));
+        }
+        Some(Ok(path))
     }
 
     /// Follows the picture's file while the app runs: one that is put there later, replaced by
@@ -624,8 +648,9 @@ impl Shell {
             return;
         }
         // The toolkit keeps every picture it has read, by its path. That copy has to go, or
-        // the old picture would stay on screen.
+        // the old picture would stay on screen. A film is closed, and opened again below.
         for path in changed {
+            cx.global_mut::<films::Films>().close(&path);
             cx.remove_asset::<ImgResourceLoader>(&Resource::from(path));
         }
         self.apply_look(window, cx);
@@ -641,6 +666,12 @@ impl Shell {
             self.save_what_waits(cx);
         }
         self.follow_picture(window, cx);
+        // A film that turned out not to be playable is taken out of the look, and said.
+        if cx.global::<films::Films>().new_problem() {
+            self.apply_look(window, cx);
+        }
+        // The person may switch "Reduce motion" on or off while the app runs.
+        cx.set_reduce_motion(films::wants_less_motion());
         self.refresh_choices(cx);
     }
 

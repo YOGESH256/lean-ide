@@ -376,6 +376,21 @@ pub const COLOR_NAMES: &[&str] = &[
 /// not be able to point it at a file of any size.
 pub const PICTURE_LIMIT: u64 = 40 * 1024 * 1024;
 
+/// Whether a file that a template names as a picture is a film: a video file, by its ending
+/// (written in small or capital letters). A film is played from the disk a few frames at a
+/// time, where a picture is read into memory whole.
+pub fn is_film(path: &Path) -> bool {
+    let ending = path.extension().and_then(|ending| ending.to_str()).unwrap_or_default();
+    ["mp4", "mov", "m4v"].iter().any(|film| ending.eq_ignore_ascii_case(film))
+}
+
+/// How many bytes a picture's file may have; None when it may be of any size. Only what is
+/// read into memory whole has a limit. A film is not: however long it is, only a few of its
+/// frames are in memory, and a large one is made smaller while it is decoded.
+pub fn picture_limit(path: &Path) -> Option<u64> {
+    (!is_film(path)).then_some(PICTURE_LIMIT)
+}
+
 /// Where a picture named in a template is on disk, or why that cannot be said. `~/x` is in the
 /// home folder and a path from the root is taken as it is. Anything else is looked up next to
 /// the template file, so that a template and its picture can be handed on together. Such a
@@ -1371,6 +1386,18 @@ mod tests {
         // Without a home folder or a templates folder there is nowhere to look.
         assert_eq!(picture_path("~/a.png", Some(templates), None).unwrap_err(), "picture ~/a.png: there is no home folder");
         assert_eq!(picture_path("a.png", None, Some(home)).unwrap_err(), "picture a.png: there is no templates folder to look in");
+    }
+
+    #[test]
+    fn a_film_is_known_by_its_ending_and_may_be_of_any_size() {
+        for film in ["waves.mp4", "a/b/rain.mov", "/x/CLIP.MOV", "one.two.M4v"] {
+            assert!(is_film(Path::new(film)), "{film}");
+            assert_eq!(picture_limit(Path::new(film)), None);
+        }
+        for picture in ["forest.jpg", "rain.webp", "rain.gif", "mp4", ".mp4", "waves.mp4.png", "waves.webm", ""] {
+            assert!(!is_film(Path::new(picture)), "{picture}");
+            assert_eq!(picture_limit(Path::new(picture)), Some(PICTURE_LIMIT));
+        }
     }
 
     #[test]

@@ -328,6 +328,17 @@ impl Theme {
         self.glass || self.image.is_some()
     }
 
+    /// What is behind the piece of a block, as one solid colour: the piece's coat with the
+    /// window's colour under it. (Nothing a template draws over the window counts here.)
+    pub fn under_block(&self) -> Hsla {
+        over(self.surface, self.under_window_picture())
+    }
+
+    /// The window's own colour, solid also when the window is glass.
+    pub fn under_window_picture(&self) -> Hsla {
+        Hsla { a: 1.0, ..self.window }
+    }
+
     /// n steps on the 4px grid, in pixels.
     pub fn space(&self, n: f32) -> f32 {
         self.grid * n
