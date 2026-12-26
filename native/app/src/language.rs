@@ -11,7 +11,7 @@
 use crate::editor::Diagnostic;
 use config::Packs;
 use gpui::{Context, EventEmitter, Task};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -60,6 +60,10 @@ pub struct Language {
     /// with that server until it is closed there, also when the packs are read again and now
     /// name another: the other server was never told of the file.
     on_server: HashMap<PathBuf, String>,
+    /// Files that were taken off a server because their pack now names another (or none),
+    /// with that server. What it still says about such a file is not shown: it may have been
+    /// on its way already, and nobody would ever take it back.
+    left: HashSet<(PathBuf, String)>,
     /// Changed files whose new text has not been sent yet, with the time of the last edit.
     pending: HashMap<PathBuf, (String, Instant)>,
     /// Files opened before it was settled where programs are looked for (the user's shell is
@@ -86,6 +90,10 @@ impl Language {
         self.packs = packs;
         let moved = moved(&self.on_server, |path| self.server_key(path));
         for path in &moved {
+            // What the old server still says about the file from now on is not for the screen.
+            if let Some(server) = self.on_server.get(path) {
+                self.left.insert((path.clone(), server.clone()));
+            }
             self.closed(path);
         }
         moved
@@ -111,7 +119,12 @@ impl Language {
             let alive = this.update(cx, |this, cx| {
                 while let Ok((server, event)) = rx.try_recv() {
                     match event {
-                        lsp::Event::Diagnostics { path, items } => cx.emit(LanguageEvent::Diagnostics { path, items }),
+                        // Findings count only from the server the file is on now (see `takes_findings`).
+                        lsp::Event::Diagnostics { path, items } => {
+                            if takes_findings(&this.on_server, &this.left, &path, &server) {
+                                cx.emit(LanguageEvent::Diagnostics { path, items });
+                            }
+                        }
                         lsp::Event::Outline { id, symbols } => cx.emit(LanguageEvent::Outline { id, symbols }),
                         lsp::Event::Help { id, parts } => cx.emit(LanguageEvent::Help { id, parts }),
                         // A server that is gone is said to be gone, not "running", and is not
@@ -140,7 +153,7 @@ impl Language {
                 break;
             }
         });
-        Self { root, packs, servers: HashMap::new(), on_server: HashMap::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: poll }
+        Self { root, packs, servers: HashMap::new(), on_server: HashMap::new(), left: HashSet::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: poll }
     }
 
     /// One short line for the status bar: "<server> running", "<server> not found", or
@@ -161,6 +174,8 @@ impl Language {
         let Some(key) = self.server_key(path) else { return };
         if let Some(client) = self.servers.get_mut(&key).and_then(Option::as_mut) {
             client.open(path, text, &id);
+            // Back on this server: what it says about the file counts again.
+            self.left.remove(&(path.to_path_buf(), key.clone()));
             self.on_server.insert(path.to_path_buf(), key);
             self.pending.remove(path);
         }
@@ -278,6 +293,15 @@ impl Language {
     }
 }
 
+/// Whether findings that `server` reports for `path` are shown. Not when the file is open on
+/// another server, and not when it was taken off this one after a pack change: such findings
+/// were on their way already, or are the old server's last words, and would otherwise show
+/// again after the screen was cleared (or wipe what the new server found).
+fn takes_findings(on_server: &HashMap<PathBuf, String>, left: &HashSet<(PathBuf, String)>, path: &Path, server: &str) -> bool {
+    let on_another = on_server.get(path).is_some_and(|key| key != server);
+    !on_another && !left.contains(&(path.to_path_buf(), server.to_string()))
+}
+
 /// The open files that are on another server than the one their pack names now (`key_now`),
 /// or whose pack names none any more: after the packs were read again, these have to leave
 /// the server they were opened on.
@@ -315,7 +339,7 @@ mod tests {
     /// The connection to the servers without a window, and with no server running yet.
     fn alone() -> Language {
         let (events, _) = mpsc::channel();
-        Language { root: PathBuf::from("/"), packs: Packs::load_from(&[]).0, servers: HashMap::new(), on_server: HashMap::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: Task::ready(()) }
+        Language { root: PathBuf::from("/"), packs: Packs::load_from(&[]).0, servers: HashMap::new(), on_server: HashMap::new(), left: HashSet::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: Task::ready(()) }
     }
 
     #[test]
@@ -331,6 +355,37 @@ mod tests {
         // The Python pack now names another helper; the TypeScript one names none any more.
         let now = |path: &Path| path.extension().is_some_and(|e| e == "py").then(|| "pylsp".to_string());
         assert_eq!(moved(&on_server, now), [PathBuf::from("/p/a.py"), PathBuf::from("/p/b.py"), PathBuf::from("/p/c.ts")]);
+    }
+
+    #[test]
+    fn findings_count_only_from_the_helper_a_file_is_on() {
+        let (file, other) = (Path::new("/p/a.py"), Path::new("/p/lib.py"));
+        let mut on_server = HashMap::new();
+        let mut left = HashSet::new();
+        on_server.insert(file.to_path_buf(), "pyright".to_string());
+        // From its own server: shown. From another: not.
+        assert!(takes_findings(&on_server, &left, file, "pyright"));
+        assert!(!takes_findings(&on_server, &left, file, "pylsp"));
+        // A file that is not open (a server may report on files it read by itself): shown.
+        assert!(takes_findings(&on_server, &left, other, "pyright"));
+        // The pack now names no server: the file was taken off pyright, whose last words
+        // about it are not shown, while another file of the same server is not touched.
+        on_server.remove(file);
+        left.insert((file.to_path_buf(), "pyright".to_string()));
+        assert!(!takes_findings(&on_server, &left, file, "pyright"));
+        assert!(takes_findings(&on_server, &left, other, "pyright"));
+    }
+
+    #[test]
+    fn a_file_taken_off_a_helper_is_remembered_until_it_is_back_on_it() {
+        let mut language = alone();
+        let file = Path::new("/p/a.sql");
+        // Open on a helper that no pack names (as after a pack lost its `server` line).
+        language.servers.insert("sqls".into(), None);
+        language.on_server.insert(file.to_path_buf(), "sqls".into());
+        assert_eq!(language.set_packs(Packs::load_from(&[]).0), [file.to_path_buf()]);
+        assert!(language.left.contains(&(file.to_path_buf(), "sqls".to_string())));
+        assert!(!language.on_server.contains_key(file));
     }
 
     #[test]

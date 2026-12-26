@@ -514,30 +514,13 @@ impl Shell {
         problems.extend(block_problems);
         let problem = (!problems.is_empty()).then(|| format!("Template: {}", problems.join("; ")));
         // What the status bar said about the picture last time may no longer be true: it is
-        // taken out, and said again below if it still holds.
-        if let Some(old) = self.picture_problem.take() {
-            match self.message.as_ref().map(|message| message.text.clone()) {
-                Some(text) if text == old => self.message = None,
-                Some(text) => {
-                    if let (Some(rest), Some(message)) = (text.strip_suffix(&format!("; {old}")), self.message.as_mut()) {
-                        message.text = rest.to_string();
-                    }
-                }
-                None => {}
-            }
-        }
-        if let Some(problem) = problem {
-            // Added to what the status bar says already (skipped settings), never dropped.
-            match self.message.as_mut() {
-                Some(message) if message.text.contains(&problem) => {}
-                Some(message) => {
-                    message.text = format!("{}; {problem}", message.text);
-                    message.is_error = true;
-                }
-                None => self.message = Some(Message { text: problem.clone(), is_error: true }),
-            }
-            self.picture_problem = Some(problem);
-        }
+        // taken out of the message, wherever it stands in it, and what holds now is added.
+        // Whatever else the message says (skipped settings, a pack with a mistake) stays.
+        let old = self.picture_problem.take();
+        let was_error = self.message.as_ref().is_some_and(|message| message.is_error);
+        let text = with_problem_swapped(self.message.as_ref().map(|message| message.text.as_str()), old.as_deref(), problem.as_deref());
+        self.message = text.map(|text| Message { text, is_error: was_error || problem.is_some() });
+        self.picture_problem = problem;
         // Remembered, so that a picture that appears, changes or goes away later is noticed.
         self.picture_file = self.template.look.image.as_deref().and_then(|written| config::picture_path(written, self.templates_dir.as_deref(), config::home_dir().as_deref()).ok());
         self.picture_stamp = self.picture_file.as_deref().and_then(stamp_of);
