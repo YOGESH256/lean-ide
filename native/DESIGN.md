@@ -596,7 +596,7 @@ A crashing or slow plugin cannot freeze the window: it is a separate program.
 | outline (the functions and classes of the file in front) | built: see "The Outline block" below |
 | problems (every mistake the language helpers found) | built: see "The Problems block" below |
 | minimap (the whole file in front, small) | built: see "The Minimap block" below |
-| preview (the file in front as it will look) | not built yet: an empty shell with its name |
+| preview (the file in front as it will look) | built: see "The Preview block" below |
 | docs (help for whatever the cursor is on) | built: see "The Docs block" below |
 | history (the past of the file in front) | built: see "The History block" below |
 | notes (a scratchpad that belongs to the project) | built: see "The Notes block" below |
@@ -832,7 +832,34 @@ like any other and can sit on either side, or in a window of its own.
 
 #### The Preview block (`preview`)
 
-Not built yet.
+The file in front as it will look, drawn natively; there is no browser in it. It shows the text
+in the editor, saved or not, a fifth of a second after the last key. The text is read in the
+background, and only while the block is on screen.
+
+- **Markdown** (`.md`, `.markdown`): headings, paragraphs, bold, italic, struck through, code in
+  a line, links, lists (bullets, numbers, tasks) nested by their indent, quotes, code between
+  fences or indented, a line across the page, tables, and pictures that are files beside the
+  Markdown file. Facts at the top of a file (between two `---`) are shown as code. Whatever is
+  half typed or not known stays as plain text; no line is left out.
+- A click on a link opens it in the system's browser, but only an `http`, `https` or `mailto`
+  address: a file can come from anywhere, and other addresses can start programs. Nothing is ever
+  fetched from the internet: for a picture there, its words are shown.
+- **Pictures** (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`, `.bmp`): the file on disk, as
+  large as it is or as the block allows, with its size in pixels. The editor cannot open most of
+  them. So the block also listens for the note that asks for a file to be opened, and shows the
+  picture until something changes in the editor.
+- **JSON** (`.json`): a tree. A click folds an object or array, and it stays folded while the
+  file is edited elsewhere. Names keep their order and numbers their digits. When the text is not
+  valid, a line says what is wrong and where, above the last tree that was valid.
+- **Tables** (`.csv`, `.tsv`): the first row as headings, columns as wide as they need up to a
+  limit, columns of numbers set to the right. The first 2,000 rows are shown.
+- Only what is in view is drawn, so a long file scrolls like a short one.
+- Reading the formats is in a crate without screen code (`crates/preview`), written here: no
+  library was added for it.
+- Not built: HTML inside Markdown, footnotes, links by reference (`[text][name]`), links to
+  another file or heading, colours in code blocks, selecting and copying text, scrolling along
+  with the editor, a table with semicolons between its fields, and a picture chosen with
+  "Open…" in the File menu (the editor refuses it without a note to other blocks).
 
 #### The Docs block (`docs`)
 
