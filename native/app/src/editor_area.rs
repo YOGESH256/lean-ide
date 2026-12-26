@@ -135,8 +135,21 @@ impl EditorArea {
             tab.editor.update(cx, |editor, cx| editor.packs_changed(cx));
         }
         let packs = cx.try_global::<PackStore>().map(|store| store.0.clone()).unwrap_or_default();
-        if let Some(language) = &self.language {
-            language.update(cx, |language, _| language.set_packs(packs));
+        let Some(language) = self.language.clone() else { return cx.notify() };
+        // Files whose pack now names another helper have left the old one. What that one
+        // found in them is taken off the screen: nobody will ever take it back.
+        let moved = language.update(cx, |language, _| language.set_packs(packs));
+        // Then every open file that should be on a helper and is on none is opened on it: the
+        // files that moved, and files whose language only now has a helper.
+        for tab in &self.tabs {
+            let Some(path) = tab.editor.read(cx).path.clone() else { continue };
+            if moved.contains(&path) {
+                tab.editor.update(cx, |editor, cx| editor.set_diagnostics(Vec::new(), cx));
+            }
+            if language.read(cx).wants_opening(&path) {
+                let text = tab.editor.read(cx).buffer.text();
+                language.update(cx, |language, _| language.opened(&path, &text));
+            }
         }
         cx.notify();
     }
