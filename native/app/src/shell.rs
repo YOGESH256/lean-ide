@@ -415,9 +415,7 @@ impl Shell {
         })
         .detach();
         // Demo mode: the app plays the script named in its environment (see `demo.rs`).
-        if let Some(steps) = crate::demo::script_from_env() {
-            cx.spawn_in(window, async move |shell, cx| crate::demo::play(steps, shell, cx).await).detach();
-        }
+        crate::demo::start_once(window, cx);
 
         // What moves over the window is drawn anew about thirty times a second, for as long as
         // the look has something that moves and one of the app's windows is the one being
@@ -647,6 +645,13 @@ impl Shell {
     /// The folder that is open in the window, if one is.
     pub fn project(&self) -> Option<&std::path::Path> {
         self.root.as_deref()
+    }
+
+    /// What must be on disk before the app is gone: where the floating windows are, and a
+    /// change to the template that was still waiting to be written.
+    pub fn save_before_leaving(&mut self, cx: &mut Context<Self>) {
+        self.save_float_places(cx);
+        self.save_what_waits(cx);
     }
 
     /// Writes the template's file now if a change is waiting to be written: sizes that were
@@ -1325,10 +1330,7 @@ impl Shell {
             self.show(QUIT_HINT, false, cx);
             return false;
         }
-        // Where the floating windows are is written down before the app is gone, and so is a
-        // change to the template that was still waiting to be written.
-        self.save_float_places(cx);
-        self.save_what_waits(cx);
+        self.save_before_leaving(cx);
         true
     }
 

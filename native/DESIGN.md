@@ -334,7 +334,9 @@ front of everything:
   of its group, and in the block's own window when it is pulled out. The file is found and
   followed like the window's picture; one that is missing or too big is said in the status
   bar with the block's name. A template that gives a block a picture is drawn in layers, so
-  the blocks do not paint over it (as with a picture behind the window).
+  the blocks do not paint over it (as with a picture behind the window); and panels (the
+  file tree, a row of names) thin to a light coat everywhere in that template, since a solid
+  one would cover the picture whole.
 - Every frame of a moving picture is kept ready in memory, so a short loop of a modest size
   is the right thing: 480 by 300 pixels, six seconds, twelve frames a second is about 40 MB.
   A long film in full size would take gigabytes.
@@ -1460,6 +1462,14 @@ machine what otherwise only a hand can try.
   which step and why: a film with a step silently left out would be a puzzle.
 - The window has to be on screen for the steps that go by place: a window that is not drawn
   keeps the places of its last picture.
+- The script is started once for the whole run of the app and plays to whatever is in the
+  window at that moment: choosing a kit gives the window a new shell, and the script goes on
+  with that one (it does not start again from the top).
+- `quit` first writes what was still waiting to be written (sizes dragged a moment ago, where
+  the floating windows are), as Cmd+Q does; it does not ask about unsaved text.
+- A question the app asks in a dialog (may this kit run its programs?) cannot be answered by
+  a script: it waits for a person. A film that uses a kit is made with the kit allowed
+  beforehand.
 
 ## How it is checked
 

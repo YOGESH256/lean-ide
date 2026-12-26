@@ -274,7 +274,10 @@ impl Theme {
             // panel would hide it, so it thins to a light coat. And inside a see-through
             // piece with round corners it is left out, because it would be a square patch
             // inside the curve; unless the template names the colour, which is a wish for it.
-            let strength = if solid >= 1.0 {
+            // A block's own picture lies on the coat too, so it counts as something that
+            // shows through, however solid the coat is: a solid panel (the file tree, a row
+            // of names) would cover the picture whole.
+            let strength = if solid >= 1.0 && !block_pictures {
                 1.0
             } else if theme.radius > 0.0 && !look.colors.contains_key("panel") {
                 0.0
@@ -759,6 +762,13 @@ mod tests {
         let theme = themed(&look);
         // The blocks paint nothing over it; the group's coat under it is solid, as built in.
         assert_eq!((theme.bg.a, theme.surface.a), (0.0, 1.0));
+        // Panels (the file tree, a row of names) thin to a light coat, or they would cover
+        // the picture; in a piece with round corners they are left out, as over any picture.
+        assert_eq!(theme.panel.a, 0.35);
+        look.radius = Some(12.0);
+        assert_eq!(themed(&look).panel.a, 0.0);
+        // Without a picture for a block the panels of a plain template stay solid.
+        assert_eq!(themed(&Look::default()).panel.a, 1.0);
         // Which files there are is for the shell to find out.
         assert!(theme.block_pictures.is_empty());
     }
