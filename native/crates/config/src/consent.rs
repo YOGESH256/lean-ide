@@ -198,13 +198,77 @@ pub fn is_allowed(user_dir: Option<&Path>, choice: &str, mark: &str) -> bool {
 /// Notes that the user allowed this choice to run what `mark` stands for. Whatever else the
 /// notes hold (which template was chosen) stays.
 pub fn allow(user_dir: &Path, choice: &str, mark: &str) -> std::io::Result<()> {
-    let mut state = read_state(user_dir).unwrap_or_default();
-    let allowed = state.entry("allowed").or_insert_with(|| Value::Object(Map::new()));
-    if !allowed.is_object() {
-        *allowed = Value::Object(Map::new());
-    }
-    allowed[choice] = Value::from(mark);
+    change_state(user_dir, |state| {
+        let allowed = state.entry("allowed").or_insert_with(|| Value::Object(Map::new()));
+        if !allowed.is_object() {
+            *allowed = Value::Object(Map::new());
+        }
+        allowed[choice] = Value::from(mark);
+    })
+}
+
+/// Changes the shell's notes: reads them, lets `change` alter them, writes them back.
+///
+/// Two things can go wrong with a file of notes, and both are kept from happening here.
+/// A file that is there but cannot be read as notes (a slip in an edit by hand) is left as
+/// it is and the change is refused: writing would replace it, and with it every other note.
+/// And every window is a program of its own that keeps its notes in this one file, so the
+/// reading and writing is done by one program at a time: a lock file is held meanwhile, or
+/// one window's note would be lost under another's.
+pub(crate) fn change_state(user_dir: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> std::io::Result<()> {
+    std::fs::create_dir_all(user_dir)?;
+    let _lock = StateLock::take(user_dir)?;
+    let file = user_dir.join(STATE_FILE);
+    let mut state = match std::fs::read_to_string(&file) {
+        Ok(text) => match serde_json::from_str::<Value>(&text).ok().and_then(|notes| notes.as_object().cloned()) {
+            Some(state) => state,
+            None => {
+                let why = format!("{} cannot be read as notes; it is left as it is", file.display());
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, why));
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(err) => return Err(err),
+    };
+    change(&mut state);
     write_state(user_dir, &state)
+}
+
+/// How long a lock may lie there before it is taken for one left behind by a program that
+/// ended badly, and how long a program waits for another to finish.
+const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(2);
+const LOCK_TRIES: usize = 100;
+const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// The right to change the notes, held by one program at a time. It is a file that only one
+/// program can make; whoever made it removes it when done.
+struct StateLock(PathBuf);
+
+impl StateLock {
+    fn take(user_dir: &Path) -> std::io::Result<Self> {
+        let path = user_dir.join(format!(".{STATE_FILE}.lock"));
+        for _ in 0..LOCK_TRIES {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => return Ok(Self(path)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let age = std::fs::metadata(&path).and_then(|lock| lock.modified()).ok().and_then(|made| made.elapsed().ok());
+                    if age.is_some_and(|age| age > STALE_LOCK) {
+                        let _ = std::fs::remove_file(&path);
+                    } else {
+                        std::thread::sleep(LOCK_PAUSE);
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the notes are being written by another window"))
+    }
+}
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// The shell's notes, when there are any that can be read.
@@ -216,7 +280,8 @@ pub(crate) fn read_state(user_dir: &Path) -> Option<Map<String, Value>> {
 /// Writes the shell's notes, in one step, so that they are never half written.
 pub(crate) fn write_state(user_dir: &Path, state: &Map<String, Value>) -> std::io::Result<()> {
     std::fs::create_dir_all(user_dir)?;
-    let temp = user_dir.join(format!(".{STATE_FILE}.writing"));
+    // Its own name for every program, so that two never write into the same unfinished file.
+    let temp = user_dir.join(format!(".{STATE_FILE}.{}.writing", std::process::id()));
     std::fs::write(&temp, format!("{}\n", Value::Object(state.clone())))?;
     std::fs::rename(&temp, user_dir.join(STATE_FILE))
 }
@@ -224,6 +289,56 @@ pub(crate) fn write_state(user_dir: &Path, state: &Map<String, Value>) -> std::i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn notes_home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("lean-notes-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_change_to_the_notes_keeps_the_other_notes_and_leaves_no_lock() {
+        let home = notes_home("keeps");
+        change_state(&home, |notes| drop(notes.insert("template".into(), Value::from("lava.json")))).unwrap();
+        change_state(&home, |notes| drop(notes.insert("project".into(), Value::from("/p/shop")))).unwrap();
+        let notes = read_state(&home).unwrap();
+        assert_eq!((notes["template"].as_str(), notes["project"].as_str()), (Some("lava.json"), Some("/p/shop")));
+        let left: Vec<String> = std::fs::read_dir(&home).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["state.json"], "no lock and no unfinished file stay behind");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn notes_that_cannot_be_read_are_left_as_they_are() {
+        let home = notes_home("broken");
+        let broken = r#"{ "template": "lava.json", "allowed": { "kits/todo": "abc" }, }"#;
+        std::fs::write(home.join("state.json"), broken).unwrap();
+        let refused = change_state(&home, |notes| drop(notes.insert("project".into(), Value::from("/p/shop"))));
+        assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_to_string(home.join("state.json")).unwrap(), broken);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_lock_left_behind_is_taken_over_but_a_fresh_one_is_waited_for() {
+        let home = notes_home("lock");
+        let lock = home.join(".state.json.lock");
+        // Another program holds the lock right now: this one waits, then gives up, and
+        // nothing is written.
+        std::fs::write(&lock, "").unwrap();
+        let refused = change_state(&home, |notes| drop(notes.insert("project".into(), Value::from("/p/a"))));
+        assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(read_state(&home).is_none() && lock.exists(), "the other program's lock is not touched");
+        // A lock from long ago was left behind by a program that ended badly.
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&lock).unwrap().set_modified(long_ago).unwrap();
+        change_state(&home, |notes| drop(notes.insert("project".into(), Value::from("/p/a")))).unwrap();
+        assert_eq!(read_state(&home).unwrap()["project"].as_str(), Some("/p/a"));
+        assert!(!lock.exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
 
     fn scratch(test: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lean-consent-test-{}-{test}", std::process::id()));
