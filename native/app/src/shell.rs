@@ -658,6 +658,7 @@ impl Shell {
         if !cx.has_active_drag() {
             self.save_what_waits(cx);
         }
+        self.take_open_requests(window, cx);
         self.follow_picture(window, cx);
         self.follow_packs(cx);
         // A film that turned out not to be playable is taken out of the look, and said.
@@ -667,6 +668,71 @@ impl Shell {
         // The person may switch "Reduce motion" on or off while the app runs.
         cx.set_reduce_motion(films::wants_less_motion());
         self.refresh_choices(cx);
+    }
+
+    /// Asks which folder to open (File, Open Folder…) and opens it in this window.
+    pub fn ask_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn_in(window, async move |shell, cx| {
+            let Ok(Ok(Some(folders))) = asked.await else { return };
+            let Some(folder) = folders.into_iter().next() else { return };
+            shell.update_in(cx, |shell, window, cx| shell.open_folder(folder, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Makes another folder the project of this window. The window is built anew for it, as
+    /// for another kit: the file tree, the terminal, the search and the language helpers all
+    /// belong to one folder. So the same things stand in the way: unsaved work, and a program
+    /// that is still running.
+    pub fn open_folder(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = crate::paths::canonical(&folder);
+        if !folder.is_dir() {
+            self.show(format!("{} is not a folder", folder.display()), true, cx);
+            return;
+        }
+        if self.root.as_deref() == Some(folder.as_path()) {
+            return;
+        }
+        if self.blocks.iter().any(|block| block.has_unsaved(cx)) {
+            self.show("Save or close what is unsaved first: opening another folder closes the open files", true, cx);
+            return;
+        }
+        if self.blocks.iter().any(|block| block.is_running(cx)) || self.quiet.read(cx).title().is_some() {
+            self.show("A program is still running: stop it (Cmd+.) or let it finish before opening another folder", true, cx);
+            return;
+        }
+        // Noted down, so that a start from the Dock opens this folder again. Not being able
+        // to write the note only means that it will not.
+        if let Some(dir) = &self.user_dir {
+            let _ = config::remember_project(dir, &folder);
+        }
+        // The files that are open belong to the folder that is left: they are not opened
+        // again in the new one.
+        cx.set_global(OpenBefore(Default::default()));
+        self.save_before_leaving(cx);
+        self.close_floats(cx);
+        window.defer(cx, move |window, cx| {
+            window.replace_root(cx, |window, cx| Shell::new(Some(folder), None, window, cx));
+        });
+    }
+
+    /// Opens what macOS asked the app to open since the last look: a folder becomes the
+    /// project of this window, a file a tab in it.
+    fn take_open_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(requests) = cx.try_global::<crate::OpenRequests>() else { return };
+        let asked: Vec<PathBuf> = requests.0.try_iter().filter_map(|address| crate::paths::file_url_path(&address)).collect();
+        for path in asked {
+            if path.is_dir() {
+                // One folder at a time; a second one in the same breath would have to wait
+                // for the window that is being built for the first, and is left out.
+                self.open_folder(path, window, cx);
+                return;
+            }
+            if path.is_file() {
+                hub::post(Note::OpenFile(crate::paths::canonical(&path), None), cx);
+            }
+        }
     }
 
     /// Follows the pack files while the app runs: a pack that is put into the folder, changed
