@@ -54,6 +54,10 @@ pub fn what_runs(kit: &Path) -> Vec<String> {
         }
         for (name, command) in &pack.commands {
             lines.push(format!("language {}, command \"{name}\": {command}", pack.name));
+        }        // Runs only when the person clicks "Get the Helper", but it is still this kit's
+        // command running on their computer: they are shown it before they say yes.
+        if let Some(install) = &pack.server_install {
+            lines.push(format!("language {}, to get its helper when you ask for it: {install}", pack.name));
         }
     }
     // What the template runs without being asked each time. These are commands of whatever

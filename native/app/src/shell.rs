@@ -733,6 +733,12 @@ impl Shell {
             self.show("There is no home folder to keep templates in", true, cx);
             return;
         };
+        // A kit's template names blocks only that kit has, and choosing away from a kit (or a
+        // template with programs) can be refused: a copy would be written and then not used.
+        if config::kit_of(&self.choice).is_some() || !self.programs.is_empty() {
+            self.show("New Template… copies a template of the code editor: choose one in the Template menu first", true, cx);
+            return;
+        }
         let file = crate::paths::free_name(&dir, "my-template", "json");
         let mut template = self.template.clone();
         // "my-template-2.json" is shown in the menu as "My template 2".
@@ -743,7 +749,10 @@ impl Shell {
         }
         self.refresh_choices(cx);
         self.use_template(&file, window, cx);
-        hub::post(Note::OpenFile(dir.join(&file), None), cx);
+        // Opened only when it really is the template in use now.
+        if self.choice == file {
+            hub::post(Note::OpenFile(dir.join(&file), None), cx);
+        }
     }
 
     /// Language, Edit This Language: opens the pack of the file in front in the editor. A
@@ -762,7 +771,12 @@ impl Shell {
                     return;
                 };
                 let file = dir.join(file);
-                if let Err(err) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, json)) {
+                // A file of that name is there already (one with a mistake is not in use, so
+                // it was not found above): it is the person's own and is opened as it is,
+                // never written over.
+                if !file.exists()
+                    && let Err(err) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, json))
+                {
                     self.show(format!("Could not write {}: {err}", file.display()), true, cx);
                     return;
                 }
@@ -807,6 +821,12 @@ impl Shell {
                 return;
             }
         };
+        // Starting a program in the Output block ends the one that runs there, and wipes what
+        // it wrote. Not for this.
+        if self.blocks.iter().any(|block| block.is_running(cx)) || self.quiet.read(cx).title().is_some() {
+            self.show("A program is still running: stop it (Cmd+.) or let it finish, then get the helper", true, cx);
+            return;
+        }
         let words: Vec<String> = line.split_whitespace().map(String::from).collect();
         let dir = self.root.clone().or_else(config::home_dir).unwrap_or_else(|| PathBuf::from("/"));
         hub::post(Note::RunCommand(hub::RunRequest { title: line.clone(), words, dir, project: self.root.clone(), file: None }), cx);
@@ -892,9 +912,15 @@ impl Shell {
             return;
         }
         let Some(requests) = cx.try_global::<crate::OpenRequests>() else { return };
-        let mut asked: Vec<PathBuf> = requests.held.borrow_mut().drain(..).collect();
-        asked.extend(requests.from_system.try_iter().filter_map(|address| crate::paths::file_url_path(&address)));
-        let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = asked.into_iter().partition(|path| path.is_dir());
+        // Files that were kept for a window still to come, and what the system asks now.
+        let kept: Vec<PathBuf> = requests.held.borrow_mut().drain(..).collect();
+        let fresh: Vec<PathBuf> = requests.from_system.try_iter().filter_map(|address| crate::paths::file_url_path(&address)).collect();
+        let (folders, fresh_files): (Vec<PathBuf>, Vec<PathBuf>) = fresh.into_iter().partition(|path| path.is_dir());
+        // Files wait for a folder's window only when they came together with that folder. A
+        // file dropped later, while a folder still waits for unsaved work, opens here and now.
+        let came_with_a_folder = !folders.is_empty();
+        let (mut waiting, mut files) = (kept, Vec::new());
+        if came_with_a_folder { waiting.extend(fresh_files) } else { files.extend(fresh_files) }
         // Of several folders in one breath the last one named is meant.
         if let Some(folder) = folders.into_iter().next_back() {
             self.folder_asked = Some((crate::paths::canonical(&folder), false));
@@ -903,15 +929,17 @@ impl Shell {
         if self.folder_asked.as_ref().is_some_and(|(folder, _)| self.root.as_deref() == Some(folder.as_path())) {
             self.folder_asked = None;
         }
-        let Some((folder, said)) = self.folder_asked.clone() else {
-            for file in files.into_iter().filter(|file| file.is_file()) {
-                hub::post(Note::OpenFile(crate::paths::canonical(&file), None), cx);
-            }
-            return;
-        };
-        // The files belong into the window of that folder: they wait for it.
-        if !files.is_empty() {
-            cx.global::<crate::OpenRequests>().held.borrow_mut().extend(files);
+        // No folder waits (any more): what was kept is for this window after all.
+        if self.folder_asked.is_none() {
+            files.splice(0..0, waiting.drain(..));
+        }
+        for file in files.into_iter().filter(|file| file.is_file()) {
+            hub::post(Note::OpenFile(crate::paths::canonical(&file), None), cx);
+        }
+        let Some((folder, said)) = self.folder_asked.clone() else { return };
+        // The files that came with the folder belong into its window: they wait for it.
+        if !waiting.is_empty() {
+            cx.global::<crate::OpenRequests>().held.borrow_mut().extend(waiting);
         }
         if let Some(why) = self.in_the_way_of_another_folder(cx) {
             if !said {
@@ -1131,7 +1159,7 @@ impl Shell {
                 self.show(format!("Template: \"{name}\" cannot run on \"{event}\" (only a pack's commands can)"), true, cx);
                 continue;
             }
-            match run::lookup(name, path, self.root.as_deref(), cx) {
+            match run::lookup_in(self.editor_area.read(cx).pack_of(path, cx), name, path, self.root.as_deref()) {
                 Lookup::Found(request) => requests.push(request),
                 // A file whose language has no such command is simply left alone.
                 Lookup::Missing(_) => {}

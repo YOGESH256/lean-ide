@@ -4,9 +4,7 @@
 //! where the name, the file and the pack come together.
 
 use crate::hub::RunRequest;
-use crate::packs::pack_for;
 use crate::paths::display_name;
-use gpui::App;
 use std::path::{Path, PathBuf};
 
 /// What came of looking a command up for a file.
@@ -20,10 +18,11 @@ pub enum Lookup {
     Broken(String),
 }
 
-/// Looks up the command `name` for the file at `path`: finds the pack that covers the file,
-/// takes the command's text from it, and fills in the places.
-pub fn lookup(name: &str, path: &Path, project: Option<&Path>, cx: &App) -> Lookup {
-    let Some(pack) = pack_for(Some(path), cx) else {
+/// Looks up the command `name` for the file at `path` in its pack, takes the command's text
+/// from it, and fills in the places. The pack is the one in use for the file: what its ending
+/// gives, or the language the person chose for it by hand, which wins.
+pub fn lookup_in(pack: Option<std::sync::Arc<config::Pack>>, name: &str, path: &Path, project: Option<&Path>) -> Lookup {
+    let Some(pack) = pack else {
         return Lookup::Missing(format!("No language pack covers {}, so there is no \"{name}\" for it", display_name(path)));
     };
     let Some(command) = pack.commands.get(name) else {
