@@ -120,9 +120,22 @@ pub fn remembered(user_dir: Option<&Path>) -> Option<String> {
 /// Notes down which template was chosen, for the next run.
 pub fn remember(user_dir: &Path, file: &str) -> std::io::Result<()> {
     // The other notes in the file (which kits may run their programs) stay.
-    let mut notes = crate::consent::read_state(user_dir).unwrap_or_default();
-    notes.insert("template".to_string(), Value::from(file));
-    crate::consent::write_state(user_dir, &notes)
+    crate::consent::change_state(user_dir, |notes| drop(notes.insert("template".to_string(), Value::from(file))))
+}
+
+/// The project folder of an earlier run, when one was noted down and is still a folder. It is
+/// what the app opens when it is started without being told a folder (from the Dock, say).
+pub fn remembered_project(user_dir: Option<&Path>) -> Option<PathBuf> {
+    let notes = crate::consent::read_state(user_dir?)?;
+    let folder = PathBuf::from(notes.get("project")?.as_str()?);
+    (folder.is_absolute() && folder.is_dir()).then_some(folder)
+}
+
+/// Notes down which project folder is open, for the next run.
+pub fn remember_project(user_dir: &Path, folder: &Path) -> std::io::Result<()> {
+    // The other notes in the file (the template, which kits may run their programs) stay.
+    let folder = folder.to_string_lossy().into_owned();
+    crate::consent::change_state(user_dir, |notes| drop(notes.insert("project".to_string(), Value::from(folder))))
 }
 
 /// A template is named by a plain file name ending in `.json`: no folders in front (a name
@@ -1529,6 +1542,26 @@ mod tests {
         ] {
             assert_eq!(pet(json), (None, problem.to_string()), "{json}");
         }
+    }
+
+    #[test]
+    fn the_project_of_the_last_run_is_remembered_beside_the_template() {
+        let home = std::env::temp_dir().join(format!("lean-remember-project-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let project = home.join("shop");
+        std::fs::create_dir_all(&project).unwrap();
+        assert_eq!(remembered_project(Some(&home)), None);
+        remember(&home, "lava.json").unwrap();
+        remember_project(&home, &project).unwrap();
+        assert_eq!(remembered_project(Some(&home)), Some(project.clone()));
+        // The template that was noted down before is still there.
+        assert_eq!(remembered(Some(&home)).as_deref(), Some("lava.json"));
+        // A folder that is gone, or words that are no folder, are not offered.
+        std::fs::remove_dir_all(&project).unwrap();
+        assert_eq!(remembered_project(Some(&home)), None);
+        std::fs::write(home.join("state.json"), r#"{ "project": "shop" }"#).unwrap();
+        assert_eq!(remembered_project(Some(&home)), None);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

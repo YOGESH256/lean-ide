@@ -1,0 +1,13 @@
+#!/bin/sh
+# lean [folder or file]: opens it in Lean. Without one, the folder you are in.
+#   lean .            this folder as the project
+#   lean ~/shop       that folder
+#   lean notes.md     that file, with its folder as the project
+# Every call opens a window of its own: one window is one project.
+target="${1:-.}"
+# The app is not started in the folder the command was typed in, so the path is made whole.
+case "$target" in
+  /*) ;;
+  *) target="$PWD/$target" ;;
+esac
+exec open -n -a Lean --args "$target"

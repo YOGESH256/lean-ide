@@ -18,6 +18,7 @@
 //!   { "wait": 2 },
 //!   { "title": "" },
 //!   { "template": "matrix.json" },
+//!   { "folder": "/Users/meera/other-project" },
 //!   { "open": "src/orders.py", "line": 12 },
 //!   { "say": "Typing throws sparks" },
 //!   { "type": "print(order)\n", "every": 0.05 },
@@ -56,6 +57,8 @@ pub enum Step {
     Title { title: String, sub: String },
     /// Choose a template, by its file name ("matrix.json") or a kit ("kits/todo").
     Template(String),
+    /// Make another folder the project of the window (File, Open Folder… without the panel).
+    Folder(String),
     /// Open a file of the project, maybe at a line (counted from 1).
     Open { file: String, line: Option<usize> },
     /// Type a text, one letter every so many seconds. A line end is the Enter key, a tab the
@@ -114,6 +117,9 @@ fn step_from(step: &Value) -> Result<Step, String> {
     }
     if fields.contains_key("template") {
         return text("template").filter(|name| config::is_choice(name)).map(Step::Template).ok_or("\"template\" must name a template file (\"matrix.json\") or a kit (\"kits/todo\")".into());
+    }
+    if fields.contains_key("folder") {
+        return text("folder").filter(|folder| !folder.is_empty()).map(Step::Folder).ok_or("\"folder\" must be a folder's path".into());
     }
     if fields.contains_key("open") {
         let file = text("open").filter(|file| !file.is_empty()).ok_or("\"open\" must be a file's name")?;
@@ -293,6 +299,9 @@ async fn play(steps: Vec<Step>, cx: &mut AsyncWindowContext) {
                 Ok(())
             }
             Step::Template(choice) => with_shell(cx, |shell, window, cx| shell.use_template(&choice, window, cx)),
+            Step::Folder(folder) => with_shell(cx, |shell, window, cx| {
+                shell.open_folder(PathBuf::from(folder), window, cx);
+            }),
             Step::Open { file, line } => with_shell(cx, |shell, _, cx| {
                 let path = shell.project().map(|root| root.join(&file)).unwrap_or_else(|| PathBuf::from(&file));
                 hub::post(Note::OpenFile(path, line), cx);

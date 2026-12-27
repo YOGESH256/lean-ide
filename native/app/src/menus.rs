@@ -11,7 +11,7 @@ use crate::floating::Place;
 use crate::search::FindInFiles;
 use crate::shell::Shell;
 use crate::keys::RunNamed;
-use crate::{CloseTab, NewFile, NextTab, OpenFile, PrevTab, Quit, Run, Save, Stop, editor};
+use crate::{CloseTab, NewFile, NextTab, OpenFile, OpenFolder, PrevTab, Quit, Run, Save, Stop, editor};
 use config::Choice;
 use gpui::{Action, App, Context, Menu, MenuItem, Window, actions};
 
@@ -88,6 +88,9 @@ pub fn init(cx: &mut App) {
         let file = chosen.file.clone();
         cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.use_template(&file, window, cx)));
     });
+    cx.on_action(|_: &OpenFolder, cx: &mut App| {
+        cx.defer(|cx| with_shell(cx, |shell, window, cx| shell.ask_for_folder(window, cx)));
+    });
     cx.on_action(|_: &ShowTemplatesFolder, cx: &mut App| {
         cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.show_folder("templates", cx)));
     });
@@ -144,6 +147,7 @@ pub fn set(choices: &[Choice], current: &str, blocks: &[BlockLine], cx: &mut App
         Menu::new("File").items([
             MenuItem::action("New", NewFile),
             MenuItem::action("Open…", OpenFile),
+            MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::separator(),
             MenuItem::action("Save", Save),
             MenuItem::action("Close Tab", CloseTab),

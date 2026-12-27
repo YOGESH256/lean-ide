@@ -46,13 +46,31 @@ use std::path::PathBuf;
 
 // App-level commands. The shell offers them to the blocks (Quit it answers itself, and so does
 // the app when no window is open).
-actions!(lean, [Save, Quit, CloseTab, NextTab, PrevTab, NewFile, OpenFile, Run, Stop]);
+actions!(lean, [Save, Quit, CloseTab, NextTab, PrevTab, NewFile, OpenFile, OpenFolder, Run, Stop]);
+
+/// Folders and files that macOS asks the app to open: one dropped on its icon, or handed over
+/// by `open -a`. They arrive from the system at any moment, so they are queued here and the
+/// window takes them when it next looks (twice a second).
+pub struct OpenRequests {
+    /// Addresses (`file://...`) as the system hands them over.
+    pub from_system: std::sync::mpsc::Receiver<String>,
+    /// Paths that wait for a window to take them: a file named when the app was started that
+    /// cannot be a tab of text, and files that came together with a folder and belong into
+    /// the window that is being built for it.
+    pub held: std::cell::RefCell<Vec<PathBuf>>,
+}
+
+impl gpui::Global for OpenRequests {}
 
 /// What the window starts with: a project folder and maybe one file in a tab.
 struct Start {
     root: Option<PathBuf>,
     /// Text and path of the first tab; `None` means no tab.
     tab: Option<(String, Option<PathBuf>)>,
+    /// A file to hand to the window once it is there, the way a file dropped on the app's
+    /// icon is: one that cannot be shown as text in a tab. The window shows it where it can
+    /// (a picture in the Preview block) or says in the status bar why it cannot.
+    then_open: Option<PathBuf>,
 }
 
 /// `editor <folder>` opens the folder with no tab; `editor <file>` opens the file and uses its
@@ -61,37 +79,67 @@ fn start() -> Start {
     let cwd = std::env::current_dir().ok();
     let cwd = cwd.map(|d| paths::canonical(&d));
     let Some(arg) = std::env::args().nth(1).map(PathBuf::from) else {
-        return Start { root: cwd, tab: Some((String::new(), None)) };
+        return start_without_argument(cwd, config::remembered_project(config::user_dir().as_deref()));
     };
     // Canonical once here, so the tree, the tabs and the language server agree on every path.
     let path = paths::canonical(&std::path::absolute(&arg).unwrap_or(arg));
     if path.is_dir() {
-        return Start { root: Some(path), tab: None };
+        return Start { root: Some(path), tab: None, then_open: None };
     }
-    // A path that does not exist yet is a new file. A file that exists but cannot be read (not
-    // text, no permission) must not open as an empty buffer: saving would wipe the real file.
+    let folder = path.parent().map(PathBuf::from).or(cwd);
+    // A path that does not exist yet is a new file. A file that exists but cannot be read as
+    // text (a picture, no permission) must not open as an empty buffer: saving would wipe the
+    // real file. Its folder is opened and the file is handed to the window, which shows it
+    // where it can or says why not. (Ending the app here with a message would be a message
+    // nobody sees when the app was started from the Dock or by the `lean` command.)
     let text = if path.exists() {
         match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(e) => {
-                eprintln!("editor: cannot open {}: {e}", path.display());
-                std::process::exit(1);
-            }
+            Err(_) => return Start { root: folder, tab: None, then_open: Some(path) },
         }
     } else {
         String::new()
     };
-    Start { root: path.parent().map(PathBuf::from).or(cwd), tab: Some((text, Some(path))) }
+    Start { root: folder, tab: Some((text, Some(path))), then_open: None }
+}
+
+/// Started without being told a folder or a file. From a terminal that means the folder the
+/// command was typed in, with one untitled tab. Started from the Dock or the Finder there is
+/// no such folder (the app then runs in `/`, the whole disk, which nobody means): the project
+/// of the last run is opened again, or no folder at all when there was none.
+fn start_without_argument(cwd: Option<PathBuf>, last: Option<PathBuf>) -> Start {
+    let untitled = Some((String::new(), None));
+    match cwd.filter(|cwd| cwd.parent().is_some()) {
+        Some(cwd) => Start { root: Some(cwd), tab: untitled, then_open: None },
+        None => match last {
+            Some(project) => Start { root: Some(project), tab: None, then_open: None },
+            None => Start { root: None, tab: untitled, then_open: None },
+        },
+    }
 }
 
 fn main() {
     let start = start();
+    // The folder that is open is noted down, so that a start from the Dock finds it again.
+    // (When the note cannot be written, the app only forgets the folder; nothing is lost.)
+    if let (Some(dir), Some(root)) = (config::user_dir(), &start.root) {
+        let _ = config::remember_project(&dir, root);
+    }
     // Started from the Dock, this app is not told where the user's shell finds programs. The
     // shell is asked, on a thread of its own because it takes a moment; until it has answered,
     // programs are looked for where this app was told to look.
     std::thread::spawn(commands::adopt_shell_path);
 
-    application().run(move |cx: &mut App| {
+    // What the system asks to be opened (a folder dropped on the icon) is queued for the window.
+    let (asked, requests) = std::sync::mpsc::channel();
+    let app = application();
+    app.on_open_urls(move |urls| {
+        for url in urls {
+            let _ = asked.send(url);
+        }
+    });
+    let Start { root, tab, then_open } = start;
+    app.run(move |cx: &mut App| {
         cx.set_global(theme::Theme::for_appearance(cx.window_appearance()));
 
         // Until the window has loaded the languages of its kit, there are only the built-in ones.
@@ -101,6 +149,7 @@ fn main() {
         // The clock for everything that moves starts now.
         cx.set_global(backdrop::Clock(std::time::Instant::now()));
         cx.set_global(films::Films::default());
+        cx.set_global(OpenRequests { from_system: requests, held: std::cell::RefCell::new(then_open.into_iter().collect()) });
         cx.set_reduce_motion(films::wants_less_motion());
 
         // Keys and menus. The window binds the keys again when it knows its template.
@@ -156,7 +205,6 @@ fn main() {
             }),
             ..Default::default()
         };
-        let Start { root, tab } = start;
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| shell::Shell::new(root, tab, window, cx))
         })
@@ -170,4 +218,25 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_from_the_dock_opens_the_project_of_last_time() {
+        let (shop, disk) = (PathBuf::from("/Users/meera/shop"), PathBuf::from("/"));
+        // From a terminal: the folder the command was typed in, whatever was open last time.
+        let start = start_without_argument(Some(shop.clone()), Some(PathBuf::from("/other")));
+        assert_eq!((start.root, start.tab.is_some()), (Some(shop.clone()), true));
+        // From the Dock (the app runs in `/`): the project of last time, without a tab.
+        let start = start_without_argument(Some(disk.clone()), Some(shop.clone()));
+        assert_eq!((start.root, start.tab.is_some()), (Some(shop), false));
+        // From the Dock with nothing noted down: no folder, one untitled tab.
+        let start = start_without_argument(Some(disk), None);
+        assert_eq!((start.root, start.tab.is_some()), (None, true));
+        let start = start_without_argument(None, None);
+        assert_eq!((start.root, start.tab.is_some()), (None, true));
+    }
 }

@@ -144,6 +144,13 @@ pub struct Shell {
     pack_dirs: Vec<PathBuf>,
     pack_files: Vec<(PathBuf, Option<SystemTime>, u64)>,
     pack_problem: Option<String>,
+    /// A folder the system asked to be opened that could not be yet (unsaved work, a program
+    /// still running): it is opened as soon as nothing stands in the way. With it, whether
+    /// the status bar has said so already.
+    folder_asked: Option<(PathBuf, bool)>,
+    /// The window is about to be built anew (another kit, another folder). Until then this
+    /// shell starts nothing else that would build it anew a second time.
+    leaving: bool,
     /// The template file as the shell last read it: when it was changed and how long it is.
     /// Something else on disk means someone edited the file: it is read again and applied.
     template_stamp: Option<(SystemTime, u64)>,
@@ -472,7 +479,7 @@ impl Shell {
         });
         // A shell that goes away (another kit takes the window) takes its floating windows along.
         cx.on_release(|shell, cx| shell.close_floats(cx)).detach();
-        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, block_picture_stamps: Vec::new(), picture_problem: None, pack_problem: pack_problems.first().cloned(), pack_dirs, pack_files, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, block_picture_stamps: Vec::new(), picture_problem: None, pack_problem: pack_problems.first().cloned(), pack_dirs, pack_files, folder_asked: None, leaving: false, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
         if config::kit_of(&shell.choice).is_some() {
             shell.on_allowed = Some(shell.template.on.clone());
         }
@@ -658,6 +665,7 @@ impl Shell {
         if !cx.has_active_drag() {
             self.save_what_waits(cx);
         }
+        self.take_open_requests(window, cx);
         self.follow_picture(window, cx);
         self.follow_packs(cx);
         // A film that turned out not to be playable is taken out of the look, and said.
@@ -667,6 +675,117 @@ impl Shell {
         // The person may switch "Reduce motion" on or off while the app runs.
         cx.set_reduce_motion(films::wants_less_motion());
         self.refresh_choices(cx);
+    }
+
+    /// Asks which folder to open (File, Open Folder…) and opens it in this window.
+    pub fn ask_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn_in(window, async move |shell, cx| {
+            let Ok(Ok(Some(folders))) = asked.await else { return };
+            let Some(folder) = folders.into_iter().next() else { return };
+            shell
+                .update_in(cx, |shell, window, cx| {
+                    // What the person picks now counts, not a folder that was still waiting.
+                    shell.folder_asked = None;
+                    shell.open_folder(folder, window, cx);
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Why the window cannot be built anew for another folder right now; None when it can.
+    fn in_the_way_of_another_folder(&self, cx: &App) -> Option<&'static str> {
+        if self.blocks.iter().any(|block| block.has_unsaved(cx)) {
+            return Some("Save or close what is unsaved first: opening another folder closes the open files");
+        }
+        if self.blocks.iter().any(|block| block.is_running(cx)) || self.quiet.read(cx).title().is_some() {
+            return Some("A program is still running: stop it (Cmd+.) or let it finish before opening another folder");
+        }
+        None
+    }
+
+    /// Makes another folder the project of this window. The window is built anew for it, as
+    /// for another kit: the file tree, the terminal, the search and the language helpers all
+    /// belong to one folder. So the same things stand in the way: unsaved work, and a program
+    /// that is still running. Returns whether the folder is being opened (or is open already).
+    pub fn open_folder(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // The window is being built anew already; a second building on top would start
+        // everything twice and end the first lot at once.
+        if self.leaving {
+            return false;
+        }
+        let folder = crate::paths::canonical(&folder);
+        if !folder.is_dir() {
+            self.show(format!("{} is not a folder", folder.display()), true, cx);
+            return false;
+        }
+        if self.root.as_deref() == Some(folder.as_path()) {
+            return true;
+        }
+        if let Some(why) = self.in_the_way_of_another_folder(cx) {
+            self.show(why, true, cx);
+            return false;
+        }
+        // Noted down, so that a start from the Dock opens this folder again. Not being able
+        // to write the note only means that it will not.
+        if let Some(dir) = &self.user_dir {
+            let _ = config::remember_project(dir, &folder);
+        }
+        // The files that are open belong to the folder that is left: they are not opened
+        // again in the new one.
+        cx.set_global(OpenBefore(Default::default()));
+        self.save_before_leaving(cx);
+        self.close_floats(cx);
+        self.leaving = true;
+        window.defer(cx, move |window, cx| {
+            window.replace_root(cx, |window, cx| Shell::new(Some(folder), None, window, cx));
+        });
+        true
+    }
+
+    /// Opens what macOS asked the app to open since the last look: a folder becomes the
+    /// project of this window, a file a tab in it.
+    ///
+    /// A folder that cannot be opened yet (unsaved work, a program that still runs) is kept
+    /// and opened as soon as nothing stands in the way; the status bar says so once. Files
+    /// that came with a folder are kept for the window that is built for that folder.
+    fn take_open_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The window that takes this one's place will look.
+        if self.leaving {
+            return;
+        }
+        let Some(requests) = cx.try_global::<crate::OpenRequests>() else { return };
+        let mut asked: Vec<PathBuf> = requests.held.borrow_mut().drain(..).collect();
+        asked.extend(requests.from_system.try_iter().filter_map(|address| crate::paths::file_url_path(&address)));
+        let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = asked.into_iter().partition(|path| path.is_dir());
+        // Of several folders in one breath the last one named is meant.
+        if let Some(folder) = folders.into_iter().next_back() {
+            self.folder_asked = Some((crate::paths::canonical(&folder), false));
+        }
+        // A folder that is the project already asks for nothing.
+        if self.folder_asked.as_ref().is_some_and(|(folder, _)| self.root.as_deref() == Some(folder.as_path())) {
+            self.folder_asked = None;
+        }
+        let Some((folder, said)) = self.folder_asked.clone() else {
+            for file in files.into_iter().filter(|file| file.is_file()) {
+                hub::post(Note::OpenFile(crate::paths::canonical(&file), None), cx);
+            }
+            return;
+        };
+        // The files belong into the window of that folder: they wait for it.
+        if !files.is_empty() {
+            cx.global::<crate::OpenRequests>().held.borrow_mut().extend(files);
+        }
+        if let Some(why) = self.in_the_way_of_another_folder(cx) {
+            if !said {
+                self.folder_asked = Some((folder.clone(), true));
+                self.show(format!("{why}. {} opens as soon as that is done.", crate::paths::display_name(&folder)), true, cx);
+            }
+            return;
+        }
+        self.folder_asked = None;
+        self.open_folder(folder, window, cx);
     }
 
     /// Follows the pack files while the app runs: a pack that is put into the folder, changed
@@ -972,6 +1091,7 @@ impl Shell {
             // Built anew once this call is over: the new shell reads the choice just noted
             // down, loads that kit's languages and plugins, and takes this one's place.
             let root = self.root.clone();
+            self.leaving = true;
             window.defer(cx, move |window, cx| {
                 window.replace_root(cx, |window, cx| Shell::new(root, None, window, cx));
             });
