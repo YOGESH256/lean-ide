@@ -14,7 +14,7 @@ use crate::run::{self, Lookup};
 use crate::paths::{canonical, display_name};
 use crate::theme::Theme;
 use gpui::{App, Context, Entity, EntityId, FocusHandle, Focusable, Subscription, Window, div, prelude::*, px};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 // What other blocks may ask the editor block (see there).
@@ -242,7 +242,8 @@ impl EditorArea {
             self.show(format!("Save the file first: \"{name}\" needs a file on disk"), true, cx);
             return;
         };
-        let request = match run::lookup(name, &path, self.root.as_deref(), cx) {
+        // The pack is the tab's own: a language chosen by hand decides the commands too.
+        let request = match run::lookup_in(editor.read(cx).pack(), name, &path, self.root.as_deref()) {
             Lookup::Found(request) => request,
             Lookup::Missing(why) | Lookup::Broken(why) => {
                 self.show(why, true, cx);
@@ -487,6 +488,16 @@ impl EditorArea {
                 cx.notify();
             }
             None => self.show(format!("There is no language called {name} any more"), true, cx),
+        }
+    }
+
+    /// The pack in use for the file at `path`: that of its tab when it is open (which may be
+    /// a language chosen by hand), else what its ending gives.
+    pub fn pack_of(&self, path: &Path, cx: &App) -> Option<std::sync::Arc<config::Pack>> {
+        let open = self.tabs.iter().find(|tab| tab.editor.read(cx).path.as_deref() == Some(path));
+        match open {
+            Some(tab) => tab.editor.read(cx).pack(),
+            None => crate::packs::pack_for(Some(path), cx),
         }
     }
 

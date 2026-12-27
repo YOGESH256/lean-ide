@@ -296,6 +296,11 @@ impl EditorView {
         self.pack.as_ref().map_or("Plain text", |p| p.name.as_str())
     }
 
+    /// The pack in use for this file: the language chosen by hand, or what its ending gives.
+    pub fn pack(&self) -> Option<Arc<Pack>> {
+        self.pack.clone()
+    }
+
     /// The name of the file's pack; None when no pack covers it.
     pub fn pack_name(&self) -> Option<String> {
         self.pack.as_ref().map(|pack| pack.name.clone())
