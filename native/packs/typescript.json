@@ -34,6 +34,7 @@
   "indent_after": ["{", "(", "[", "=>"],
 
   "server": "typescript-language-server --stdio",
+  "server_install": "npm install -g typescript-language-server typescript",
   "commands": {
     "run": "tsx {file}",
     "format": "prettier --write {file}"

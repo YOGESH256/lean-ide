@@ -93,8 +93,9 @@ history and the language helpers all belong to it.
 
 - `editor <folder>` starts with that folder; `editor <file>` opens the file and takes its
   folder. Started in a terminal without either, it takes the folder the command was typed in.
-- **File, Open Folder…** (Cmd+Shift+O; `open_folder` for a template's keys) makes another
-  folder the project of the window. The window is built anew for it, so the same things
+- **File, Open…** (Cmd+O) takes a file or a folder: a file opens as a tab, a folder
+  becomes the project of the window. (Cmd+Shift+O, `open_folder` for a template's keys,
+  asks for a folder only.) The window is built anew for it, so the same things
   stand in the way as for another kit: unsaved work, and a program that is still running.
   The status bar says which.
 - The folder that is open is noted down (`project` in `state.json`). Started from the Dock
@@ -117,6 +118,36 @@ history and the language helpers all belong to it.
   signed for the Mac it was built on only; a download for other people needs more (step 4).
   Another program's command of the same name (the Lean theorem prover has one) is never
   replaced: the script says so and leaves it alone.
+
+### The menus that lead to the files
+
+What makes the window what it is are files: a template, and one pack per language. The menu
+bar is where a person finds them without knowing where they live.
+
+- **Template**: one line per template (a check mark on the one in use), then **Edit This
+  Template** (opens the template's file in the editor; every save shows at once),
+  **New Template…** (a copy of the one in use under a name of its own, chosen and opened;
+  only from a template of the code editor, not from a kit's)
+  and **Show Templates Folder**. A template that comes inside the program has no file until
+  someone edits it: its text is then written into the templates folder, and that file counts
+  from then on.
+- **Language**: one line per pack; choosing one uses that language for the file in front,
+  whatever its ending says, until its tab is closed (colours, indentation and commands such
+  as Run; the language helper still goes by the ending). Then **Edit This Language** (opens the pack of
+  the file in front; a built-in pack is copied into the user's packs folder first, and the
+  copy takes its place; a file of that name that is there already is opened as it is, never
+  written over), **New Language…** (writes a small pack to start from and opens it;
+  when the file in front has an ending no language covers, the new pack is for that
+  ending), **Get the Helper for This Language** and **Show Languages Folder**.
+- **Get the Helper**: a pack names the program that reports errors (`server`). When that
+  program is not on the computer the status bar says so and points here. The line runs the
+  pack's `server_install` command in the Output block, on this click only. When the command
+  has ended, the helpers that were missing are looked for again, so the file in front gets
+  its helper without a restart. It is refused while another program runs (starting one in
+  the Output block would end that one). A kit's question before its programs may run lists
+  this command too.
+- **Blocks**: one line per block, with the three places it can be in.
+- **Kit**: the installed kits, and their folder.
 
 ## Layout: drag anything anywhere
 
@@ -535,6 +566,7 @@ Every field except `name` and `files` may be left out:
 | `indent` | Spaces for one level (4 if left out) |
 | `indent_after` | A line ending in one of these makes the next line one level deeper |
 | `server` | Program and arguments that report errors |
+| `server_install` | The command that gets that program onto a computer without it, as a person would type it. The app offers to run it and never runs it by itself |
 | `commands` | The language's commands by name |
 
 A misspelled field name, or a wrong kind of value, is reported by name; the pack is then not
@@ -1543,8 +1575,10 @@ machine what otherwise only a hand can try.
   which step and why: a film with a step silently left out would be a puzzle.
 - The window has to be on screen for the steps that go by place: a window that is not drawn
   keeps the places of its last picture.
-- `{ "folder": "/Users/meera/other-project" }` makes another folder the project, as File,
-  Open Folder… does, without the panel that asks.
+- `{ "folder": "/Users/meera/other-project" }` makes another folder the project, without
+  the panel that asks. `{ "menu": "new_language" }` chooses a line of the Template or the
+  Language menu (`edit_template`, `new_template`, `edit_language`, `new_language`,
+  `get_helper`, `language:<name>`).
 - `LEAN_WINDOW=1240x760` opens the window in that size (in points), for a film that is cut
   to the window.
 - The script is started once for the whole run of the app and plays to whatever is in the

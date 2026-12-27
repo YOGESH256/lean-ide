@@ -1,9 +1,9 @@
 //! The menu bar.
 //!
-//! It is built again whenever what it lists changes: the Kit menu has one line for everything the
-//! window can be (the code editor's templates, then the installed kits), and the Blocks menu
-//! one line per block, which opens into the three places a block can be in, with a check mark
-//! on the one it is in.
+//! It is built again whenever what it lists changes. The Template menu has one line per
+//! template of the code editor, the Kit menu one per installed kit, the Language menu one per
+//! pack, and the Blocks menu one per block, which opens into the three places a block can be
+//! in, with a check mark on the one it is in.
 
 use crate::blocks::Command;
 use crate::find::{Find, FindNext, FindPrevious, Replace};
@@ -33,7 +33,14 @@ pub struct PlaceBlock {
     pub to: Place,
 }
 
-actions!(lean, [ShowTemplatesFolder, ShowKitsFolder]);
+/// "Use this language for the file in front": sent by a line of the Language menu.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = lean, no_json)]
+pub struct UseLanguage {
+    pub name: String,
+}
+
+actions!(lean, [ShowTemplatesFolder, ShowKitsFolder, EditTemplate, NewTemplate, EditLanguage, NewLanguage, ShowLanguagesFolder, GetHelper]);
 
 /// One line of the Blocks menu: a block that exists, and where it is.
 pub struct BlockLine {
@@ -74,7 +81,8 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &NextTab, cx: &mut App| pass(Command::NextTab, cx));
     cx.on_action(|_: &PrevTab, cx: &mut App| pass(Command::PrevTab, cx));
     cx.on_action(|_: &NewFile, cx: &mut App| pass(Command::NewFile, cx));
-    cx.on_action(|_: &OpenFile, cx: &mut App| pass(Command::OpenFile, cx));
+    // Open… takes a file or a folder: which of the two, the shell finds out from the answer.
+    cx.on_action(|_: &OpenFile, cx: &mut App| cx.defer(|cx| with_shell(cx, |shell, window, cx| shell.ask_what_to_open(window, cx))));
     cx.on_action(|_: &Stop, cx: &mut App| pass(Command::Stop, cx));
     cx.on_action(|_: &Find, cx: &mut App| pass(Command::Find, cx));
     cx.on_action(|_: &Replace, cx: &mut App| pass(Command::Replace, cx));
@@ -90,6 +98,16 @@ pub fn init(cx: &mut App) {
     });
     cx.on_action(|_: &OpenFolder, cx: &mut App| {
         cx.defer(|cx| with_shell(cx, |shell, window, cx| shell.ask_for_folder(window, cx)));
+    });
+    cx.on_action(|_: &EditTemplate, cx: &mut App| cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.edit_template(cx))));
+    cx.on_action(|_: &NewTemplate, cx: &mut App| cx.defer(|cx| with_shell(cx, |shell, window, cx| shell.new_template(window, cx))));
+    cx.on_action(|_: &EditLanguage, cx: &mut App| cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.edit_language(cx))));
+    cx.on_action(|_: &NewLanguage, cx: &mut App| cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.new_language(cx))));
+    cx.on_action(|_: &ShowLanguagesFolder, cx: &mut App| cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.show_folder("packs", cx))));
+    cx.on_action(|_: &GetHelper, cx: &mut App| cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.get_helper(cx))));
+    cx.on_action(|chosen: &UseLanguage, cx: &mut App| {
+        let name = chosen.name.clone();
+        cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.send(Command::Language(name), window, cx)));
     });
     cx.on_action(|_: &ShowTemplatesFolder, cx: &mut App| {
         cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.show_folder("templates", cx)));
@@ -115,22 +133,39 @@ pub(crate) fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &
     }
 }
 
-/// Puts the menu bar in place. `choices` are the lines of the Kit menu (everything the window
-/// can be) and `current` the one it is now; `blocks` are the lines of the Blocks menu.
-pub fn set(choices: &[Choice], current: &str, blocks: &[BlockLine], cx: &mut App) {
-    // The code editor's templates first, then a line, then the installed kits.
+/// Puts the menu bar in place. `choices` is everything the window can be (the templates of
+/// the code editor and the installed kits) and `current` the one it is now; `languages` are
+/// the names of the packs; `blocks` are the lines of the Blocks menu.
+pub fn set(choices: &[Choice], current: &str, languages: &[String], blocks: &[BlockLine], cx: &mut App) {
     let line = |choice: &Choice| MenuItem::action(choice.name.clone(), UseTemplate { file: choice.file.clone() }).checked(choice.file == current);
     let (kits, templates): (Vec<&Choice>, Vec<&Choice>) = choices.iter().partition(|choice| config::kit_of(&choice.file).is_some());
-    let mut kit_lines: Vec<MenuItem> = templates.into_iter().map(line).collect();
-    if !kits.is_empty() {
-        kit_lines.push(MenuItem::separator());
-        kit_lines.extend(kits.into_iter().map(line));
+
+    // Template: how the window is arranged and how it looks. One file each; the lines below
+    // the list are the ways to that file.
+    let mut template_lines: Vec<MenuItem> = templates.into_iter().map(line).collect();
+    if !template_lines.is_empty() {
+        template_lines.push(MenuItem::separator());
     }
+    template_lines.push(MenuItem::action("Edit This Template", EditTemplate));
+    template_lines.push(MenuItem::action("New Template…", NewTemplate));
+    template_lines.push(MenuItem::action("Show Templates Folder", ShowTemplatesFolder));
+
+    // Kit: what was installed, a folder with a template, blocks and languages of its own.
+    let mut kit_lines: Vec<MenuItem> = kits.into_iter().map(line).collect();
     if !kit_lines.is_empty() {
         kit_lines.push(MenuItem::separator());
     }
     kit_lines.push(MenuItem::action("Show Kits Folder", ShowKitsFolder));
-    kit_lines.push(MenuItem::action("Show Templates Folder", ShowTemplatesFolder));
+
+    // Language: one line per pack; choosing one uses it for the file in front.
+    let mut language_lines: Vec<MenuItem> = languages.iter().map(|name| MenuItem::action(name.clone(), UseLanguage { name: name.clone() })).collect();
+    if !language_lines.is_empty() {
+        language_lines.push(MenuItem::separator());
+    }
+    language_lines.push(MenuItem::action("Edit This Language", EditLanguage));
+    language_lines.push(MenuItem::action("New Language…", NewLanguage));
+    language_lines.push(MenuItem::action("Get the Helper for This Language", GetHelper));
+    language_lines.push(MenuItem::action("Show Languages Folder", ShowLanguagesFolder));
 
     // Every block there is. Each line opens into the three places a block can be in, with a
     // check mark on the one it is in; choosing another moves the block there.
@@ -147,7 +182,6 @@ pub fn set(choices: &[Choice], current: &str, blocks: &[BlockLine], cx: &mut App
         Menu::new("File").items([
             MenuItem::action("New", NewFile),
             MenuItem::action("Open…", OpenFile),
-            MenuItem::action("Open Folder…", OpenFolder),
             MenuItem::separator(),
             MenuItem::action("Save", Save),
             MenuItem::action("Close Tab", CloseTab),
@@ -169,8 +203,10 @@ pub fn set(choices: &[Choice], current: &str, blocks: &[BlockLine], cx: &mut App
             MenuItem::action("Find in All Files…", FindInFiles),
         ]),
         Menu::new("Run").items([MenuItem::action("Run", Run), MenuItem::action("Stop", Stop)]),
-        Menu::new("Kit").items(kit_lines),
+        Menu::new("Template").items(template_lines),
+        Menu::new("Language").items(language_lines),
         Menu::new("Blocks").items(block_lines),
+        Menu::new("Kit").items(kit_lines),
     ]);
 }
 
