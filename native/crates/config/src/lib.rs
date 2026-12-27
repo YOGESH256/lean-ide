@@ -51,6 +51,10 @@ pub struct Pack {
     pub server: Option<Vec<String>>,
     /// The language's own commands by name: "run" -> "python3 {file}".
     pub commands: BTreeMap<String, String>,
+    /// The command that gets the server onto a computer that does not have it, as a person
+    /// would type it: "npm install -g pyright". The app offers to run it; it never runs by
+    /// itself.
+    pub server_install: Option<String>,
 }
 
 impl Pack {
@@ -64,7 +68,7 @@ impl Pack {
         // Catch misspelled field names instead of silently ignoring them.
         const KNOWN: &[&str] = &[
             "name", "id", "files", "comment", "block_comment", "strings", "multiline_strings", "string_prefixes",
-            "decorator", "defines", "keywords", "builtins", "indent", "indent_after", "server", "commands",
+            "decorator", "defines", "keywords", "builtins", "indent", "indent_after", "server", "commands", "server_install",
         ];
         if let Some(unknown) = fields.keys().find(|k| !KNOWN.contains(&k.as_str())) {
             return Err(format!("unknown field \"{unknown}\""));
@@ -107,6 +111,8 @@ impl Pack {
             }
         };
 
+        let server_install = text(&value, "server_install")?.map(|line| line.trim().to_string()).filter(|line| !line.is_empty());
+
         let mut commands = BTreeMap::new();
         match value.get("commands") {
             None => {}
@@ -142,6 +148,7 @@ impl Pack {
             indent_after: marks(&value, "indent_after")?,
             server,
             commands,
+            server_install,
         })
     }
 
@@ -245,6 +252,19 @@ impl Packs {
             (path, when, length)
         };
         dirs.iter().flat_map(|dir| pack_files(dir)).map(stamped).collect()
+    }
+
+    /// The file in the folders that holds the pack of this name (any letter case), when it
+    /// is one of the user's or a kit's and not built in. The later folders win, as in loading.
+    pub fn file_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+        let holds = |path: &PathBuf| std::fs::read_to_string(path).ok().and_then(|json| Pack::parse(&json).ok()).is_some_and(|pack| pack.name.eq_ignore_ascii_case(name));
+        dirs.iter().flat_map(|dir| pack_files(dir)).filter(holds).next_back()
+    }
+
+    /// The file name and the text of the built-in pack of this name (any letter case), for
+    /// someone who wants a copy of it to change.
+    pub fn built_in(name: &str) -> Option<(&'static str, &'static str)> {
+        BUILT_IN.iter().copied().find(|(_, json)| Pack::parse(json).is_ok_and(|pack| pack.name.eq_ignore_ascii_case(name)))
     }
 
     /// Adds a pack; one with the same name (any letter case) is replaced.
@@ -387,6 +407,30 @@ mod tests {
         assert_eq!(err(r#"{ "name": "X", "files": [".x"], "block_comment": ["/*"] }"#), "\"block_comment\" must be two marks: [\"/*\", \"*/\"]");
         assert_eq!(err(r#"{ "name": "X", "files": [".x"], "strings": [""] }"#), "\"strings\" has an empty entry");
         assert_eq!(err(r#"{ "name": "X", "files": [".x"], "commands": { "run": 1 } }"#), "command \"run\" must be text");
+    }
+
+    #[test]
+    fn a_pack_says_how_to_get_its_helper_and_can_be_found_as_a_file() {
+        // The packs that come with the app say how their helper is got.
+        let (packs, problems) = Packs::load_from(&[]);
+        assert!(problems.is_empty(), "{problems:?}");
+        for pack in packs.all().iter().filter(|pack| pack.server.is_some()) {
+            assert!(pack.server_install.as_deref().is_some_and(|line| line.starts_with("npm install")), "{} has no way to get its helper", pack.name);
+        }
+        let python = Packs::built_in("python").expect("the Python pack is built in");
+        assert_eq!(python.0, "python.json");
+        assert!(Packs::built_in("Klingon").is_none());
+
+        // A pack of the user's own is found by its name, whatever its file is called.
+        let dir = std::env::temp_dir().join(format!("lean-pack-file-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("queries.json"), r#"{ "name": "SQL", "files": [".sql"], "server_install": "  " }"#).unwrap();
+        assert_eq!(Packs::file_in(&[dir.clone()], "sql"), Some(dir.join("queries.json")));
+        assert_eq!(Packs::file_in(&[dir.clone()], "Python"), None);
+        // Blank words are no command.
+        assert_eq!(Pack::parse(&std::fs::read_to_string(dir.join("queries.json")).unwrap()).unwrap().server_install, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

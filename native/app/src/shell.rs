@@ -112,6 +112,8 @@ pub struct Shell {
     template_file: String,
     /// Everything the window can be, as the Kit menu lists it right now.
     template_choices: Vec<Choice>,
+    /// The editor block's own state: asked which file is in front and what its language is.
+    editor_area: gpui::Entity<EditorArea>,
     /// For a kit: what its template ran by itself ("on save") when the kit was opened, which
     /// is what the user allowed. The template file is followed while the app runs, but a
     /// command added there later does not run before the user was asked. None for the code
@@ -302,6 +304,7 @@ impl Shell {
             blocks.push(Rc::new(ChangesBlock(changes)));
         }
         let area = cx.new(|cx| EditorArea::new(root.clone(), window, cx));
+        let editor_area = area.clone();
         let editor = Rc::new(EditorBlock(area.clone()));
         // A file named at the start is shown, also by a template that had the editor taken off
         // the screen. Otherwise a window that is not showing the editor opens nothing in it.
@@ -479,7 +482,7 @@ impl Shell {
         });
         // A shell that goes away (another kit takes the window) takes its floating windows along.
         cx.on_release(|shell, cx| shell.close_floats(cx)).detach();
-        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, block_picture_stamps: Vec::new(), picture_problem: None, pack_problem: pack_problems.first().cloned(), pack_dirs, pack_files, folder_asked: None, leaving: false, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
+        let mut shell = Self { root, blocks, floats: Floats::default(), template, template_file_is_broken, user_dir, choice, templates_dir, template_file, template_choices: Vec::new(), editor_area, on_allowed: None, programs, kit_gone: false, before_hiding: Default::default(), quiet, picture_file: None, picture_stamp: None, block_picture_stamps: Vec::new(), picture_problem: None, pack_problem: pack_problems.first().cloned(), pack_dirs, pack_files, folder_asked: None, leaving: false, template_stamp, template_in_doubt: false, message, quit_armed: None, resized: false, focus, window_title: String::new(), _subscriptions: subscriptions };
         if config::kit_of(&shell.choice).is_some() {
             shell.on_allowed = Some(shell.template.on.clone());
         }
@@ -677,6 +680,139 @@ impl Shell {
         self.refresh_choices(cx);
     }
 
+    /// File, Open…: asks for a file or a folder. A folder becomes the project of this window,
+    /// a file a tab in it.
+    pub fn ask_what_to_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: true, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn_in(window, async move |shell, cx| {
+            let Ok(Ok(Some(paths))) = asked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            shell
+                .update_in(cx, |shell, window, cx| {
+                    if path.is_dir() {
+                        // What the person picks now counts, not a folder that was still waiting.
+                        shell.folder_asked = None;
+                        shell.open_folder(path, window, cx);
+                    } else {
+                        hub::post(Note::OpenFile(crate::paths::canonical(&path), None), cx);
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    // ---- the ways to the files that make the window what it is ----
+
+    /// Template, Edit This Template: opens the file of the template in use in the editor.
+    /// A template that comes inside the program has no file until someone wants to change
+    /// it: its text is written into the templates folder, and from then on that file counts.
+    pub fn edit_template(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.templates_dir.clone() else {
+            self.show("There is no home folder to keep templates in", true, cx);
+            return;
+        };
+        let file = dir.join(&self.template_file);
+        if !file.exists() {
+            let Some(built_in) = config::built_in_template(&self.choice) else {
+                self.show(format!("The template's file {} is not there", file.display()), true, cx);
+                return;
+            };
+            if let Err(err) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, built_in.json)) {
+                self.show(format!("Could not write {}: {err}", file.display()), true, cx);
+                return;
+            }
+        }
+        hub::post(Note::OpenFile(file, None), cx);
+    }
+
+    /// Template, New Template…: a copy of the template in use under a name of its own,
+    /// chosen at once and opened in the editor, to be changed.
+    pub fn new_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dir) = self.user_dir.as_ref().map(|dir| dir.join("templates")) else {
+            self.show("There is no home folder to keep templates in", true, cx);
+            return;
+        };
+        let file = crate::paths::free_name(&dir, "my-template", "json");
+        let mut template = self.template.clone();
+        // "my-template-2.json" is shown in the menu as "My template 2".
+        template.name = format!("My template{}", file.trim_start_matches("my-template").trim_end_matches(".json").replace('-', " "));
+        if let Err(err) = template.save(&dir, &file) {
+            self.show(format!("Could not write {}: {err}", dir.join(&file).display()), true, cx);
+            return;
+        }
+        self.refresh_choices(cx);
+        self.use_template(&file, window, cx);
+        hub::post(Note::OpenFile(dir.join(&file), None), cx);
+    }
+
+    /// Language, Edit This Language: opens the pack of the file in front in the editor. A
+    /// pack that comes inside the program is copied into the user's packs folder first; the
+    /// copy takes the built-in one's place, so what is changed in it counts.
+    pub fn edit_language(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.editor_area.read(cx).front_language(cx) else {
+            self.show("The file in front has no language yet: Language, New Language… makes one for it", true, cx);
+            return;
+        };
+        let file = match config::Packs::file_in(&self.pack_dirs, &name) {
+            Some(file) => file,
+            None => {
+                let (Some(dir), Some((file, json))) = (self.user_dir.as_ref().map(|dir| dir.join("packs")), config::Packs::built_in(&name)) else {
+                    self.show(format!("The file of the language {name} was not found"), true, cx);
+                    return;
+                };
+                let file = dir.join(file);
+                if let Err(err) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, json)) {
+                    self.show(format!("Could not write {}: {err}", file.display()), true, cx);
+                    return;
+                }
+                file
+            }
+        };
+        hub::post(Note::OpenFile(file, None), cx);
+    }
+
+    /// Language, New Language…: writes a small pack to start from into the user's packs
+    /// folder and opens it in the editor. When the file in front has an ending that no
+    /// language covers, the new one is for that ending.
+    pub fn new_language(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.user_dir.as_ref().map(|dir| dir.join("packs")) else {
+            self.show("There is no home folder to keep languages in", true, cx);
+            return;
+        };
+        let ending = {
+            let area = self.editor_area.read(cx);
+            match (area.front_language(cx), area.front_path(cx)) {
+                (None, Some(path)) => path.extension().map(|ending| format!(".{}", ending.to_string_lossy())),
+                _ => None,
+            }
+        };
+        let (stem, text) = crate::packs::starter_pack(ending.as_deref());
+        let file = dir.join(crate::paths::free_name(&dir, &stem, "json"));
+        if let Err(err) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, text)) {
+            self.show(format!("Could not write {}: {err}", file.display()), true, cx);
+            return;
+        }
+        hub::post(Note::OpenFile(file, None), cx);
+    }
+
+    /// Language, Get the Helper for This Language: runs the command the pack of the file in
+    /// front names for getting its language helper (`server_install`), in the Output block
+    /// where the person can follow it. It runs only on this click, never by itself.
+    pub fn get_helper(&mut self, cx: &mut Context<Self>) {
+        let (name, line) = match self.editor_area.read(cx).helper_to_get(cx) {
+            Ok(found) => found,
+            Err(why) => {
+                self.show(why, true, cx);
+                return;
+            }
+        };
+        let words: Vec<String> = line.split_whitespace().map(String::from).collect();
+        let dir = self.root.clone().or_else(config::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+        hub::post(Note::RunCommand(hub::RunRequest { title: line.clone(), words, dir, project: self.root.clone(), file: None }), cx);
+        self.show(format!("Getting {name} with: {line}"), false, cx);
+    }
+
     /// Asks which folder to open (File, Open Folder…) and opens it in this window.
     pub fn ask_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
@@ -800,6 +936,8 @@ impl Shell {
         let (packs, problems) = config::Packs::load_from(&self.pack_dirs);
         cx.set_global(PackStore(packs));
         hub::post(Note::PacksChanged, cx);
+        // The Language menu lists the packs.
+        self.set_menus(cx);
         // What the status bar said about a pack last time may no longer be true: it is taken
         // out of the message, and what holds now is added to it. Whatever else the message
         // says (a picture that is missing, a setting that was skipped) stays.
@@ -961,7 +1099,8 @@ impl Shell {
     /// Puts the menu bar in place again: the Kit menu's check mark, and where each block is.
     pub(crate) fn set_menus(&mut self, cx: &mut Context<Self>) {
         let blocks: Vec<BlockLine> = self.blocks.iter().map(|block| BlockLine { id: block.id().to_string(), title: block.title().to_string(), place: self.place_of(block.id()) }).collect();
-        menus::set(&self.template_choices, &self.choice, &blocks, cx);
+        let languages = crate::packs::language_names(cx);
+        menus::set(&self.template_choices, &self.choice, &languages, &blocks, cx);
     }
 
     /// Binds the template's keys on top of the built-in ones. A key that cannot be bound is

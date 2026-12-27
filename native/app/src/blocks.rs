@@ -24,7 +24,8 @@ pub enum Command {
     NextTab,
     PrevTab,
     NewFile,
-    OpenFile,
+    /// Use the language of this name for the file in front (Language menu).
+    Language(String),
     /// Open the find bar of the file in front; `Replace` opens it with its second line.
     Find,
     Replace,
