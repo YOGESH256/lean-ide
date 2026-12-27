@@ -99,6 +99,20 @@ impl Language {
         moved
     }
 
+    /// Forgets which helpers were not there, so that they are looked for again the next time
+    /// a file is opened. After a program has run that may have installed one.
+    pub fn forget_missing(&mut self) {
+        self.servers.retain(|_, client| client.is_some());
+    }
+
+    /// The command that gets the helper for `path` onto this computer, when its pack names
+    /// a helper that is not running and says how to get it; with the helper's name.
+    pub fn how_to_get_helper(&self, path: &Path) -> Option<(String, String)> {
+        let pack = self.packs.for_path(path)?;
+        let name = pack.server.as_ref()?.first()?.clone();
+        (!self.has_helper(path)).then(|| pack.server_install.clone().map(|line| (name, line))).flatten()
+    }
+
     /// Whether an open file should be handed to `opened` (again): its language names a helper
     /// and the file is on none. True after the packs changed for a file that was moved off its
     /// helper, and for one whose language only now has a helper.
@@ -250,7 +264,9 @@ impl Language {
         let name = &command[0];
         let client = match lsp::find_program(name, &self.root) {
             None => {
-                self.status = format!("{name} not found");
+                // Said with where help is: the Language menu offers to get it.
+                let can_be_got = pack.server_install.is_some();
+                self.status = if can_be_got { format!("{name} not found (Language menu: Get the Helper)") } else { format!("{name} not found") };
                 None
             }
             Some(program) => {

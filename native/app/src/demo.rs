@@ -19,6 +19,7 @@
 //!   { "title": "" },
 //!   { "template": "matrix.json" },
 //!   { "folder": "/Users/meera/other-project" },
+//!   { "menu": "new_language" },
 //!   { "open": "src/orders.py", "line": 12 },
 //!   { "say": "Typing throws sparks" },
 //!   { "type": "print(order)\n", "every": 0.05 },
@@ -59,6 +60,9 @@ pub enum Step {
     Template(String),
     /// Make another folder the project of the window (File, Open Folder… without the panel).
     Folder(String),
+    /// Choose a line of the Template or the Language menu, by a short name: "edit_template",
+    /// "new_template", "edit_language", "new_language", "get_helper", or "language:Python".
+    Menu(String),
     /// Open a file of the project, maybe at a line (counted from 1).
     Open { file: String, line: Option<usize> },
     /// Type a text, one letter every so many seconds. A line end is the Enter key, a tab the
@@ -117,6 +121,10 @@ fn step_from(step: &Value) -> Result<Step, String> {
     }
     if fields.contains_key("template") {
         return text("template").filter(|name| config::is_choice(name)).map(Step::Template).ok_or("\"template\" must name a template file (\"matrix.json\") or a kit (\"kits/todo\")".into());
+    }
+    if fields.contains_key("menu") {
+        let known = |line: &String| MENU_LINES.contains(&line.as_str()) || line.strip_prefix("language:").is_some_and(|name| !name.is_empty());
+        return text("menu").filter(known).map(Step::Menu).ok_or(format!("\"menu\" must be one of {} or \"language:<name>\"", MENU_LINES.join(", ")));
     }
     if fields.contains_key("folder") {
         return text("folder").filter(|folder| !folder.is_empty()).map(Step::Folder).ok_or("\"folder\" must be a folder's path".into());
@@ -224,6 +232,9 @@ pub struct Stage {
 
 impl Global for Stage {}
 
+/// The lines of the Template and Language menus a script can choose.
+const MENU_LINES: [&str; 5] = ["edit_template", "new_template", "edit_language", "new_language", "get_helper"];
+
 /// The script named in the environment, if there is one and it can be read. A script with a
 /// mistake is said on the error stream and not played.
 pub fn script_from_env() -> Option<Vec<Step>> {
@@ -299,6 +310,17 @@ async fn play(steps: Vec<Step>, cx: &mut AsyncWindowContext) {
                 Ok(())
             }
             Step::Template(choice) => with_shell(cx, |shell, window, cx| shell.use_template(&choice, window, cx)),
+            Step::Menu(line) => with_shell(cx, |shell, window, cx| match line.as_str() {
+                "edit_template" => shell.edit_template(cx),
+                "new_template" => shell.new_template(window, cx),
+                "edit_language" => shell.edit_language(cx),
+                "new_language" => shell.new_language(cx),
+                "get_helper" => shell.get_helper(cx),
+                other => {
+                    let name = other.strip_prefix("language:").unwrap_or(other).to_string();
+                    shell.send(crate::blocks::Command::Language(name), window, cx);
+                }
+            }),
             Step::Folder(folder) => with_shell(cx, |shell, window, cx| {
                 shell.open_folder(PathBuf::from(folder), window, cx);
             }),

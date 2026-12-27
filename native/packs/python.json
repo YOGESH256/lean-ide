@@ -32,6 +32,7 @@
   "indent_after": [":"],
 
   "server": "pyright-langserver --stdio",
+  "server_install": "npm install -g pyright",
   "commands": {
     "run": "python3 -u {file}",
     "format": "ruff format {file}"

@@ -64,6 +64,18 @@ pub fn file_url_path(url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(path))
 }
 
+/// A file name in `dir` that is not taken yet: `<stem>.<ending>`, or `<stem>-2.<ending>`,
+/// `<stem>-3.<ending>` and so on when files of those names are there already.
+pub fn free_name(dir: &Path, stem: &str, ending: &str) -> String {
+    let mut name = format!("{stem}.{ending}");
+    let mut number = 2;
+    while dir.join(&name).exists() {
+        name = format!("{stem}-{number}.{ending}");
+        number += 1;
+    }
+    name
+}
+
 /// When a file was last changed and how long it is; None when it is not there. The same answer
 /// twice means the file did not change in between. (The length is there for disks that keep
 /// times only to the second.)
@@ -97,5 +109,18 @@ mod tests {
         for wrong in ["https://example.com/a", "file://server/share/a", "file:///a%2", "file:///a%zz", "/Users/meera", ""] {
             assert_eq!(file_url_path(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_new_file_gets_a_name_that_is_not_taken() {
+        let dir = std::env::temp_dir().join(format!("lean-free-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_name(&dir, "my-template", "json"), "my-template.json");
+        std::fs::write(dir.join("my-template.json"), "{}").unwrap();
+        assert_eq!(free_name(&dir, "my-template", "json"), "my-template-2.json");
+        std::fs::write(dir.join("my-template-2.json"), "{}").unwrap();
+        assert_eq!(free_name(&dir, "my-template", "json"), "my-template-3.json");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

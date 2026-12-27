@@ -189,7 +189,7 @@ fn main() {
         });
         menus::init(cx);
         // The window fills in the Template menu as soon as it knows which templates there are.
-        menus::set(&[], config::DEFAULT_FILE, &[], cx);
+        menus::set(&[], config::DEFAULT_FILE, &[], &[], cx);
 
         // A film wants a window of a size it chose (see `demo.rs`); otherwise the usual one.
         let (width, height) = demo::window_size_from_env().unwrap_or((1100., 720.));

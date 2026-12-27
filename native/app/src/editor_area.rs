@@ -13,7 +13,7 @@ use crate::quiet;
 use crate::run::{self, Lookup};
 use crate::paths::{canonical, display_name};
 use crate::theme::Theme;
-use gpui::{App, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, Subscription, Window, div, prelude::*, px};
+use gpui::{App, Context, Entity, EntityId, FocusHandle, Focusable, Subscription, Window, div, prelude::*, px};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -205,7 +205,7 @@ impl EditorArea {
             Command::PrevTab if !self.tabs.is_empty() => self.activate((self.active + self.tabs.len() - 1) % self.tabs.len(), window, cx),
             Command::NextTab | Command::PrevTab => {}
             Command::NewFile => self.add_tab("", None, window, cx),
-            Command::OpenFile => self.open_file(window, cx),
+            Command::Language(name) => self.use_language(&name, cx),
             Command::Pack(name) => self.run_pack_command(&name, window, cx),
             Command::OpenPath(path, line) => {
                 self.open_path(path.clone(), window, cx);
@@ -219,6 +219,7 @@ impl EditorArea {
             }
             Command::ProgramEnded => {
                 self.after_command(window, cx);
+                self.look_for_helpers_again(cx);
                 // Not taken: every block is to hear of it.
                 return false;
             }
@@ -473,14 +474,57 @@ impl EditorArea {
     // ---- opening and saving ----
 
     /// The native open panel; the chosen file opens in a tab.
-    fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            this.update_in(cx, |area, window, cx| area.open_path(path, window, cx)).ok();
-        })
-        .detach();
+    /// Uses the language of this name for the file in front (Language menu).
+    fn use_language(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor().cloned() else {
+            self.show("No file is open to give a language to", true, cx);
+            return;
+        };
+        match crate::packs::pack_named(name, cx) {
+            Some(pack) => {
+                editor.update(cx, |editor, cx| editor.use_language(pack, cx));
+                self.message = None;
+                cx.notify();
+            }
+            None => self.show(format!("There is no language called {name} any more"), true, cx),
+        }
+    }
+
+    /// The path of the file in front, when it has one.
+    pub fn front_path(&self, cx: &App) -> Option<PathBuf> {
+        self.active_editor().and_then(|editor| editor.read(cx).path.clone())
+    }
+
+    /// The name of the language of the file in front; None when no pack covers it.
+    pub fn front_language(&self, cx: &App) -> Option<String> {
+        self.active_editor().and_then(|editor| editor.read(cx).pack_name())
+    }
+
+    /// The command that gets the language helper for the file in front, with the helper's
+    /// name; or why there is nothing to get.
+    pub fn helper_to_get(&self, cx: &App) -> Result<(String, String), String> {
+        let path = self.front_path(cx).ok_or("Open a file of the language first")?;
+        let Some(language) = &self.language else { return Err("Open a folder first: a language helper works on a project".into()) };
+        let language = language.read(cx);
+        if language.has_helper(&path) {
+            return Err(format!("The helper for this file is running already ({})", language.status()));
+        }
+        language.how_to_get_helper(&path).ok_or_else(|| "This file's language names no helper, or its pack does not say how to get it (\"server_install\")".to_string())
+    }
+
+    /// A program has ended that may have installed a language helper: helpers that were not
+    /// there are looked for again, for every open file that wants one.
+    fn look_for_helpers_again(&mut self, cx: &mut Context<Self>) {
+        let Some(language) = self.language.clone() else { return };
+        language.update(cx, |language, _| language.forget_missing());
+        for tab in &self.tabs {
+            let Some(path) = tab.editor.read(cx).path.clone() else { continue };
+            if language.read(cx).wants_opening(&path) {
+                let text = tab.editor.read(cx).buffer.text();
+                language.update(cx, |language, _| language.opened(&path, &text));
+            }
+        }
+        cx.notify();
     }
 
     /// Writes the active tab; an untitled one asks where with the native save panel.

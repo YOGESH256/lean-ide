@@ -102,6 +102,9 @@ pub struct EditorView {
     pub path: Option<PathBuf>,
     /// The language of this file, from its name. None means plain text.
     pack: Option<Arc<Pack>>,
+    /// The language the person chose for this file by hand (Language menu), by its pack's
+    /// name. It wins over what the file's ending says until the tab is closed.
+    chosen_language: Option<String>,
     diagnostics: Vec<Diagnostic>,
     /// Counts up whenever they are replaced, so that the minimap knows when to look again.
     diagnostics_version: u64,
@@ -165,6 +168,7 @@ impl EditorView {
             buffer,
             selection: Selection::default(),
             pack: pack_for(path.as_deref(), cx),
+            chosen_language: None,
             path,
             diagnostics: Vec::new(),
             diagnostics_version: 0,
@@ -253,7 +257,23 @@ impl EditorView {
     /// The packs were read again: pick this file's pack again and colour from the top. The
     /// file itself is not touched.
     pub fn packs_changed(&mut self, cx: &mut Context<Self>) {
-        self.pack = pack_for(self.path.as_deref(), cx);
+        // A language chosen by hand stays chosen, in its new form; when its pack is gone the
+        // file's ending decides again.
+        let chosen = self.chosen_language.as_deref().and_then(|name| crate::packs::pack_named(name, cx));
+        if chosen.is_none() {
+            self.chosen_language = None;
+        }
+        self.pack = chosen.or_else(|| pack_for(self.path.as_deref(), cx));
+        self.states_version = u64::MAX;
+        cx.notify();
+    }
+
+    /// Uses this language for the file from now on, whatever its ending says (Language
+    /// menu). It changes the colours, the indentation and the commands; the language helper
+    /// goes by the file's ending and is not changed by this.
+    pub fn use_language(&mut self, pack: Arc<Pack>, cx: &mut Context<Self>) {
+        self.chosen_language = Some(pack.name.clone());
+        self.pack = Some(pack);
         self.states_version = u64::MAX;
         cx.notify();
     }
@@ -263,6 +283,7 @@ impl EditorView {
     pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
         write_whole(&path, &self.buffer.text_for_file())?;
         // A new name can mean a new language: pick the pack again and colour from the top.
+        self.chosen_language = None;
         self.pack = pack_for(Some(&path), cx);
         self.states_version = u64::MAX;
         self.path = Some(path);
@@ -273,6 +294,11 @@ impl EditorView {
     /// The language's name for people ("Python"), or "Plain text" when no pack covers the file.
     pub fn language_name(&self) -> &str {
         self.pack.as_ref().map_or("Plain text", |p| p.name.as_str())
+    }
+
+    /// The name of the file's pack; None when no pack covers it.
+    pub fn pack_name(&self) -> Option<String> {
+        self.pack.as_ref().map(|pack| pack.name.clone())
     }
 
     pub fn cursor(&self) -> Pos {
