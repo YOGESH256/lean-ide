@@ -102,11 +102,21 @@ history and the language helpers all belong to it.
   project again; with nothing noted down it opens no folder and one untitled tab.
 - A folder dropped on the app's icon (or `open -a Lean <folder>`) becomes the project of
   the window; a file dropped there opens as a tab. The window looks for such requests twice
-  a second.
+  a second. A folder that cannot be opened yet (unsaved work, a program still running) is
+  kept and opened as soon as nothing stands in the way, and the status bar says so once.
+  Files that come together with a folder open in the window of that folder.
+- A file named at the start that cannot be a tab of text (a picture, say) does not end the
+  app: its folder is opened and the file is handed to the window, which shows it where it
+  can (the Preview block) or says why not.
+- The notes in `state.json` are shared by every window, and every window is a program of
+  its own. So a change to them is made by one program at a time (a lock file is held for the
+  moment), and a file that cannot be read as notes is left as it is, never written over.
 - On a Mac, `packaging/mac/install.sh` builds the app, makes `Lean.app` with its icon,
   puts it into Applications and installs the command `lean`: `lean .` opens the folder you
   are in, `lean <folder or file>` that one. Each call opens a window of its own. The app is
   signed for the Mac it was built on only; a download for other people needs more (step 4).
+  Another program's command of the same name (the Lean theorem prover has one) is never
+  replaced: the script says so and leaves it alone.
 
 ## Layout: drag anything anywhere
 

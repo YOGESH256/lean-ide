@@ -120,9 +120,7 @@ pub fn remembered(user_dir: Option<&Path>) -> Option<String> {
 /// Notes down which template was chosen, for the next run.
 pub fn remember(user_dir: &Path, file: &str) -> std::io::Result<()> {
     // The other notes in the file (which kits may run their programs) stay.
-    let mut notes = crate::consent::read_state(user_dir).unwrap_or_default();
-    notes.insert("template".to_string(), Value::from(file));
-    crate::consent::write_state(user_dir, &notes)
+    crate::consent::change_state(user_dir, |notes| drop(notes.insert("template".to_string(), Value::from(file))))
 }
 
 /// The project folder of an earlier run, when one was noted down and is still a folder. It is
@@ -136,9 +134,8 @@ pub fn remembered_project(user_dir: Option<&Path>) -> Option<PathBuf> {
 /// Notes down which project folder is open, for the next run.
 pub fn remember_project(user_dir: &Path, folder: &Path) -> std::io::Result<()> {
     // The other notes in the file (the template, which kits may run their programs) stay.
-    let mut notes = crate::consent::read_state(user_dir).unwrap_or_default();
-    notes.insert("project".to_string(), Value::from(folder.to_string_lossy().into_owned()));
-    crate::consent::write_state(user_dir, &notes)
+    let folder = folder.to_string_lossy().into_owned();
+    crate::consent::change_state(user_dir, |notes| drop(notes.insert("project".to_string(), Value::from(folder))))
 }
 
 /// A template is named by a plain file name ending in `.json`: no folders in front (a name

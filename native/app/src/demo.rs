@@ -299,7 +299,9 @@ async fn play(steps: Vec<Step>, cx: &mut AsyncWindowContext) {
                 Ok(())
             }
             Step::Template(choice) => with_shell(cx, |shell, window, cx| shell.use_template(&choice, window, cx)),
-            Step::Folder(folder) => with_shell(cx, |shell, window, cx| shell.open_folder(PathBuf::from(folder), window, cx)),
+            Step::Folder(folder) => with_shell(cx, |shell, window, cx| {
+                shell.open_folder(PathBuf::from(folder), window, cx);
+            }),
             Step::Open { file, line } => with_shell(cx, |shell, _, cx| {
                 let path = shell.project().map(|root| root.join(&file)).unwrap_or_else(|| PathBuf::from(&file));
                 hub::post(Note::OpenFile(path, line), cx);
