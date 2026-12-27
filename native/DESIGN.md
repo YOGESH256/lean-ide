@@ -86,6 +86,28 @@ The core knows nothing about code, the same way it knows nothing about Python. I
 
 The code editor is a block like any other and gets no special treatment.
 
+### The project: one folder per window
+
+A window works on one folder, the project: the file tree, the terminal, the search, the
+history and the language helpers all belong to it.
+
+- `editor <folder>` starts with that folder; `editor <file>` opens the file and takes its
+  folder. Started in a terminal without either, it takes the folder the command was typed in.
+- **File, Open Folder…** (Cmd+Shift+O; `open_folder` for a template's keys) makes another
+  folder the project of the window. The window is built anew for it, so the same things
+  stand in the way as for another kit: unsaved work, and a program that is still running.
+  The status bar says which.
+- The folder that is open is noted down (`project` in `state.json`). Started from the Dock
+  or the Finder, where there is no "folder the command was typed in", the app opens that
+  project again; with nothing noted down it opens no folder and one untitled tab.
+- A folder dropped on the app's icon (or `open -a Lean <folder>`) becomes the project of
+  the window; a file dropped there opens as a tab. The window looks for such requests twice
+  a second.
+- On a Mac, `packaging/mac/install.sh` builds the app, makes `Lean.app` with its icon,
+  puts it into Applications and installs the command `lean`: `lean .` opens the folder you
+  are in, `lean <folder or file>` that one. Each call opens a window of its own. The app is
+  signed for the Mac it was built on only; a download for other people needs more (step 4).
+
 ## Layout: drag anything anywhere
 
 - Any block can be dragged to any edge of any other block (which splits that area), dropped onto
@@ -197,7 +219,7 @@ Floating blocks are part of the template, next to the layout:
   it: `cmd-shift-f`, `ctrl-enter`, `f5`. The template's keys come on top of the built-in ones
   and win over them. A key that types or moves in text needs `cmd`, `ctrl` or `alt` in front.
 - A command's name is either one of the shell's own (`save`, `close_tab`, `next_tab`,
-  `prev_tab`, `new_file`, `open_file`, `find`, `replace`, `find_next`, `find_previous`,
+  `prev_tab`, `new_file`, `open_file`, `open_folder`, `find`, `replace`, `find_next`, `find_previous`,
   `find_in_files`, `stop`, `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
   a pack defines). So one key does the right thing in every language.
 - `on`: when something happens, run these commands of the pack, one after the other and out of
@@ -1511,6 +1533,8 @@ machine what otherwise only a hand can try.
   which step and why: a film with a step silently left out would be a puzzle.
 - The window has to be on screen for the steps that go by place: a window that is not drawn
   keeps the places of its last picture.
+- `{ "folder": "/Users/meera/other-project" }` makes another folder the project, as File,
+  Open Folder… does, without the panel that asks.
 - `LEAN_WINDOW=1240x760` opens the window in that size (in points), for a film that is cut
   to the window.
 - The script is started once for the whole run of the app and plays to whatever is in the
