@@ -22,21 +22,34 @@ case "$ARCH" in
 esac
 
 # Where a file of this Mac would be named inside the program, a made-up folder is named
-# instead. When several of these fit a path, the last one wins: the general one comes first.
+# instead: for the home folder, for cargo's folder of libraries and for this project, which
+# need not lie inside the home folder. When several fit a path, the last one wins for Rust,
+# so the general one comes first.
 REGISTRY="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+# These go to the compilers as one line that is cut at spaces: a path with a space in it
+# would be cut in two and the build would fail with an error about something else.
+for path in "$HOME" "$REGISTRY" "$NATIVE"; do
+  case "$path" in
+    *[[:space:]]*) echo "The download cannot be built here: \"$path\" has a space in it. Build from a folder without one." >&2; exit 1 ;;
+  esac
+done
 RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=$REGISTRY=/crates --remap-path-prefix=$NATIVE=/lean"
-CFLAGS="-ffile-prefix-map=$HOME=/home"
+CFLAGS="-ffile-prefix-map=$HOME=/home -ffile-prefix-map=$REGISTRY=/crates -ffile-prefix-map=$NATIVE=/lean"
 export RUSTFLAGS CFLAGS CXXFLAGS="$CFLAGS"
 
+# Built for the kind of Mac named above, said out loud: left to itself cargo builds for
+# whatever its own tools are made for, which in a translated terminal is not what uname says.
 echo "Building the download (a build of its own: some minutes) ..."
-(cd "$NATIVE" && CARGO_TARGET_DIR="$OUT/build" cargo build --release --locked -p editor)
-PROGRAM="$OUT/build/release/editor"
+(cd "$NATIVE" && CARGO_TARGET_DIR="$OUT/build" cargo build --release --locked --target "$TARGET" -p editor)
+PROGRAM="$OUT/build/$TARGET/release/editor"
 
-# Checked, not assumed: a download that names the builder's home folder is not made.
-if grep -a -q -F "$HOME" "$PROGRAM"; then
-  echo "The built program still names this Mac's home folder. No download was made." >&2
-  exit 1
-fi
+# Checked, not assumed: a download that names one of this Mac's folders is not made.
+for path in "$HOME" "$REGISTRY" "$NATIVE"; do
+  if grep -a -q -F "$path" "$PROGRAM"; then
+    echo "The built program still names a folder of this Mac ($path). No download was made." >&2
+    exit 1
+  fi
+done
 
 APP="$OUT/Lean.app"
 "$HERE/bundle.sh" "$PROGRAM" "$APP"
