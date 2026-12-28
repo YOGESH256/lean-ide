@@ -1485,6 +1485,16 @@ click anywhere on its label as a tick, so the title is an item beside a checkbox
 Not in this kit: making tasks, changing a status or a date, several databases, following changes
 by itself, signing in to Notion through the browser.
 
+### A helper works on the folder it is given
+
+A language helper is looked for on the PATH only, never inside the project, so opening a file
+does not start a program that a downloaded folder brought along. That is not the whole of it:
+some helpers, once running, carry out parts of the project they look at. rust-analyzer, as
+far as is known and not tried here, runs a project's build scripts and its macros. Lean
+does not ask "do you trust this folder?" before a helper starts on it; other editors do.
+Until it does, a folder from an unknown source is better looked at with the helper of its
+language not installed, or as plain text (Language menu).
+
 ## Not in this design
 
 - Tickets and agents. They come later and need only what is already here: a terminal block,
