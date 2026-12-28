@@ -805,7 +805,7 @@ impl Shell {
                 _ => None,
             }
         };
-        let (stem, text) = crate::packs::starter_pack(ending.as_deref());
+        let (stem, text) = crate::packs::starter_pack(ending.as_deref(), &crate::packs::language_names(cx));
         let file = dir.join(crate::paths::free_name(&dir, &stem, "json"));
         if let Err(err) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, text)) {
             self.show(format!("Could not write {}: {err}", file.display()), true, cx);
@@ -831,7 +831,12 @@ impl Shell {
             self.show("A program is still running: stop it (Cmd+.) or let it finish, then get the helper", true, cx);
             return;
         }
-        let words: Vec<String> = line.split_whitespace().map(String::from).collect();
+        // Cut into words the way the pack's other commands are: quotes keep spaces together.
+        let words = match commands::words(&line) {
+            Ok(words) if !words.is_empty() => words,
+            Ok(_) => return self.show("The pack's \"server_install\" is empty", true, cx),
+            Err(why) => return self.show(format!("The pack's \"server_install\" cannot be read: {why}"), true, cx),
+        };
         let dir = self.root.clone().or_else(config::home_dir).unwrap_or_else(|| PathBuf::from("/"));
         hub::post(Note::RunCommand(hub::RunRequest { title: line.clone(), words, dir, project: self.root.clone(), file: None }), cx);
         self.show(format!("Getting {name} with: {line}"), false, cx);
