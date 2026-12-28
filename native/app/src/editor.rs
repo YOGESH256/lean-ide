@@ -12,7 +12,7 @@ use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextRun, UnderlineStyle,
+    MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Style, TextRun, UnderlineStyle,
     UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, quad, relative, size,
 };
 use std::ops::Range;
@@ -34,7 +34,10 @@ actions!(
     ]
 );
 
+use drawn_line::{DrawnLine, LONG_LINE, letters_to_lay_out, scrolled_to_caret, spans_in};
+
 // What other blocks and effects need from the text view, each in a file of its own (see there).
+mod drawn_line;
 mod for_jumps;
 mod for_language;
 pub mod for_minimap;
@@ -145,7 +148,7 @@ pub struct EditorView {
     /// Filled during paint: where the editor is and the shaped visible lines (for hit testing).
     last_bounds: Option<Bounds<Pixels>>,
     text_x: Pixels,
-    layouts: Vec<(usize, ShapedLine)>,
+    layouts: Vec<(usize, DrawnLine)>,
     /// Mouse drag in progress.
     dragging: bool,
     /// Caret position as last painted (content coordinates), for the glide animation.
@@ -1099,6 +1102,30 @@ fn runs_for(line: &str, spans: &[syntax::Span], t: &Theme) -> Vec<TextRun> {
     runs
 }
 
+impl EditorElement {
+    /// Lays out the piece of the long line `i` that is around the view.
+    fn lay_out_piece(&self, i: usize, letter_w: f32, scroll_x: f32, view_w: f32, window: &Window, cx: &App) -> DrawnLine {
+        let view = self.view.read(cx);
+        let (buffer, theme) = (&view.buffer, cx.global::<Theme>());
+        let len = buffer.line_len(i);
+        // Letters are counted in UTF-16 units: the buffer knows their number without reading
+        // the line, and an emoji, which is about two letters wide, counts as two.
+        let (line_start, line_end) = (buffer.utf16_before(Pos::new(i, 0)), buffer.utf16_before(Pos::new(i, len)));
+        let units = letters_to_lay_out(line_end - line_start, letter_w, scroll_x, view_w);
+        let (from, to) = (buffer.pos_at_utf16(line_start + units.start), buffer.pos_at_utf16(line_start + units.end));
+        let text = buffer.slice(from..to);
+        let spans = match &view.pack {
+            // Its colours can only be worked out from the start of the line.
+            Some(pack) if len <= syntax::LONGEST_COLOURED => syntax::highlight_line(buffer.line(i), view.states.at(i), &pack.rules).0,
+            _ => Vec::new(),
+        };
+        let runs = runs_for(&text, &spans_in(&spans, from.col..to.col), theme);
+        let shaped = window.text_system().shape_line(SharedString::from(text), px(theme.font_size), &runs, None);
+        let place = |units: usize| px(units as f32 * letter_w);
+        DrawnLine::piece(shaped, from.col, place(buffer.utf16_before(from) - line_start), place(line_end - line_start))
+    }
+}
+
 impl Element for EditorElement {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -1160,10 +1187,27 @@ impl Element for EditorElement {
         let sel_range = sel.range();
         let tail = px(f32::from(font_size) * EOL_TAIL_EM);
 
+        // How wide the text's part of the editor is.
+        let view_w = (f32::from(bounds.size.width) - f32::from(text_x) - margin).max(1.0);
+        // The cursor moved along a long line: where it will be is worked out before the line is
+        // laid out, because only what is in view then is laid out.
+        let long_line = |view: &EditorView, line: usize| view.buffer.line_len(line) > LONG_LINE;
+        if autoscroll_x && long_line(self.view.read(cx), head.line) {
+            let view = self.view.read(cx);
+            // Where it is in the piece that was drawn last; elsewhere, about where it will be.
+            let drawn = view.layouts.iter().find(|(line, drawn)| *line == head.line && drawn.cols().contains(&head.col));
+            let x = drawn.map_or_else(|| view.buffer.snapshot().utf16_col(head) as f32 * letter_w, |(_, drawn)| f32::from(drawn.x_for_index(head.col)));
+            scroll_x = scrolled_to_caret(scroll_x, x, CARET_W, view_w, H_SCROLL_MARGIN).max(0.0);
+        }
+
         // Shape visible lines, coloured by the file's pack (plain when it has none).
         let pack = self.view.read(cx).pack.clone();
         let mut layouts = Vec::with_capacity(last.saturating_sub(first));
         for i in first..last {
+            if long_line(self.view.read(cx), i) {
+                layouts.push((i, self.lay_out_piece(i, letter_w, scroll_x, view_w, window, cx)));
+                continue;
+            }
             let (line, state) = {
                 let v = self.view.read(cx);
                 (v.buffer.line(i).to_string(), v.states.at(i))
@@ -1174,23 +1218,17 @@ impl Element for EditorElement {
             };
             let runs = runs_for(&line, &spans, cx.global::<Theme>());
             let shaped = window.text_system().shape_line(SharedString::from(line), font_size, &runs, None);
-            layouts.push((i, shaped));
+            layouts.push((i, DrawnLine::whole(shaped)));
         }
 
         // Horizontal scroll: after a caret move keep it in view with a margin; never scroll
         // further than the widest visible line (or the caret) needs.
-        let view_w = (f32::from(bounds.size.width) - f32::from(text_x) - margin).max(1.0);
         let widest = layouts.iter().map(|(_, l)| f32::from(l.width())).fold(0.0, f32::max);
         let caret_x = layouts.iter().find(|(i, _)| *i == head.line).map(|(_, l)| f32::from(l.x_for_index(head.col)));
         let mut max_x = widest + H_SCROLL_MARGIN - view_w;
         if let Some(x) = caret_x {
             if autoscroll_x {
-                let margin = H_SCROLL_MARGIN.min(view_w / 3.0);
-                if x - scroll_x < margin {
-                    scroll_x = x - margin;
-                } else if x + CARET_W - scroll_x > view_w - margin {
-                    scroll_x = x + CARET_W - view_w + margin;
-                }
+                scroll_x = scrolled_to_caret(scroll_x, x, CARET_W, view_w, H_SCROLL_MARGIN);
             }
             max_x = max_x.max(x + CARET_W + H_SCROLL_MARGIN - view_w);
         }
@@ -1276,24 +1314,23 @@ impl Element for EditorElement {
                         window.paint_quad(fill(Bounds::from_corners(point(text_left + x0, y), point(text_left + x1, y + px(lh))), selection_c));
                     }
                 }
-                let _ = shaped.paint(point(text_left, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+                shaped.paint(point(text_left, y), px(lh), window, cx);
                 if let Some(name) = link.as_ref().filter(|name| name.start.line == i) {
                     let (x0, x1) = (shaped.x_for_index(name.start.col), shaped.x_for_index(name.end.col));
                     let style = UnderlineStyle { thickness: px(1.0), color: Some(link_c), wavy: false };
                     window.paint_underline(point(text_left + x0, y + px(lh - 3.0)), x1 - x0, &style);
                 }
                 // Squiggles under the part of each diagnostic on this line.
-                let text = shaped.text.as_ref();
-                let len = text.len();
+                let cols = shaped.cols();
                 for &(a, b, color) in &diags {
                     if i < a.line || i > b.line {
                         continue;
                     }
-                    let c0 = if i == a.line { a.col.min(len) } else { 0 };
-                    let mut c1 = if i == b.line { b.col.min(len) } else { len };
+                    let c0 = if i == a.line { a.col.clamp(cols.start, cols.end) } else { cols.start };
+                    let mut c1 = if i == b.line { b.col.clamp(cols.start, cols.end) } else { cols.end };
                     if a == b {
                         // An empty range marks the character after it (or the line end).
-                        c1 = text[c0..].chars().next().map_or(c0, |ch| c0 + ch.len_utf8());
+                        c1 = shaped.next_col(c0).unwrap_or(c0);
                     } else if c1 <= c0 {
                         continue;
                     }
@@ -1340,7 +1377,7 @@ impl Element for EditorElement {
                 // How wide the letter under the cursor is: a box or a line as wide as it. At
                 // the end of a line there is no letter; then as wide as a letter usually is.
                 let under = layouts.iter().find(|(i, _)| *i == head.line).and_then(|(_, line)| {
-                    let next = head.col + line.text.get(head.col..)?.chars().next()?.len_utf8();
+                    let next = line.next_col(head.col)?;
                     Some(f32::from(line.x_for_index(next) - line.x_for_index(head.col)))
                 });
                 let wide = under.filter(|width| *width >= 1.0).unwrap_or(letter_w);
