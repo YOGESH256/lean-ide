@@ -352,12 +352,22 @@ impl Rope {
     /// The byte at which line `line` starts (counted from 0). For a line behind the last one:
     /// the end of the text.
     pub fn line_start(&self, line: usize) -> usize {
-        if line > self.totals().line_ends {
-            return self.len();
+        let (_, leaf_start, at) = self.leaf_before_line(line);
+        leaf_start + at
+    }
+
+    /// Where line `line` starts, as the leaf that holds the line end before it, where that leaf
+    /// starts, and the place in the leaf. (That can be the very end of the leaf: the line
+    /// itself is then in the next one.)
+    pub fn leaf_before_line(&self, line: usize) -> (&str, usize, usize) {
+        if line == 0 || line > self.totals().line_ends {
+            let at = if line == 0 { 0 } else { self.len() };
+            let (leaf, start) = self.leaf_at(at);
+            return (leaf, start, at - start);
         }
-        let (mut node, mut start, mut ends) = (&*self.top, 0, line);
         // The line starts behind this many line ends. Walk to the leaf that holds the last one.
-        while ends > 0 {
+        let (mut node, mut start, mut ends) = (&*self.top, 0, line);
+        loop {
             match node {
                 Node::Branch { left, right, .. } => {
                     let on_the_left = left.totals();
@@ -371,11 +381,10 @@ impl Rope {
                 }
                 Node::Leaf { text, .. } => {
                     let end = text.match_indices('\n').nth(ends - 1).map_or(text.len(), |(at, _)| at + 1);
-                    return start + end;
+                    return (text, start, end);
                 }
             }
         }
-        0
     }
 
     /// What is counted in the text before byte `at`: its line ends say which line `at` is on.

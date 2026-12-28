@@ -340,11 +340,11 @@ pub fn replace_all(buffer: &mut Buffer, query: &Query, with: &str) -> usize {
     for (line, line_text) in text.lines().enumerate() {
         let mut from = 0;
         while let Some(cols) = needle.next_in_line(&line_text, from) {
-            let here = place(line, cols.clone());
-            match stretches.last_mut().filter(|_| line_start + cols.start - last_end < NEAR) {
+            let (here, start) = (place(line, cols.clone()), line_start + cols.start);
+            match stretches.last_mut().filter(|_| start - last_end < NEAR) {
                 // What stands between the place before and this one stays as it is.
                 Some((stretch, new_text)) => {
-                    new_text.push_str(&text.slice(stretch.end..here.start));
+                    new_text.push_str(&text.text.read(last_end..start));
                     new_text.push_str(with);
                     stretch.end = here.end;
                 }

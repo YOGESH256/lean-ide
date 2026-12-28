@@ -263,9 +263,14 @@ impl Buffer {
     /// change; for its length alone there is `line_len`.
     pub fn line(&self, i: usize) -> &str {
         assert!(i < self.line_count(), "line {i} of {}", self.line_count());
-        let start = self.now.text.line_start(i);
-        let (leaf, leaf_start) = self.now.text.leaf_at(start);
-        let rest = &leaf[start - leaf_start..];
+        let (mut leaf, mut leaf_start, mut at) = self.now.text.leaf_before_line(i);
+        if at == leaf.len() {
+            // It starts with the next leaf (or is the empty line at the end of the text).
+            let start = leaf_start + at;
+            (leaf, leaf_start) = self.now.text.leaf_at(start);
+            at = start - leaf_start;
+        }
+        let rest = &leaf[at..];
         match rest.find('\n') {
             Some(end) => &rest[..end],
             // The last line of all ends with the text.
