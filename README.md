@@ -6,9 +6,9 @@ One small file says which Blocks are in the window, where they sit and how every
 Save the file and the window changes while you watch. No settings screen, no extension store,
 no restart.
 
-[![The first seconds of the film: a template file is typed, and with every save a Block appears](assets/lean-preview.webp)](https://github.com/YOGESH256/lean-ide/releases/download/film/lean-launch.mp4)
+[![The first seconds of the film: a template file is typed, and with every save a Block appears](assets/lean-preview.webp)](https://drive.google.com/file/d/1deEK83iDlktYQf_wakf9h4y9qoiObSRG/view)
 
-**[Watch the film (60 seconds, with sound)](https://github.com/YOGESH256/lean-ide/releases/download/film/lean-launch.mp4)**
+**[Watch the film (60 seconds, with sound)](https://drive.google.com/file/d/1deEK83iDlktYQf_wakf9h4y9qoiObSRG/view)**
 
 Lean is native. It draws its own window with [GPUI](https://www.gpui.rs/), the toolkit of the
 Zed editor, and has no browser inside. The download is 8 MB and the app takes 22 MB on disk.
