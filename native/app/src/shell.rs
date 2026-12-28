@@ -1147,7 +1147,8 @@ impl Shell {
     pub(crate) fn set_menus(&mut self, cx: &mut Context<Self>) {
         let blocks: Vec<BlockLine> = self.blocks.iter().map(|block| BlockLine { id: block.id().to_string(), title: block.title().to_string(), place: self.place_of(block.id()) }).collect();
         let languages = crate::packs::language_names(cx);
-        menus::set(&self.template_choices, &self.choice, &languages, &blocks, cx);
+        let kits_to_add = config::kits_to_add(self.user_dir.as_deref());
+        menus::set(&self.template_choices, &self.choice, &languages, &blocks, &kits_to_add, cx);
     }
 
     /// Binds the template's keys on top of the built-in ones. A key that cannot be bound is
@@ -1347,6 +1348,31 @@ impl Shell {
         if choices != self.template_choices {
             self.template_choices = choices;
             self.set_menus(cx);
+        }
+    }
+
+    /// An "Add" line of the Kit menu: puts a kit that comes with the program among the
+    /// user's kits and then chooses it, as if it had been picked from the menu. Choosing can
+    /// still be refused (unsaved work, a running program) or asked about (a kit that starts
+    /// programs); the kit is in the menu either way.
+    pub fn add_kit(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(user_dir) = self.user_dir.clone() else {
+            self.show("There is no home folder to keep kits in", true, cx);
+            return;
+        };
+        match config::add_built_in_kit(&user_dir, folder) {
+            Ok(choice) => {
+                // The menu changes even when the list of choices does not (the kit was
+                // there but unusable): the "Add" line has to go.
+                let (choices, _) = config::all_choices(Some(&user_dir));
+                self.template_choices = choices;
+                self.set_menus(cx);
+                self.use_template(&choice, window, cx);
+            }
+            Err(err) => {
+                self.show(err, true, cx);
+                self.set_menus(cx);
+            }
         }
     }
 

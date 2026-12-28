@@ -15,7 +15,7 @@ mod wiring;
 
 pub use colour::{Hsl, Rgb, colour_code, contrast, least_contrast, typed_colour};
 pub use consent::{allow, as_list, is_allowed, mark, mark_of_text, programs_lines, programs_mark, what_runs};
-pub use kit::{KIT_TEMPLATE, Kit, all_choices, is_choice, kit_folder, kit_of, kits, template_place};
+pub use kit::{BUILT_IN_KITS, BuiltInKit, KIT_TEMPLATE, Kit, add_built_in_kit, all_choices, is_choice, kit_folder, kit_of, kits, kits_to_add, template_place};
 pub use wiring::{EVENTS, SHELL_COMMANDS};
 pub use shuffle::shuffle;
 pub use template::{Limits, LookChange, Setting, limits, part_at};

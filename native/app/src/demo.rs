@@ -64,7 +64,8 @@ pub enum Step {
     /// Make another folder the project of the window (File, Open Folder… without the panel).
     Folder(String),
     /// Choose a line of the Template or the Language menu, by a short name: "edit_template",
-    /// "new_template", "edit_language", "new_language", "get_helper", or "language:Python".
+    /// "new_template", "edit_language", "new_language", "get_helper", "language:Python", or
+    /// "add_kit:todo" (an "Add" line of the Kit menu).
     Menu(String),
     /// Open a file of the project, maybe at a line (counted from 1).
     Open { file: String, line: Option<usize> },
@@ -132,8 +133,9 @@ fn step_from(step: &Value) -> Result<Step, String> {
         return text("template").filter(|name| config::is_choice(name)).map(Step::Template).ok_or("\"template\" must name a template file (\"matrix.json\") or a kit (\"kits/todo\")".into());
     }
     if fields.contains_key("menu") {
-        let known = |line: &String| MENU_LINES.contains(&line.as_str()) || line.strip_prefix("language:").is_some_and(|name| !name.is_empty());
-        return text("menu").filter(known).map(Step::Menu).ok_or(format!("\"menu\" must be one of {} or \"language:<name>\"", MENU_LINES.join(", ")));
+        let named = |line: &String, kind: &str| line.strip_prefix(kind).is_some_and(|name| !name.is_empty());
+        let known = |line: &String| MENU_LINES.contains(&line.as_str()) || named(line, "language:") || named(line, "add_kit:");
+        return text("menu").filter(known).map(Step::Menu).ok_or(format!("\"menu\" must be one of {}, \"language:<name>\" or \"add_kit:<folder>\"", MENU_LINES.join(", ")));
     }
     if fields.contains_key("folder") {
         return text("folder").filter(|folder| !folder.is_empty()).map(Step::Folder).ok_or("\"folder\" must be a folder's path".into());
@@ -338,10 +340,13 @@ async fn play(steps: Vec<Step>, cx: &mut AsyncWindowContext) {
                 "edit_language" => shell.edit_language(cx),
                 "new_language" => shell.new_language(cx),
                 "get_helper" => shell.get_helper(cx),
-                other => {
-                    let name = other.strip_prefix("language:").unwrap_or(other).to_string();
-                    shell.send(crate::blocks::Command::Language(name), window, cx);
-                }
+                other => match other.strip_prefix("add_kit:") {
+                    Some(folder) => shell.add_kit(folder, window, cx),
+                    None => {
+                        let name = other.strip_prefix("language:").unwrap_or(other).to_string();
+                        shell.send(crate::blocks::Command::Language(name), window, cx);
+                    }
+                },
             }),
             Step::Folder(folder) => with_shell(cx, |shell, window, cx| {
                 shell.open_folder(PathBuf::from(folder), window, cx);
