@@ -572,8 +572,20 @@ Every field except `name` and `files` may be left out:
 A misspelled field name, or a wrong kind of value, is reported by name; the pack is then not
 used and everything else keeps working.
 
-**Where packs come from, and when.** The packs built into the program (Python, JavaScript,
-TypeScript, each with its JSX variant) are read first, then every `*.json` in the user's
+**Which helper a built-in pack names** was tried on a real Mac for three of them (suggestions
+and jump to definition, 2026-12-28): Python with `pyright-langserver`, C with the `clangd`
+that comes with Apple's developer tools, and TypeScript with `tsc --lsp --stdio`, the helper
+that TypeScript itself brings since version 7. The older `typescript-language-server` does
+not work with TypeScript 7 (it ends with "could not find a valid TypeScript installation"),
+which is why the TypeScript and JavaScript packs no longer name it. A project that still
+has TypeScript 5 or 6 in its own `node_modules` gets no helper from `tsc --lsp`: for such a
+project the pack's `server` line is changed to `typescript-language-server --stdio`
+(Language, Edit This Language). The other packs' helpers (rust-analyzer, gopls, the
+vscode-*-language-server family, bash-language-server) were not tried.
+
+**Where packs come from, and when.** The packs built into the program are read first
+(Python, JavaScript and TypeScript with their JSX variants, Rust, Go, C, C++, JSON, HTML,
+CSS, Markdown and Shell; each names its helper and how to get it, and Markdown has none), then every `*.json` in the user's
 `~/.lean/packs/`, then those a kit brings in its own `packs/`. A pack with the name of one
 read before takes its place. The folders are followed while the app runs, as a template is:
 a pack file that is put there, changed or taken away takes effect within half a second,
