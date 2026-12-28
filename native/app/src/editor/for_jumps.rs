@@ -63,7 +63,9 @@ impl EditorView {
     /// Cmd+click on a name: the cursor goes there, as with any click, and the editor block is
     /// asked to jump. Returns false when it was no such click.
     pub(super) fn click_name(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
-        if !event.modifiers.platform || event.click_count != 1 || self.name_under(event.position, cx).is_none() {
+        // Without a helper to ask there is nothing to jump to: the click stays an ordinary
+        // click (and may start a selection by dragging), as it always was.
+        if !self.can_jump || !event.modifiers.platform || event.click_count != 1 || self.name_under(event.position, cx).is_none() {
             return false;
         }
         self.dragging = false;

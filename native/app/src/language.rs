@@ -145,6 +145,18 @@ impl Language {
         self.servers.retain(|_, server| !matches!(server, Server::Missing));
     }
 
+    /// The person asked for the helper of `path` to be got (Language, Get the Helper). One
+    /// that had stopped by itself counts as missing from now on: its install may have been
+    /// broken, and after the command has run it is looked for and started again like one
+    /// that was never there.
+    pub fn helper_is_being_got(&mut self, path: &Path) {
+        if let Some(key) = self.server_key(path)
+            && matches!(self.servers.get(&key), Some(Server::Stopped))
+        {
+            self.servers.insert(key, Server::Missing);
+        }
+    }
+
     /// A server has ended by itself. The files that were open on it are on no server any more,
     /// so that they count as wanting to be opened: a new copy of the same program knows
     /// nothing of them until it is told. Returns those files.

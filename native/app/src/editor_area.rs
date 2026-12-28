@@ -538,6 +538,14 @@ impl EditorArea {
         language.how_to_get_helper(&path).ok_or_else(|| "This file's language names no helper, or its pack does not say how to get it (\"server_install\")".to_string())
     }
 
+    /// The command that gets the helper for the file in front is about to run: a helper that
+    /// had stopped is to be started again when it has ended.
+    pub fn helper_is_being_got(&mut self, cx: &mut Context<Self>) {
+        if let (Some(path), Some(language)) = (self.front_path(cx), self.language.clone()) {
+            language.update(cx, |language, _| language.helper_is_being_got(&path));
+        }
+    }
+
     /// A program has ended that may have installed a language helper: helpers that were not
     /// there are looked for again, for every open file that wants one.
     fn look_for_helpers_again(&mut self, cx: &mut Context<Self>) {
