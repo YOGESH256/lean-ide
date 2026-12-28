@@ -1348,9 +1348,17 @@ typed, before → after:
 | Saving the 1,000,000 lines, once | 560 ms → 40 ms |
 
 A line longer than 10 KB is laid out only around the part in view, and one longer than 100 KB
-gets no colours (`app/src/editor/drawn_line.rs`, `syntax::LONGEST_COLOURED`). In such a line
-letters out of view are taken to be as wide as a letter of the code font usually is; with many
-that are not (Chinese ones, say) the text can jump a little when the view is moved far.
+gets no colours (`app/src/editor/drawn_line.rs`, `syntax::LONGEST_COLOURED`). How wide the
+letters before that part are is not known then. It is not guessed anew for every drawing: with
+Chinese letters, twice as wide as others, the text would jump about and the cursor get lost.
+The piece that was drawn last is used again for as long as it covers the view and holds the
+cursor. When the view gets to its edge, a new piece is laid out so that the letter in the
+middle of the view stays where it was. A guess is made only for a jump to a part of the line
+that was not laid out. Two things follow from that. How far one can scroll to the right is only
+about right until one gets near the end. And when several long lines are in view, one of them
+(the cursor's, or else the first) decides how far the text is scrolled, so the others can shift
+sideways once, when it turns out that its guess was wrong.
+Tested with made-up letters and, on a Mac, with letters laid out by the system without a window.
 
 ### Still slow
 
