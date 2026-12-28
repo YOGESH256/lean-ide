@@ -287,6 +287,11 @@ impl Language {
     }
 
     /// Starts the server that the pack for `path` names, unless that was already tried.
+    ///
+    /// The program is looked for where the user's shell looks, and never among the tools the
+    /// project brings along (`node_modules/.bin`, `.venv/bin`). A server starts as soon as a file
+    /// is opened, without anybody being asked: a folder somebody downloaded must not be able to
+    /// put a program of its own in the server's place.
     fn start_server_for(&mut self, path: &Path) {
         let Some(pack) = self.packs.for_path(path) else { return };
         let Some(command) = &pack.server else { return };
@@ -295,7 +300,7 @@ impl Language {
             return;
         }
         let name = &command[0];
-        let client = match lsp::find_program(name, &self.root) {
+        let client = match lsp::find_on_path(name) {
             None => {
                 // Said with where help is: the Language menu offers to get it.
                 let can_be_got = pack.server_install.is_some();

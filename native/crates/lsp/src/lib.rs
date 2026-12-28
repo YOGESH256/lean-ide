@@ -540,9 +540,10 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
 }
 
-/// Finds a program by name, in the project's own tool folders and then in the PATH. Language
-/// servers and commands are looked up the same way, so the rule lives in one place.
-pub use commands::find_program;
+/// Finds a language server by its name where the user's shell would find it. Never in the
+/// project: a server starts without a question as soon as a file is opened, so the opened folder
+/// must not decide which program that is.
+pub use commands::find_on_path;
 
 /// Byte offset inside `line` of the position `utf16` units in. Past the end gives the line length.
 pub fn utf16_to_byte(line: &str, utf16: usize) -> usize {
