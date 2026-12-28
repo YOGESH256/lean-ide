@@ -5,6 +5,11 @@
 //! task on the UI thread picks them up every 50 ms and emits them as `LanguageEvent`s. The same
 //! task sends typed changes to the server, at most once per 150 ms per file.
 //!
+//! A server that can take it is sent only the part of the text that is new. Nobody has to write
+//! down every edit for that: the text the server was last told is kept (as a `Snapshot`, which
+//! costs next to nothing), and when it is time to send, the text of now is compared with it. So
+//! what is sent always leads from the one to the other, whatever happened in between.
+//!
 //! Whoever asks a server something (Outline, Docs, the editor for its suggestions and for the
 //! place where a name is defined) does it through one of the `ask_...` functions: they give a
 //! number at once, and the answer comes later as an event with that number.
@@ -16,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use text::Buffer;
+use text::{Buffer, Snapshot};
 
 /// How often the UI thread looks for news from the server.
 const POLL: Duration = Duration::from_millis(50);
@@ -96,7 +101,9 @@ pub struct Language {
     /// on its way already, and nobody would ever take it back.
     left: HashSet<(PathBuf, String)>,
     /// Changed files whose new text has not been sent yet, with the time of the last edit.
-    pending: HashMap<PathBuf, (String, Instant)>,
+    pending: HashMap<PathBuf, (Snapshot, Instant)>,
+    /// The text of each open file as its server was last told it.
+    told: HashMap<PathBuf, Snapshot>,
     /// Files opened before it was settled where programs are looked for (the user's shell is
     /// asked at the start, which takes a moment), with their text as it is now. A server that
     /// is "not found" in that moment may only be not found yet, and one that is found may not
@@ -138,6 +145,18 @@ impl Language {
         self.servers.retain(|_, server| !matches!(server, Server::Missing));
     }
 
+    /// The person asked for the helper of `path` to be got (Language, Get the Helper). One
+    /// that had stopped by itself counts as missing from now on: its install may have been
+    /// broken, and after the command has run it is looked for and started again like one
+    /// that was never there.
+    pub fn helper_is_being_got(&mut self, path: &Path) {
+        if let Some(key) = self.server_key(path)
+            && matches!(self.servers.get(&key), Some(Server::Stopped))
+        {
+            self.servers.insert(key, Server::Missing);
+        }
+    }
+
     /// A server has ended by itself. The files that were open on it are on no server any more,
     /// so that they count as wanting to be opened: a new copy of the same program knows
     /// nothing of them until it is told. Returns those files.
@@ -148,6 +167,7 @@ impl Language {
         for path in &files {
             // Its unsent text is of no use: the whole text is sent when the file is opened.
             self.pending.remove(path);
+            self.told.remove(path);
         }
         files
     }
@@ -205,7 +225,7 @@ impl Language {
                 // Now that it is known where programs are, the files that waited are opened.
                 if !this.waiting.is_empty() && commands::path_is_settled() {
                     for (path, text) in std::mem::take(&mut this.waiting) {
-                        this.open_again(&path, &text);
+                        this.open_again(&path, text.as_str());
                     }
                     cx.notify();
                 }
@@ -216,7 +236,7 @@ impl Language {
                 break;
             }
         });
-        Self { root, packs, servers: HashMap::new(), on_server: HashMap::new(), left: HashSet::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: poll }
+        Self { root, packs, servers: HashMap::new(), on_server: HashMap::new(), left: HashSet::new(), status: String::new(), pending: HashMap::new(), told: HashMap::new(), waiting: HashMap::new(), events, _poll: poll }
     }
 
     /// One short line for the status bar: "<server> running", "<server> not found", or
@@ -227,7 +247,7 @@ impl Language {
 
     /// A file was opened in a tab. Starts its language's server if that is not running yet, also
     /// when it had stopped. Other files may want to be opened on it then (`wants_opening`).
-    pub fn opened(&mut self, path: &Path, text: &str) {
+    pub fn opened(&mut self, path: &Path, text: impl Into<Snapshot>) {
         if let Some(key) = self.server_key(path)
             && matches!(self.servers.get(&key), Some(Server::Stopped))
         {
@@ -238,9 +258,10 @@ impl Language {
 
     /// Hands a file that has been open in its tab to its language's server, when it is on none
     /// (see `wants_opening`). A server that has stopped is not started again by this.
-    pub fn open_again(&mut self, path: &Path, text: &str) {
+    pub fn open_again(&mut self, path: &Path, text: impl Into<Snapshot>) {
+        let text = text.into();
         if !commands::path_is_settled() {
-            self.waiting.insert(path.to_path_buf(), text.to_string());
+            self.waiting.insert(path.to_path_buf(), text.text());
             return;
         }
         self.start_server_for(path);
@@ -248,7 +269,8 @@ impl Language {
         let id = self.packs.for_path(path).map(|pack| pack.id.clone()).unwrap_or_default();
         let Some(key) = self.server_key(path) else { return };
         if let Some(client) = self.servers.get_mut(&key).and_then(Server::client_mut) {
-            client.open(path, text, &id);
+            client.open(path, &text.text(), &id);
+            self.told.insert(path.to_path_buf(), text);
             // Back on this server: what it says about the file counts again.
             self.left.remove(&(path.to_path_buf(), key.clone()));
             self.on_server.insert(path.to_path_buf(), key);
@@ -257,14 +279,28 @@ impl Language {
     }
 
     /// An open file's text changed. Sent a little later, once typing pauses.
-    pub fn changed(&mut self, path: &Path, text: &str) {
+    pub fn changed(&mut self, path: &Path, text: impl Into<Snapshot>) {
+        let text = text.into();
         if let Some(waiting) = self.waiting.get_mut(path) {
-            *waiting = text.to_string();
+            *waiting = text.text();
             return;
         }
         if self.server_for(path).is_some() {
-            self.pending.insert(path.to_path_buf(), (text.to_string(), Instant::now()));
+            self.pending.insert(path.to_path_buf(), (text, Instant::now()));
         }
+    }
+
+    /// Tells the server of `path` the text that it was not told yet, if there is any.
+    fn send_unsent(&mut self, path: &Path) {
+        let Some((now, _)) = self.pending.remove(path) else { return };
+        let told = self.told.remove(path);
+        let Some(client) = self.server_for(path) else { return };
+        match news(told.as_ref().filter(|_| client.takes_parts()), &now) {
+            News::None => {}
+            News::Part(part) => client.change_part(path, &part),
+            News::Whole => client.change(path, &now.text()),
+        }
+        self.told.insert(path.to_path_buf(), now);
     }
 
     /// A tab was closed.
@@ -274,6 +310,7 @@ impl Language {
             client.close(path);
             self.pending.remove(path);
         }
+        self.told.remove(path);
         self.on_server.remove(path);
     }
 
@@ -308,11 +345,8 @@ impl Language {
         }
         // The server must know the text as it is on screen, or its answer is about lines that
         // are somewhere else by now. So a change that still waits is sent first.
-        let unsent = self.pending.remove(path);
+        self.send_unsent(path);
         let Some(client) = self.server_for(path) else { return Asked::NoHelper };
-        if let Some((text, _)) = unsent {
-            client.change(path, &text);
-        }
         Asked::Question(question(client))
     }
 
@@ -381,13 +415,36 @@ impl Language {
         let settled: Vec<PathBuf> =
             self.pending.iter().filter(|(_, (_, at))| now.duration_since(*at) >= DEBOUNCE).map(|(p, _)| p.clone()).collect();
         for path in settled {
-            if let Some((text, _)) = self.pending.remove(&path) {
-                if let Some(client) = self.server_for(&path) {
-                    client.change(&path, &text);
-                }
-            }
+            self.send_unsent(&path);
         }
     }
+}
+
+/// What a server has to be told so that it knows a file's text again.
+#[derive(Debug, PartialEq)]
+enum News {
+    /// The text is what it was told last.
+    None,
+    /// This part is new.
+    Part(lsp::Part),
+    /// The whole text.
+    Whole,
+}
+
+/// What leads a server from the text it was `told` last to the text of `now`. Without a known
+/// last text (or when the server does not take parts) that is the whole text.
+///
+/// It is the whole text also when a carriage return stands inside a line of either. To this
+/// editor that is a sign like any other; to a server it is a line end, so the two would not
+/// mean the same place by "line 7".
+fn news(told: Option<&Snapshot>, now: &Snapshot) -> News {
+    let Some(told) = told.filter(|told| !told.has_stray_returns() && !now.has_stray_returns()) else { return News::Whole };
+    let Some(changed) = now.difference_from(told) else { return News::None };
+    News::Part(lsp::Part {
+        start: (changed.start.line, told.utf16_col(changed.start)),
+        end: (changed.old_end.line, told.utf16_col(changed.old_end)),
+        text: now.slice(changed.start..changed.new_end),
+    })
 }
 
 /// Whether findings that `server` reports for `path` are shown. Not when the file is open on
@@ -429,6 +486,9 @@ pub fn to_editor_diagnostics(buffer: &Buffer, items: &[lsp::Diagnostic]) -> Vec<
 }
 
 #[cfg(test)]
+mod real_helpers;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use text::Pos;
@@ -436,7 +496,7 @@ mod tests {
     /// The connection to the servers without a window, and with no server running yet.
     fn alone() -> Language {
         let (events, _) = mpsc::channel();
-        Language { root: PathBuf::from("/"), packs: Packs::load_from(&[]).0, servers: HashMap::new(), on_server: HashMap::new(), left: HashSet::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: Task::ready(()) }
+        Language { root: PathBuf::from("/"), packs: Packs::load_from(&[]).0, servers: HashMap::new(), on_server: HashMap::new(), left: HashSet::new(), status: String::new(), pending: HashMap::new(), told: HashMap::new(), waiting: HashMap::new(), events, _poll: Task::ready(()) }
     }
 
     /// `cat` stands in for a server: it takes whatever it is sent.
@@ -629,6 +689,55 @@ mod tests {
         assert_eq!(language.pending.len(), 1);
         assert!(matches!(language.ask_outline(path), Asked::Question(_)));
         assert!(language.pending.is_empty());
+    }
+
+    #[test]
+    fn a_server_is_told_only_what_is_new() {
+        let mut buffer = Buffer::new("one\ntwo 😀 x\nthree\n");
+        let told = buffer.snapshot();
+        assert_eq!(news(Some(&told), &told), News::None);
+        // Two changes on two lines are one part that holds both. Its end is counted in the text
+        // the server knows, in UTF-16 units: the emoji is two.
+        buffer.insert(Pos::new(0, 3), "!");
+        buffer.replace(Pos::new(1, 9)..Pos::new(1, 10), "é");
+        let part = lsp::Part { start: (0, 3), end: (1, 8), text: "!\ntwo 😀 é".into() };
+        assert_eq!(news(Some(&told), &buffer.snapshot()), News::Part(part));
+        // Typed and taken back: nothing to tell, whatever happened in between.
+        buffer.undo();
+        buffer.undo();
+        assert_eq!(news(Some(&told), &buffer.snapshot()), News::None);
+        // Nothing is known of what the server has: the whole text.
+        assert_eq!(news(None, &buffer.snapshot()), News::Whole);
+        // A CR inside a line is a line end to a server and none here: the whole text, also
+        // when it is taken out again.
+        buffer.insert(Pos::new(2, 1), "\r");
+        let with_return = buffer.snapshot();
+        assert_eq!(news(Some(&told), &with_return), News::Whole);
+        buffer.undo();
+        assert_eq!(news(Some(&with_return), &buffer.snapshot()), News::Whole);
+        // The CRs of Windows line ends are not in the way.
+        assert!(matches!(news(Some(&Snapshot::from("a\r\nb\r\n")), &Snapshot::from("a\r\nc\r\n")), News::Part(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_server_was_told_is_known_until_the_file_is_closed_there() {
+        let mut language = alone();
+        let path = Path::new("/a.py");
+        language.servers.insert("cat".into(), stand_in());
+        language.on_server.insert(path.to_path_buf(), "cat".into());
+        language.changed(path, "x = 1");
+        assert!(language.told.is_empty(), "it waits for a pause");
+        language.ask_outline(path);
+        assert_eq!(language.told[path].text(), "x = 1");
+        language.closed(path);
+        assert!(language.told.is_empty());
+        // A server that ended knows nothing any more.
+        language.on_server.insert(path.to_path_buf(), "cat".into());
+        language.changed(path, "x = 2");
+        language.ask_outline(path);
+        language.server_gone("cat");
+        assert!(language.told.is_empty());
     }
 
     fn diag(start: (usize, usize), end: (usize, usize)) -> lsp::Diagnostic {

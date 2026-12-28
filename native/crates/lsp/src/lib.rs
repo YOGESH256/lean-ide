@@ -125,6 +125,25 @@ impl Question {
     }
 }
 
+/// A stretch of a file that has another text now. Places are as the server counts them: line,
+/// then column in UTF-16 units.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// Where the stretch starts and ends in the text the server was last told.
+    pub start: Place,
+    pub end: Place,
+    /// What stands there now.
+    pub text: String,
+}
+
+/// Whether a server, by its answer to `initialize`, can be told of a change as the parts that
+/// are new ("incremental sync", kind 2). It says so in one of two forms: the number alone, or an
+/// object with the number as `change`. Whatever else it says, it gets the whole text.
+fn takes_parts(answer: &Value) -> bool {
+    let sync = &answer["capabilities"]["textDocumentSync"];
+    sync.as_u64().or(sync["change"].as_u64()) == Some(2)
+}
+
 /// How long a dropped client waits for the server to leave on its own before killing it.
 const EXIT_GRACE: Duration = Duration::from_millis(1500);
 
@@ -142,6 +161,9 @@ struct Writer {
     /// The signs after which the server wants to be asked for suggestions (a "." mostly). It
     /// names them when it starts; empty until then.
     signs: Vec<String>,
+    /// The server can be told of a change as the part that is new (see `takes_parts`). False
+    /// until it has said so.
+    takes_parts: bool,
 }
 
 impl Writer {
@@ -189,6 +211,7 @@ impl Writer {
     fn become_ready(&mut self, answer: &Value) {
         let signs = answer["capabilities"]["completionProvider"]["triggerCharacters"].as_array();
         self.signs = signs.map(|signs| signs.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        self.takes_parts = takes_parts(answer);
         self.write(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
         // Editors follow up with their settings. We have none to give, but some servers (pyright
         // 1.1.401, for one) check nothing until this notice has come.
@@ -242,7 +265,7 @@ impl Client {
         }
         let stdout = child.stdout.take().expect("stdout is piped");
 
-        let writer = Arc::new(Mutex::new(Writer { out: Some(out), ready: false, queue: Vec::new(), asked: HashMap::new(), signs: Vec::new() }));
+        let writer = Arc::new(Mutex::new(Writer { out: Some(out), ready: false, queue: Vec::new(), asked: HashMap::new(), signs: Vec::new(), takes_parts: false }));
         let root_uri = path_to_uri(root);
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         writer.lock().unwrap().write(&json!({
@@ -291,6 +314,25 @@ impl Client {
 
     /// Tells the server the file's whole new text.
     pub fn change(&mut self, path: &Path, text: &str) {
+        self.changed(path, json!({ "text": text }));
+    }
+
+    /// Whether the server can be told of a change with `change_part`. Not before it has said
+    /// so, which is a moment after it was started.
+    pub fn takes_parts(&self) -> bool {
+        self.writer.lock().unwrap().takes_parts
+    }
+
+    /// Tells the server which part of the file has another text now. The part must be about
+    /// exactly the text the server was last told, or it has a wrong text from then on; whoever
+    /// is not sure uses `change`. Only for a server that `takes_parts`.
+    pub fn change_part(&mut self, path: &Path, part: &Part) {
+        let place = |(line, character): Place| json!({ "line": line, "character": character });
+        self.changed(path, json!({ "range": { "start": place(part.start), "end": place(part.end) }, "text": part.text }));
+    }
+
+    /// Sends one change of a file, as the protocol writes it down.
+    fn changed(&mut self, path: &Path, change: Value) {
         let version = self.versions.entry(path.to_path_buf()).or_insert(1);
         *version += 1;
         let version = *version;
@@ -298,7 +340,7 @@ impl Client {
             "textDocument/didChange",
             json!({
                 "textDocument": { "uri": path_to_uri(path), "version": version },
-                "contentChanges": [{ "text": text }],
+                "contentChanges": [change],
             }),
         );
     }

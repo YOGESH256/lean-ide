@@ -14,6 +14,8 @@ use minimap::{FileBars, Fit, Picture, RowBar, Tone, last_line_touched, middle_sc
 #[derive(Default)]
 pub struct Kept {
     bars: FileBars,
+    /// The text the bars were made from; None while there are none.
+    bars_of: Option<Snapshot>,
     /// The language the bars were coloured for.
     pack: Option<Arc<Pack>>,
     /// The text's version, and how its lines shared the height, when the picture was made.
@@ -73,12 +75,16 @@ impl EditorView {
         }
         if kept.picture_of != Some((version, fit)) {
             let (buffer, count) = (&self.buffer, self.buffer.line_count());
-            if FileBars::has_colours(count, |i| buffer.line(i)) {
-                // (With only the height changed this finds every line as it was.)
-                kept.bars.update(count, |i| buffer.line(i), self.pack.as_ref().map(|pack| &pack.rules));
+            // (The line ends do not count.)
+            if FileBars::has_colours_with(count, buffer.len() + 1 - count) {
+                let now = buffer.snapshot();
+                let (head, tail) = lines_as_before(kept.bars_of.as_ref(), &now);
+                kept.bars.work_out(count, head, tail, now.lines_from(head), self.pack.as_ref().map(|pack| &pack.rules));
                 kept.picture = Picture::coloured(&kept.bars, &fit);
+                kept.bars_of = Some(now);
             } else {
                 kept.bars = FileBars::default();
+                kept.bars_of = None;
                 kept.picture = Picture::plain(|i| buffer.line(i), &fit);
             }
             kept.picture_of = Some((version, fit));
@@ -136,6 +142,15 @@ impl EditorView {
     pub(super) fn tell_after_drawing(&self, cx: &mut Context<Self>) {
         let editor = cx.entity_id();
         cx.defer(move |cx| cx.notify(editor));
+    }
+}
+
+/// How many lines at the top and how many at the bottom are the same as they were `before`.
+fn lines_as_before(before: Option<&Snapshot>, now: &Snapshot) -> (usize, usize) {
+    match before.map(|before| now.difference_from(before)) {
+        None => (0, 0),
+        Some(None) => (now.line_count(), 0),
+        Some(Some(changed)) => (changed.start.line, now.line_count() - 1 - changed.new_end.line),
     }
 }
 

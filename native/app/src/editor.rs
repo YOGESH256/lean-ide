@@ -12,16 +12,16 @@ use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Style, TextRun, UnderlineStyle,
+    MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, Style, TextRun, UnderlineStyle,
     UTF16Selection, Window, actions, div, fill, font, point, prelude::*, px, quad, relative, size,
 };
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
-use syntax::{LineState, TokenKind};
+use syntax::{LineStates, TokenKind};
 use text::find::{self, Go, Query, Search};
-use text::{Buffer, Pos, Selection};
+use text::{Buffer, Pos, Selection, Snapshot};
 
 actions!(
     editor,
@@ -34,7 +34,10 @@ actions!(
     ]
 );
 
+use drawn_line::{DrawnLine, LONG_LINE, View, lay_out_piece, scrolled_to_caret, spans_in};
+
 // What other blocks and effects need from the text view, each in a file of its own (see there).
+mod drawn_line;
 mod for_jumps;
 mod for_language;
 pub mod for_minimap;
@@ -136,15 +139,16 @@ pub struct EditorView {
     reveal_cursor: bool,
     /// Character column that up/down try to keep; reset by any other movement.
     goal_col: Option<usize>,
-    /// Syntax state at the START of each line, valid for `states_version`.
-    states: Vec<LineState>,
-    states_version: u64,
+    /// Syntax state at the start of each line, as far down as was needed for drawing.
+    states: LineStates,
+    /// The text those states belong to; None when they have to be worked out from the top.
+    states_of: Option<Snapshot>,
     /// IME composition range (on one line), if any.
     marked: Option<Range<Pos>>,
     /// Filled during paint: where the editor is and the shaped visible lines (for hit testing).
     last_bounds: Option<Bounds<Pixels>>,
     text_x: Pixels,
-    layouts: Vec<(usize, ShapedLine)>,
+    layouts: Vec<(usize, DrawnLine)>,
     /// Mouse drag in progress.
     dragging: bool,
     /// Caret position as last painted (content coordinates), for the glide animation.
@@ -200,8 +204,8 @@ impl EditorView {
             autoscroll_x: false,
             reveal_cursor: false,
             goal_col: None,
-            states: Vec::new(),
-            states_version: u64::MAX,
+            states: LineStates::default(),
+            states_of: None,
             marked: None,
             last_bounds: None,
             text_x: px(0.),
@@ -291,7 +295,7 @@ impl EditorView {
             self.chosen_language = None;
         }
         self.pack = chosen.or_else(|| pack_for(self.path.as_deref(), cx));
-        self.states_version = u64::MAX;
+        self.states_of = None;
         cx.notify();
     }
 
@@ -301,18 +305,18 @@ impl EditorView {
     pub fn use_language(&mut self, pack: Arc<Pack>, cx: &mut Context<Self>) {
         self.chosen_language = Some(pack.name.clone());
         self.pack = Some(pack);
-        self.states_version = u64::MAX;
+        self.states_of = None;
         cx.notify();
     }
 
     /// Gives the buffer a (new) file and writes it there. The buffer keeps its old name when the
     /// write fails, so a failed Save As can simply be tried again.
     pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
-        write_whole(&path, &self.buffer.text_for_file())?;
+        write_whole(&path, self.buffer.snapshot())?;
         // A new name can mean a new language: pick the pack again and colour from the top.
         self.chosen_language = None;
         self.pack = pack_for(Some(&path), cx);
-        self.states_version = u64::MAX;
+        self.states_of = None;
         self.path = Some(path);
         self.saved(cx);
         Ok(())
@@ -347,7 +351,7 @@ impl EditorView {
         let Some(path) = &self.path else {
             return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no file name"));
         };
-        write_whole(path, &self.buffer.text_for_file())?;
+        write_whole(path, self.buffer.snapshot())?;
         self.saved(cx);
         Ok(())
     }
@@ -427,24 +431,22 @@ impl EditorView {
         cx.global::<Theme>().line_height
     }
 
-    /// Recomputes syntax states up to `upto` lines when the buffer changed. Without a pack every
-    /// line simply starts in the normal state.
+    /// Works out the syntax states of the lines up to `upto`. After a change of the text only the
+    /// lines from the change on are read again. Without a pack every line simply starts in the
+    /// normal state.
     fn ensure_states(&mut self, upto: usize) {
-        if self.states_version != self.buffer.version() {
-            self.states.clear();
-            self.states_version = self.buffer.version();
+        match &self.states_of {
+            Some(text) if text.version() == self.buffer.version() => {}
+            Some(text) => {
+                if let Some(changed) = self.buffer.snapshot().difference_from(text) {
+                    self.states.forget_below(changed.start.line);
+                }
+            }
+            None => self.states = LineStates::default(),
         }
-        let upto = upto.min(self.buffer.line_count());
-        if self.states.is_empty() {
-            self.states.push(LineState::default());
-        }
-        while self.states.len() <= upto {
-            let i = self.states.len() - 1;
-            let next = match &self.pack {
-                Some(pack) => syntax::highlight_line(self.buffer.line(i), self.states[i], &pack.rules).1,
-                None => LineState::Normal,
-            };
-            self.states.push(next);
+        self.states_of = Some(self.buffer.snapshot());
+        if let Some(pack) = &self.pack {
+            self.states.work_out(upto, &pack.rules, |line| self.buffer.lines_from(line));
         }
     }
 
@@ -840,7 +842,7 @@ impl EditorView {
             n if n >= 3 => {
                 self.dragging = false;
                 let line = pos.line;
-                let end = if line + 1 < self.buffer.line_count() { Pos::new(line + 1, 0) } else { Pos::new(line, self.buffer.line(line).len()) };
+                let end = if line + 1 < self.buffer.line_count() { Pos::new(line + 1, 0) } else { Pos::new(line, self.buffer.line_len(line)) };
                 self.selection.anchor = Pos::new(line, 0);
                 self.move_head(end, true, cx);
             }
@@ -887,33 +889,16 @@ impl EditorView {
     }
 
     // ---- UTF-16 conversions for the platform input handler (whole-document offsets) ----
+    //
+    // macOS asks for these several times for every key. The buffer knows them without reading
+    // the text from the top.
 
     fn to_utf16(&self, p: Pos) -> usize {
-        let mut n = 0;
-        for i in 0..p.line.min(self.buffer.line_count()) {
-            n += self.buffer.line(i).encode_utf16().count() + 1;
-        }
-        let line = self.buffer.line(p.line.min(self.buffer.line_count().saturating_sub(1)));
-        n + line[..p.col.min(line.len())].encode_utf16().count()
+        self.buffer.utf16_before(p)
     }
 
-    fn from_utf16(&self, mut off: usize) -> Pos {
-        for i in 0..self.buffer.line_count() {
-            let line = self.buffer.line(i);
-            let len = line.encode_utf16().count();
-            if off <= len {
-                let mut u = 0;
-                for (b, ch) in line.char_indices() {
-                    if u >= off {
-                        return Pos::new(i, b);
-                    }
-                    u += ch.len_utf16();
-                }
-                return Pos::new(i, line.len());
-            }
-            off -= len + 1;
-        }
-        motion::doc_end(&self.buffer, Pos::default())
+    fn from_utf16(&self, off: usize) -> Pos {
+        self.buffer.pos_at_utf16(off)
     }
 
     fn range_from_utf16(&self, r: &Range<usize>) -> Range<Pos> {
@@ -1117,6 +1102,29 @@ fn runs_for(line: &str, spans: &[syntax::Span], t: &Theme) -> Vec<TextRun> {
     runs
 }
 
+impl EditorElement {
+    /// Lays out the piece of the long line `i` that `shown` shows. Returns it and how far the
+    /// text is scrolled then.
+    fn lay_out_long(&self, i: usize, letter_w: f32, shown: View, window: &Window, cx: &App) -> (DrawnLine, f32) {
+        let view = self.view.read(cx);
+        let (buffer, theme) = (&view.buffer, cx.global::<Theme>());
+        let len = buffer.line_len(i);
+        let spans = match &view.pack {
+            // Its colours can only be worked out from the start of the line.
+            Some(pack) if len <= syntax::LONGEST_COLOURED => syntax::highlight_line(buffer.line(i), view.states.at(i), &pack.rules).0,
+            _ => Vec::new(),
+        };
+        let shape = |cols: Range<usize>| {
+            let (from, to) = (buffer.clamp(Pos::new(i, cols.start)), buffer.clamp(Pos::new(i, cols.end)));
+            let text = buffer.slice(from..to);
+            let runs = runs_for(&text, &spans_in(&spans, from.col..to.col), theme);
+            (from.col..to.col, window.text_system().shape_line(SharedString::from(text), px(theme.font_size), &runs, None))
+        };
+        let last = view.layouts.iter().find(|(line, _)| *line == i).map(|(_, drawn)| drawn);
+        lay_out_piece(len, letter_w, shown, last, shape)
+    }
+}
+
 impl Element for EditorElement {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -1178,13 +1186,30 @@ impl Element for EditorElement {
         let sel_range = sel.range();
         let tail = px(f32::from(font_size) * EOL_TAIL_EM);
 
+        // How wide the text's part of the editor is.
+        let view_w = (f32::from(bounds.size.width) - f32::from(text_x) - margin).max(1.0);
         // Shape visible lines, coloured by the file's pack (plain when it has none).
         let pack = self.view.read(cx).pack.clone();
         let mut layouts = Vec::with_capacity(last.saturating_sub(first));
-        for i in first..last {
+        // The cursor's line comes first: when the cursor has moved, its line decides how far
+        // the text is scrolled, and of a long line only what is in view then is laid out.
+        let mut lines: Vec<usize> = (first..last).collect();
+        lines.sort_by_key(|line| (*line != head.line, *line));
+        // Whether it is decided how far the text is scrolled. One line decides that.
+        let mut scroll_is_settled = false;
+        for i in lines {
+            let has_moved_cursor = autoscroll_x && i == head.line;
+            if self.view.read(cx).buffer.line_len(i) > LONG_LINE {
+                let view = View { scroll_x, width: view_w, cursor: has_moved_cursor.then_some(head.col), room: H_SCROLL_MARGIN, cursor_w: CARET_W, leads: !scroll_is_settled };
+                let (piece, scrolled) = self.lay_out_long(i, letter_w, view, window, cx);
+                layouts.push((i, piece));
+                scroll_x = scrolled;
+                scroll_is_settled = true;
+                continue;
+            }
             let (line, state) = {
                 let v = self.view.read(cx);
-                (v.buffer.line(i).to_string(), v.states[i])
+                (v.buffer.line(i).to_string(), v.states.at(i))
             };
             let spans = match &pack {
                 Some(pack) => syntax::highlight_line(&line, state, &pack.rules).0,
@@ -1192,24 +1217,20 @@ impl Element for EditorElement {
             };
             let runs = runs_for(&line, &spans, cx.global::<Theme>());
             let shaped = window.text_system().shape_line(SharedString::from(line), font_size, &runs, None);
-            layouts.push((i, shaped));
+            let whole = DrawnLine::whole(shaped);
+            if has_moved_cursor {
+                scroll_x = scrolled_to_caret(scroll_x, f32::from(whole.x_for_index(head.col)), CARET_W, view_w, H_SCROLL_MARGIN).max(0.0);
+                scroll_is_settled = true;
+            }
+            layouts.push((i, whole));
         }
+        layouts.sort_by_key(|(line, _)| *line);
 
-        // Horizontal scroll: after a caret move keep it in view with a margin; never scroll
-        // further than the widest visible line (or the caret) needs.
-        let view_w = (f32::from(bounds.size.width) - f32::from(text_x) - margin).max(1.0);
+        // Never scroll further than the widest visible line (or the caret) needs.
         let widest = layouts.iter().map(|(_, l)| f32::from(l.width())).fold(0.0, f32::max);
         let caret_x = layouts.iter().find(|(i, _)| *i == head.line).map(|(_, l)| f32::from(l.x_for_index(head.col)));
         let mut max_x = widest + H_SCROLL_MARGIN - view_w;
         if let Some(x) = caret_x {
-            if autoscroll_x {
-                let margin = H_SCROLL_MARGIN.min(view_w / 3.0);
-                if x - scroll_x < margin {
-                    scroll_x = x - margin;
-                } else if x + CARET_W - scroll_x > view_w - margin {
-                    scroll_x = x + CARET_W - view_w + margin;
-                }
-            }
             max_x = max_x.max(x + CARET_W + H_SCROLL_MARGIN - view_w);
         }
         let scroll_x = scroll_x.clamp(0.0, max_x.max(0.0));
@@ -1294,24 +1315,23 @@ impl Element for EditorElement {
                         window.paint_quad(fill(Bounds::from_corners(point(text_left + x0, y), point(text_left + x1, y + px(lh))), selection_c));
                     }
                 }
-                let _ = shaped.paint(point(text_left, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+                shaped.paint(point(text_left, y), px(lh), window, cx);
                 if let Some(name) = link.as_ref().filter(|name| name.start.line == i) {
                     let (x0, x1) = (shaped.x_for_index(name.start.col), shaped.x_for_index(name.end.col));
                     let style = UnderlineStyle { thickness: px(1.0), color: Some(link_c), wavy: false };
                     window.paint_underline(point(text_left + x0, y + px(lh - 3.0)), x1 - x0, &style);
                 }
                 // Squiggles under the part of each diagnostic on this line.
-                let text = shaped.text.as_ref();
-                let len = text.len();
+                let cols = shaped.cols();
                 for &(a, b, color) in &diags {
                     if i < a.line || i > b.line {
                         continue;
                     }
-                    let c0 = if i == a.line { a.col.min(len) } else { 0 };
-                    let mut c1 = if i == b.line { b.col.min(len) } else { len };
+                    let c0 = if i == a.line { a.col.clamp(cols.start, cols.end) } else { cols.start };
+                    let mut c1 = if i == b.line { b.col.clamp(cols.start, cols.end) } else { cols.end };
                     if a == b {
                         // An empty range marks the character after it (or the line end).
-                        c1 = text[c0..].chars().next().map_or(c0, |ch| c0 + ch.len_utf8());
+                        c1 = shaped.next_col(c0).unwrap_or(c0);
                     } else if c1 <= c0 {
                         continue;
                     }
@@ -1358,7 +1378,7 @@ impl Element for EditorElement {
                 // How wide the letter under the cursor is: a box or a line as wide as it. At
                 // the end of a line there is no letter; then as wide as a letter usually is.
                 let under = layouts.iter().find(|(i, _)| *i == head.line).and_then(|(_, line)| {
-                    let next = head.col + line.text.get(head.col..)?.chars().next()?.len_utf8();
+                    let next = line.next_col(head.col)?;
                     Some(f32::from(line.x_for_index(next) - line.x_for_index(head.col)))
                 });
                 let wide = under.filter(|width| *width >= 1.0).unwrap_or(letter_w);
@@ -1456,10 +1476,10 @@ fn newline_text(line: &str, col: usize, indent_after: &[String], unit: &str) -> 
 
 /// Writes `text` to `path` so that the file is never left half written: the text goes to a
 /// temporary file beside it first, which then takes the real file's place in one step.
-fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+fn write_whole(path: &std::path::Path, text: impl Into<Snapshot>) -> std::io::Result<()> {
     let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file name"))?;
     let temp = path.with_file_name(format!(".{}.saving", name.to_string_lossy()));
-    std::fs::write(&temp, text)?;
+    write_text(&temp, &text.into())?;
     // Keep the permissions the file already had (an executable script stays executable).
     if let Ok(meta) = std::fs::metadata(path) {
         let _ = std::fs::set_permissions(&temp, meta.permissions());
@@ -1467,6 +1487,14 @@ fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&temp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })
+}
+
+/// Writes a text into a file of its own, piece by piece: the whole text is never put together
+/// in memory. The pieces are small, so they are gathered into larger ones for the disk.
+fn write_text(path: &std::path::Path, text: &Snapshot) -> std::io::Result<()> {
+    let mut file = std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(path)?);
+    text.write_to(&mut file)?;
+    std::io::Write::flush(&mut file)
 }
 
 /// The scroll offset that shows the line at `line_y` (its distance from the top of the text):

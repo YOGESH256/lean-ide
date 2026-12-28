@@ -188,7 +188,7 @@ fn byte_columns_become_utf16_columns() {
 /// A writer without a server behind it, and what would have been sent to the server.
 fn writer_alone(ready: bool) -> (Mutex<Writer>, std::sync::mpsc::Receiver<Vec<u8>>) {
     let (out, sent) = channel();
-    (Mutex::new(Writer { out: Some(out), ready, queue: Vec::new(), asked: HashMap::new(), signs: Vec::new() }), sent)
+    (Mutex::new(Writer { out: Some(out), ready, queue: Vec::new(), asked: HashMap::new(), signs: Vec::new(), takes_parts: false }), sent)
 }
 
 /// The messages sent so far, each as its method and its id (of a question taken back: that one's).
@@ -355,4 +355,22 @@ fn real_pyright_suggests_names_and_finds_a_definition() {
     assert!(found.expect("suggestions within 20 s").items.iter().any(|item| item.text == "subtotal" && item.kind == "method"));
     assert_eq!(targets.expect("a definition within 20 s"), [Target { path: root.join("shop.py"), place: (1, 8) }]);
     assert!(after_dot);
+}
+
+#[test]
+fn only_a_server_that_says_so_is_told_of_parts() {
+    let says = |sync: Value| takes_parts(&json!({ "capabilities": { "textDocumentSync": sync } }));
+    // The two ways to say it.
+    assert!(says(json!(2)));
+    assert!(says(json!({ "openClose": true, "change": 2, "save": true })));
+    // The whole text, nothing at all, and things that make no sense.
+    for sync in [json!(1), json!(0), json!({ "change": 1 }), json!({ "openClose": true }), json!(null), json!("2"), json!([2])] {
+        assert!(!says(sync.clone()), "{sync}");
+    }
+    assert!(!takes_parts(&json!(null)));
+    // Until it has answered, it is not known.
+    let (writer, _sent) = writer_alone(false);
+    assert!(!writer.lock().unwrap().takes_parts);
+    heard(&writer, json!({ "jsonrpc": "2.0", "id": INIT_ID, "result": { "capabilities": { "textDocumentSync": 2 } } }));
+    assert!(writer.lock().unwrap().takes_parts);
 }

@@ -65,7 +65,48 @@ pub enum LineState {
     InBlockComment,
 }
 
+/// The state every line starts in, worked out from the top of a file as far as it was needed
+/// and kept while the text changes: a change on one line says nothing new about the lines
+/// above it, so only what is below has to be worked out again, and that only when it is needed.
+#[derive(Clone, Debug, Default)]
+pub struct LineStates {
+    /// One for each line from the first on. (The first line starts in the normal state, which
+    /// is also what a line gets that is not in the list.)
+    states: Vec<LineState>,
+}
+
+impl LineStates {
+    /// The state line `line` starts in. Only right when `work_out` has got as far as that.
+    pub fn at(&self, line: usize) -> LineState {
+        self.states.get(line).copied().unwrap_or_default()
+    }
+
+    /// The text changed on line `line` and maybe below it: how that line starts still holds,
+    /// how the ones after it start does not.
+    pub fn forget_below(&mut self, line: usize) {
+        self.states.truncate(line + 1);
+    }
+
+    /// Works out the states up to line `last`. `lines_from` gives the lines of the text from a
+    /// line on. Returns how many lines were read.
+    pub fn work_out<Line: AsRef<str>, Lines: Iterator<Item = Line>>(&mut self, last: usize, rules: &Rules, lines_from: impl FnOnce(usize) -> Lines) -> usize {
+        if self.states.is_empty() {
+            self.states.push(LineState::default());
+        }
+        let known = self.states.len() - 1;
+        for line in lines_from(known).take(last.saturating_sub(known)) {
+            self.states.push(highlight_line(line.as_ref(), self.states[self.states.len() - 1], rules).1);
+        }
+        self.states.len() - 1 - known
+    }
+}
+
 const OPERATORS: &[u8] = b"+-*/%=<>!&|^~:";
+
+/// A line longer than this (in bytes) gets no colours, and hands on the state it started with.
+/// Nobody reads a file packed into one line for its colours, and working them out for 5 MB took
+/// a tenth of a second for every letter typed.
+pub const LONGEST_COLOURED: usize = 100_000;
 
 /// Colours one line. `state` is what the line before left open; the returned state goes to the
 /// next line. Spans are in order and do not overlap; text between spans is plain.
@@ -73,6 +114,9 @@ pub fn highlight_line(line: &str, state: LineState, rules: &Rules) -> (Vec<Span>
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut spans = Vec::new();
+    if len > LONGEST_COLOURED {
+        return (spans, state);
+    }
     let mut i = 0;
 
     // A line that starts inside a string or comment from the line before: it is that, up to
@@ -633,5 +677,40 @@ mod tests {
         // A state left over from other rules is treated as a normal line.
         assert_eq!(run_with("x = 1", LineState::InString(7), &none), (vec![("=", Operator), ("1", Number)], LineState::Normal));
         assert_eq!(run_with("x = 1", LineState::InBlockComment, &none).1, LineState::Normal);
+    }
+
+    #[test]
+    fn a_change_leaves_what_is_known_of_the_lines_above_it() {
+        let rules = javascript();
+        let mut text: Vec<&str> = vec!["let a = 1"; 100];
+        let mut kept = LineStates::default();
+        let states = |kept: &LineStates| (0..=100).map(|line| kept.at(line)).collect::<Vec<_>>();
+        assert_eq!(kept.work_out(100, &rules, |from| text[from..].iter()), 100);
+        // Nothing changed: nothing is read again.
+        assert_eq!(kept.work_out(100, &rules, |from| text[from..].iter()), 0);
+        // A comment is opened far down, closed further down, and opened again; each time only
+        // the lines from the change on are read, and the states are those of a new start.
+        for (line, now) in [(90, "/* b"), (95, "c */"), (90, "d"), (0, "/* e"), (99, "f")] {
+            text[line] = now;
+            kept.forget_below(line);
+            assert_eq!(kept.work_out(100, &rules, |from| text[from..].iter()), 100 - line);
+            let mut anew = LineStates::default();
+            anew.work_out(100, &rules, |from| text[from..].iter());
+            assert_eq!(states(&kept), states(&anew));
+        }
+        // Asked only for the lines in view, it stops there.
+        kept.forget_below(10);
+        assert_eq!(kept.work_out(30, &rules, |from| text[from..].iter()), 20);
+        // More than there is.
+        assert_eq!(kept.work_out(500, &rules, |from| text[from..].iter()), 70);
+    }
+
+    #[test]
+    fn a_line_of_a_packed_file_has_no_colours() {
+        let coloured = "a=1;".repeat(LONGEST_COLOURED / 4);
+        assert!(!highlight_line(&coloured, LineState::Normal, &javascript()).0.is_empty());
+        let packed = coloured + "/*";
+        assert_eq!(highlight_line(&packed, LineState::Normal, &javascript()), (vec![], LineState::Normal));
+        assert_eq!(highlight_line(&packed, LineState::InBlockComment, &javascript()), (vec![], LineState::InBlockComment));
     }
 }

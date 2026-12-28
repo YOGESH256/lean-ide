@@ -4,3 +4,11 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+
+# Only for `examples/around.rs`, which measures what stands around the buffer.
+[dev-dependencies]
+config = { path = "../config" }
+lsp = { path = "../lsp" }
+minimap = { path = "../minimap" }
+serde_json = "1"
+syntax = { path = "../syntax" }

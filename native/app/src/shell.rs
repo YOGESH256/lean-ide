@@ -837,8 +837,18 @@ impl Shell {
             Ok(_) => return self.show("The pack's \"server_install\" is empty", true, cx),
             Err(why) => return self.show(format!("The pack's \"server_install\" cannot be read: {why}"), true, cx),
         };
-        let dir = self.root.clone().or_else(config::home_dir).unwrap_or_else(|| PathBuf::from("/"));
-        hub::post(Note::RunCommand(hub::RunRequest { title: line.clone(), words, dir, project: self.root.clone(), file: None }), cx);
+        // The program that installs (npm, go, rustup) is the person's own, found where their
+        // shell finds it, and never one of that name the open folder brings along in its tool
+        // folders: a downloaded project must not be able to put a program in its place.
+        let mut words = words;
+        let Some(program) = commands::find_on_path(&words[0]) else {
+            return self.show(format!("{} was not found on your PATH; it is needed to get {name} ({line})", words[0]), true, cx);
+        };
+        words[0] = program.to_string_lossy().into_owned();
+        // It runs in the home folder, not in the project, and is not told of the project.
+        let dir = config::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        self.editor_area.update(cx, |area, cx| area.helper_is_being_got(cx));
+        hub::post(Note::RunCommand(hub::RunRequest { title: line.clone(), words, dir, project: None, file: None }), cx);
         self.show(format!("Getting {name} with: {line}"), false, cx);
     }
 

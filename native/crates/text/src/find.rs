@@ -214,10 +214,9 @@ impl LineFinder {
 pub fn find_all(buffer: &Buffer, query: &Query) -> Found {
     let needle = Needle::new(query);
     let mut found = Found::default();
-    for line in 0..buffer.line_count() {
-        let text = buffer.line(line);
+    for (line, text) in buffer.lines_from(0).enumerate() {
         let mut from = 0;
-        while let Some(cols) = needle.next_in_line(text, from) {
+        while let Some(cols) = needle.next_in_line(&text, from) {
             if found.matches.len() == MOST_MATCHES {
                 found.more = true;
                 return found;
@@ -240,10 +239,9 @@ fn place(line: usize, cols: Range<usize>) -> Range<Pos> {
 /// the start of the line and do not overlap.
 fn places_on_lines(buffer: &Buffer, needle: &Needle, lines: Range<usize>) -> Vec<Range<Pos>> {
     let mut places = Vec::new();
-    for line in lines.start..lines.end.min(buffer.line_count()) {
-        let text = buffer.line(line);
+    for (line, text) in lines.clone().zip(buffer.lines_from(lines.start)) {
         let mut from = 0;
-        while let Some(cols) = needle.next_in_line(text, from) {
+        while let Some(cols) = needle.next_in_line(&text, from) {
             from = cols.end;
             places.push(place(line, cols));
         }
@@ -321,38 +319,47 @@ pub fn selected_line(buffer: &Buffer, selection: &Selection) -> Option<String> {
     (!text.chars().any(char::is_control)).then_some(text)
 }
 
+/// Places closer together than this many bytes are exchanged in one go by `replace_all`.
+const NEAR: usize = 16 * 1024;
+
 /// Puts `with` in every place where the query is found, all of them (not only the first
 /// `MOST_MATCHES`), and returns how many places that was.
 ///
-/// It is one undo step: one undo brings every place back. That is done by changing the text
-/// once: the stretch from the first place to the last is taken out, and the same stretch
-/// with every place exchanged is put in.
+/// It is one undo step: one undo brings every place back. Places that are near each other are
+/// exchanged by changing the text once: the stretch from the first of them to the last is taken
+/// out, and the same stretch with every place exchanged is put in. Where no place is for a long
+/// while, the text is left alone, and Undo does not have to remember it.
 pub fn replace_all(buffer: &mut Buffer, query: &Query, with: &str) -> usize {
     let needle = Needle::new(query);
+    let text = buffer.snapshot();
     let mut count = 0;
-    // The new text of the stretch, and how far the old text has been copied into it.
-    let mut new_text = String::new();
-    let mut stretch: Option<Range<Pos>> = None;
-    for line in 0..buffer.line_count() {
-        let text = buffer.line(line);
+    // The stretches with their new text, and the byte at which the last of them ends so far.
+    let mut stretches: Vec<(Range<Pos>, String)> = Vec::new();
+    let mut last_end = 0;
+    let mut line_start = 0;
+    for (line, line_text) in text.lines().enumerate() {
         let mut from = 0;
-        while let Some(cols) = needle.next_in_line(text, from) {
-            let (start, end) = (Pos::new(line, cols.start), Pos::new(line, cols.end));
-            // What stands between the place before and this one stays as it is.
-            let copied = stretch.as_ref().map_or(start, |stretch| stretch.end);
-            new_text.push_str(&buffer.slice(copied..start));
-            new_text.push_str(with);
-            stretch = Some(stretch.map_or(start, |stretch| stretch.start)..end);
+        while let Some(cols) = needle.next_in_line(&line_text, from) {
+            let (here, start) = (place(line, cols.clone()), line_start + cols.start);
+            match stretches.last_mut().filter(|_| start - last_end < NEAR) {
+                // What stands between the place before and this one stays as it is.
+                Some((stretch, new_text)) => {
+                    new_text.push_str(&text.text.read(last_end..start));
+                    new_text.push_str(with);
+                    stretch.end = here.end;
+                }
+                None => stretches.push((here, with.to_string())),
+            }
+            last_end = line_start + cols.end;
             count += 1;
             from = cols.end;
         }
+        line_start += line_text.len() + 1;
     }
-    if let Some(stretch) = stretch {
-        // Never joined to the typing before it or after it: it is a step of its own.
-        buffer.break_undo_group();
-        buffer.replace(stretch, &new_text);
-        buffer.break_undo_group();
-    }
+    // From the last to the first, so that no change moves the places still to come. It is
+    // never joined to the typing before it or after it: it is a step of its own.
+    stretches.reverse();
+    buffer.replace_in_turn(&stretches);
     count
 }
 
