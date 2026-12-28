@@ -1,0 +1,9 @@
+[package]
+name = "suggest"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+lsp = { path = "../lsp" }
+motion = { path = "../motion" }
+text = { path = "../text" }

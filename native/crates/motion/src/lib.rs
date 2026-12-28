@@ -4,6 +4,9 @@ use std::ops::Range;
 
 use text::{Buffer, Pos};
 
+mod jumps;
+pub use jumps::{Jumps, Origin};
+
 pub fn left(buf: &Buffer, pos: Pos) -> Pos {
     let pos = buf.clamp(pos);
     if pos.col > 0 {
@@ -208,6 +211,24 @@ pub fn word_at(buf: &Buffer, pos: Pos) -> Range<Pos> {
     let start = skip_left(line, pos.col, k);
     let end = skip_right(line, pos.col, k);
     Pos::new(pos.line, start)..Pos::new(pos.line, end)
+}
+
+/// Where the word begins that is being typed, with the cursor at `pos`: the letters, digits
+/// and underscores right before it. `pos` itself when there are none.
+pub fn word_start(buf: &Buffer, pos: Pos) -> Pos {
+    let pos = buf.clamp(pos);
+    Pos::new(pos.line, skip_left(buf.line(pos.line), pos.col, Class::Word))
+}
+
+/// The name that `pos` is in or touches, for looking it up. None where there is no name:
+/// between spaces, on signs, on a number.
+pub fn name_at(buf: &Buffer, pos: Pos) -> Option<Range<Pos>> {
+    let pos = buf.clamp(pos);
+    let line = buf.line(pos.line);
+    let start = skip_left(line, pos.col, Class::Word);
+    let end = skip_right(line, pos.col, Class::Word);
+    let is_name = char_after(line, start).is_some_and(|first| start < end && !first.is_ascii_digit());
+    is_name.then(|| Pos::new(pos.line, start)..Pos::new(pos.line, end))
 }
 
 #[cfg(test)]
