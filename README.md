@@ -11,7 +11,8 @@ no restart.
 **[Watch the film (60 seconds, with sound)](https://github.com/YOGESH256/lean-ide/releases/download/film/lean-launch.mp4)**
 
 Lean is native. It draws its own window with [GPUI](https://www.gpui.rs/), the toolkit of the
-Zed editor, and has no browser inside. It is early: it runs on Macs with Apple silicon, and
+Zed editor, and has no browser inside. The download is 8 MB and the app takes 22 MB on disk.
+It is early: it runs on Macs with Apple silicon, and
 [a number of things an editor should have are not built yet](#what-is-missing).
 
 ## The idea in one file
@@ -202,9 +203,8 @@ and one app crate that draws them with GPUI.
   by itself (type, click, save), which is how the film was recorded and how changes are
   checked without a person at the keyboard.
 
-The first version of Lean was a web view in a Tauri shell. Its code is still in `src/` and
-`src-tauri/`, and its description in [`docs/FIRST-VERSION.md`](docs/FIRST-VERSION.md). Work
-happens in `native/` now.
+The first version of Lean was a web view in a Tauri shell. It is kept, as it was when work
+on it stopped, on the branch [`first-version`](https://github.com/YOGESH256/lean-ide/tree/first-version).
 
 ## Licence
 
