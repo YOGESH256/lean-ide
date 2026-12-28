@@ -1,0 +1,37 @@
+{
+  "name": "Rust",
+  "id": "rust",
+  "files": [".rs"],
+
+  "comment": "//",
+  "block_comment": ["/*", "*/"],
+  "strings": ["\""],
+  "decorator": "#",
+  "defines": ["fn", "struct", "enum", "trait", "mod", "type", "union", "const", "static"],
+
+  "keywords": [
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+    "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+    "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true",
+    "type", "unsafe", "use", "where", "while", "union"
+  ],
+  "builtins": [
+    "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32",
+    "i64", "i128", "isize", "f32", "f64", "String", "Vec", "Option", "Some", "None", "Result",
+    "Ok", "Err", "Box", "Rc", "Arc", "HashMap", "HashSet", "BTreeMap", "println", "eprintln",
+    "print", "format", "vec", "panic", "assert", "assert_eq", "assert_ne", "todo",
+    "unimplemented", "unreachable", "matches", "Default", "Clone", "Copy", "Debug",
+    "PartialEq", "Eq", "Iterator", "From", "Into", "Drop"
+  ],
+
+  "indent": 4,
+  "indent_after": ["{", "(", "["],
+
+  "server": "rust-analyzer",
+  "server_install": "rustup component add rust-analyzer",
+  "commands": {
+    "run": "cargo run",
+    "test": "cargo test",
+    "format": "rustfmt {file}"
+  }
+}

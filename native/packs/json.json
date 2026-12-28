@@ -1,0 +1,14 @@
+{
+  "name": "JSON",
+  "id": "json",
+  "files": [".json", ".jsonc"],
+
+  "strings": ["\""],
+  "keywords": ["true", "false", "null"],
+
+  "indent": 2,
+  "indent_after": ["{", "["],
+
+  "server": "vscode-json-language-server --stdio",
+  "server_install": "npm install -g vscode-langservers-extracted"
+}

@@ -1,0 +1,25 @@
+{
+  "name": "HTML",
+  "id": "html",
+  "files": [".html", ".htm"],
+
+  "block_comment": ["<!--", "-->"],
+  "strings": ["\"", "'"],
+  "keywords": [
+    "html", "head", "body", "title", "meta", "link", "script", "style", "div", "span", "p",
+    "a", "img", "ul", "ol", "li", "table", "thead", "tbody", "tr", "td", "th", "form",
+    "input", "button", "select", "option", "textarea", "label", "h1", "h2", "h3", "h4", "h5",
+    "h6", "header", "footer", "nav", "main", "section", "article", "aside", "br", "hr",
+    "strong", "em", "code", "pre", "svg", "canvas", "video", "audio", "iframe", "template"
+  ],
+  "builtins": [
+    "class", "id", "href", "src", "alt", "type", "name", "value", "rel", "charset",
+    "content", "width", "height", "placeholder", "disabled", "checked", "hidden", "lang",
+    "target", "action", "method", "for", "role", "DOCTYPE"
+  ],
+
+  "indent": 2,
+
+  "server": "vscode-html-language-server --stdio",
+  "server_install": "npm install -g vscode-langservers-extracted"
+}

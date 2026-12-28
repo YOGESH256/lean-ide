@@ -1,0 +1,25 @@
+{
+  "name": "CSS",
+  "id": "css",
+  "files": [".css"],
+
+  "block_comment": ["/*", "*/"],
+  "strings": ["\"", "'"],
+  "keywords": [
+    "important", "media", "import", "keyframes", "supports", "layer", "container", "from",
+    "to", "and", "not", "only", "root", "hover", "focus", "active", "before", "after"
+  ],
+  "builtins": [
+    "color", "background", "margin", "padding", "border", "display", "position", "width",
+    "height", "top", "left", "right", "bottom", "flex", "grid", "gap", "font", "opacity",
+    "transform", "transition", "animation", "overflow", "cursor", "content", "none", "block",
+    "inline", "absolute", "relative", "fixed", "sticky", "auto", "inherit", "initial",
+    "unset", "var", "calc", "rgb", "rgba", "hsl", "url", "px", "em", "rem"
+  ],
+
+  "indent": 2,
+  "indent_after": ["{"],
+
+  "server": "vscode-css-language-server --stdio",
+  "server_install": "npm install -g vscode-langservers-extracted"
+}

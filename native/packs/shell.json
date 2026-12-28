@@ -1,0 +1,29 @@
+{
+  "name": "Shell",
+  "id": "shellscript",
+  "files": [".sh", ".bash", ".zsh"],
+
+  "comment": "#",
+  "strings": ["\"", "'"],
+  "defines": ["function"],
+
+  "keywords": [
+    "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "until", "case",
+    "esac", "function", "return", "local", "export", "readonly", "declare", "set", "unset",
+    "shift", "break", "continue", "exit", "trap", "source", "true", "false"
+  ],
+  "builtins": [
+    "echo", "printf", "cd", "pwd", "ls", "cp", "mv", "rm", "mkdir", "cat", "grep", "sed",
+    "awk", "find", "xargs", "sort", "uniq", "head", "tail", "wc", "test", "read", "eval",
+    "exec", "command", "which", "curl", "git", "sleep", "kill", "chmod", "tar"
+  ],
+
+  "indent": 2,
+  "indent_after": ["then", "do", "else", "{"],
+
+  "server": "bash-language-server start",
+  "server_install": "npm install -g bash-language-server",
+  "commands": {
+    "run": "bash {file}"
+  }
+}

@@ -545,7 +545,8 @@ monitor wants 80 letters across).
 - The editor block picks the pack whose `files` matches the file's ending. No match means plain
   text.
 - Colouring comes from simple word lists and marks. One scanner in the editor reads any pack.
-- `server` is the program that reports errors for this language (optional).
+- `server` is the program that reports errors for this language (optional). It is looked for on
+  the PATH only, never in the opened folder; see "Where a helper is looked for" below.
 - `commands` are the language's own actions; `{file}`, `{dir}` and `{project}` are filled in.
 
 Every field except `name` and `files` may be left out:
@@ -572,8 +573,30 @@ Every field except `name` and `files` may be left out:
 A misspelled field name, or a wrong kind of value, is reported by name; the pack is then not
 used and everything else keeps working.
 
-**Where packs come from, and when.** The packs built into the program (Python, JavaScript,
-TypeScript, each with its JSX variant) are read first, then every `*.json` in the user's
+**Which helper a built-in pack names** was tried on a real Mac for three of them (suggestions
+and jump to definition, 2026-12-28): Python with `pyright-langserver`, C with the `clangd`
+that comes with Apple's developer tools, and TypeScript with `tsc --lsp --stdio`, the helper
+that TypeScript itself brings since version 7. The older `typescript-language-server` does
+not work with TypeScript 7 (it ends with "could not find a valid TypeScript installation"),
+which is why the TypeScript and JavaScript packs no longer name it. The global `tsc` is used,
+whatever version a project has in its own `node_modules`. If the global one is older than 7
+it does not know `--lsp`: the helper stops, and the status bar says so. The other packs' helpers (rust-analyzer, gopls, the
+vscode-*-language-server family, bash-language-server) were not tried.
+
+**Where a helper is looked for, and when it is started again.** A helper starts by itself
+as soon as a file of its language is opened. So it is looked for only where the person's own
+shell looks (the PATH), and never in the project's `node_modules/.bin` or `.venv/bin`: opening a
+folder somebody downloaded must not run a program that came with it. (Commands a person
+starts, such as Run and format, do look in the project first.) A helper that was not found is
+looked for again after every program that ends, since that program may have installed it. A
+helper that ran and then stopped by itself is not: with a formatter on save, one that is
+broken would start and stop on every save. It is tried once more when a file of its language is
+opened in a new tab (or saved under a new name), and when the packs change. The files that
+were on it go to the new copy with it.
+
+**Where packs come from, and when.** The packs built into the program are read first
+(Python, JavaScript and TypeScript with their JSX variants, Rust, Go, C, C++, JSON, HTML,
+CSS, Markdown and Shell; each names its helper and how to get it, and Markdown has none), then every `*.json` in the user's
 `~/.lean/packs/`, then those a kit brings in its own `packs/`. A pack with the name of one
 read before takes its place. The folders are followed while the app runs, as a template is:
 a pack file that is put there, changed or taken away takes effect within half a second,
@@ -842,9 +865,11 @@ it would look the same and know much less.)
   helper had said that there is more, it is asked again. So it is when nothing it said after a
   sign (a "[", a space) fits the word that follows: about a word it can know more. An answer for a word that is no
   longer being typed is dropped.
-- When a helper stops by itself, the files that were open on it are opened anew on the next
-  copy of it. That is started when a program that was run has ended, and a file is open that
-  wants it.
+- With Backspace the word gets shorter than the one the helper was asked about; it is then
+  asked again, since it may have picked its names for the longer one. When something behind
+  the cursor changes (the Delete key), the list closes.
+- When a helper stops by itself, the lists of the files that were on it close; files on other
+  helpers are not touched. When it is started again is said under "Pack file".
 - The list stays inside the editor: above the line when there is no room below, further left
   at the right edge. It closes when the keyboard goes elsewhere, another tab or program comes
   to the front, the cursor is moved, or the text is scrolled.
@@ -1460,6 +1485,16 @@ click anywhere on its label as a tick, so the title is an item beside a checkbox
 Not in this kit: making tasks, changing a status or a date, several databases, following changes
 by itself, signing in to Notion through the browser.
 
+### A helper works on the folder it is given
+
+A language helper is looked for on the PATH only, never inside the project, so opening a file
+does not start a program that a downloaded folder brought along. That is not the whole of it:
+some helpers, once running, carry out parts of the project they look at. rust-analyzer, as
+far as is known and not tried here, runs a project's build scripts and its macros. Lean
+does not ask "do you trust this folder?" before a helper starts on it; other editors do.
+Until it does, a folder from an unknown source is better looked at with the helper of its
+language not installed, or as plain text (Language menu).
+
 ## Not in this design
 
 - Tickets and agents. They come later and need only what is already here: a terminal block,
@@ -1535,6 +1570,7 @@ that matter, and is tried by hand before the next begins.
    pipe is written by starting a shell and handing it the file as an argument of its own:
    `sh -c 'python3 "$1" | sort' sh {file}`.
    Programs are looked up in the project's own tools (`.venv`, `node_modules`) before the PATH.
+   (Language helpers are not: they start without being asked for, so only the PATH counts.)
    An app started from the Dock is given only a short list of folders to look in, so at the
    start the user's shell is asked for its own list (on a thread of its own; a shell that does
    not answer in five seconds is given up on), and programs that are started get the same
@@ -1580,10 +1616,10 @@ that matter, and is tried by hand before the next begins.
     **Done.** Four packs come built in next to Python: JavaScript (`.js`, `.mjs`, `.cjs`),
     JavaScript JSX (`.jsx`), TypeScript (`.ts`, `.mts`, `.cts`) and TypeScript TSX (`.tsx`).
     They are four because the language server wants to be told which of the four a file is.
-    All name the same server (`typescript-language-server --stdio`), and packs that name the
+    All name the same server (`tsc --lsp --stdio`), and packs that name the
     same program share one running copy of it. Run is `node {file}` for plain JavaScript and
-    `tsx {file}` for the other three; format is `prettier --write {file}`. Each of these tools is
-    looked for in the project's `node_modules/.bin` first.
+    `tsx {file}` for the other three; format is `prettier --write {file}`. The tools of these
+    commands are looked for in the project's `node_modules/.bin` first.
 12. API tester kit.
     **Done**, with no change inside the core: see "The API tester kit" above.
 13. Database explorer kit.
@@ -1608,7 +1644,7 @@ that matter, and is tried by hand before the next begins.
     **Done** (step 2 of the plan that decides whether a programmer stays): see "Suggestions
     while typing" and "Jump to definition" above. Tried against pyright, by a script in a
     window behind the others; the look of the list, the underline and the hand have still to
-    be seen on screen. Not tried with the TypeScript helper.
+    be seen on screen.
 
 Missing basics are fitted in beside steps 1 to 5: scrollbar, new/rename/delete in the file
 tree, noticing files changed outside the editor. Find in file is built: see "Find and replace

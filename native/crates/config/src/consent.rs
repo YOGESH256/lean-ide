@@ -255,9 +255,34 @@ impl StateLock {
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(_) => return Ok(Self(path)),
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let age = std::fs::metadata(&path).and_then(|lock| lock.modified()).ok().and_then(|made| made.elapsed().ok());
-                    if age.is_some_and(|age| age > STALE_LOCK) {
-                        let _ = std::fs::remove_file(&path);
+                    // A lock from long ago was left behind by a program that ended badly. So
+                    // is one whose age cannot be told (a time in the future, say): a program
+                    // that holds the lock holds it for a moment only.
+                    let age = std::fs::metadata(&path).and_then(|lock| lock.modified()).ok().map(|made| made.elapsed().ok());
+                    let stale = match age {
+                        Some(Some(age)) => age > STALE_LOCK,
+                        Some(None) => true,
+                        // Gone in the meantime: the next try makes it.
+                        None => false,
+                    };
+                    if stale {
+                        // Taken away in ONE step, by giving it a name of this program's own:
+                        // of two programs that both saw the old lock only one can do that,
+                        // and neither can take away a fresh lock the other has just made
+                        // (checking the age and then removing would allow exactly that).
+                        let aside = user_dir.join(format!(".{STATE_FILE}.lock.{}.old", std::process::id()));
+                        if std::fs::rename(&path, &aside).is_ok() {
+                            let still_old = std::fs::metadata(&aside).and_then(|lock| lock.modified()).ok().is_none_or(|made| made.elapsed().map_or(true, |age| age > STALE_LOCK));
+                            if still_old {
+                                let _ = std::fs::remove_file(&aside);
+                            } else {
+                                // It was a fresh lock after all (made between the look and
+                                // the rename): it goes back, unless a newer one is there.
+                                let _ = std::fs::hard_link(&aside, &path);
+                                let _ = std::fs::remove_file(&aside);
+                                std::thread::sleep(LOCK_PAUSE);
+                            }
+                        }
                     } else {
                         std::thread::sleep(LOCK_PAUSE);
                     }
