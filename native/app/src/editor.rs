@@ -58,6 +58,8 @@ pub enum EditorEvent {
     Reloaded,
     /// These letters were typed (after `Changed`): maybe there is something to suggest.
     Typed(String),
+    /// Backspace took something away (after `Changed`).
+    TakenAway,
     /// The person asks for suggestions with a key.
     WantsSuggestions,
     /// The person clicked a name to see where it is defined. The cursor is on it.
@@ -601,10 +603,11 @@ impl EditorView {
             if from == h {
                 return;
             }
-            self.replace(Some(from..h), "", cx)
+            self.replace(Some(from..h), "", cx);
         } else {
-            self.replace(None, "", cx)
+            self.replace(None, "", cx);
         }
+        cx.emit(EditorEvent::TakenAway);
     }
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if self.selection.is_empty() {
