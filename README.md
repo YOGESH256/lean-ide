@@ -38,6 +38,11 @@ Add `"search"` next to `"files"` and save: a Search Block is there. Add
 `"gradient": ["#1b1440", "#070b1f"]` to `look` and save: the window has a new background.
 Dragging a Block in the window writes the same file, so the file and the window never disagree.
 
+![Lean with a template of the user's own: files, editor, outline and minimap in one row, a terminal with a silent film behind it below, stars drifting in the background](assets/screenshot.png)
+
+Everything in this picture is lines in one template: the floating Blocks, the night sky, the
+film behind the terminal, the small ghost on the status bar.
+
 ## Four words
 
 | Word | What it is |
