@@ -5,7 +5,9 @@ again after the app has changed. The films themselves, the screen recordings the
 from and the sound files are not in the repository: they are large, and a raw screen
 recording can show more than the app. Two things made from the launch film are kept: the
 short silent clip at the top of the project's README (`assets/lean-preview.webp`), and the
-film itself, attached to the release named `film` on GitHub. That release is marked as a
+film itself. The README links to a copy on Google Drive, which plays in the browser; the
+same file is attached to the release named `film` on GitHub, from where it can only be
+downloaded. That release is marked as a
 pre-release and has to stay one: the README's download link asks for the newest full
 release, and that must be the app, never the film.
 

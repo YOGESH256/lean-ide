@@ -6,9 +6,9 @@ One small file says which Blocks are in the window, where they sit and how every
 Save the file and the window changes while you watch. No settings screen, no extension store,
 no restart.
 
-[![The first seconds of the film: a template file is typed, and with every save a Block appears](assets/lean-preview.webp)](https://github.com/YOGESH256/lean-ide/releases/download/film/lean-launch.mp4)
+[![The first seconds of the film: a template file is typed, and with every save a Block appears](assets/lean-preview.webp)](https://drive.google.com/file/d/1deEK83iDlktYQf_wakf9h4y9qoiObSRG/view)
 
-**[Watch the film (60 seconds, with sound)](https://github.com/YOGESH256/lean-ide/releases/download/film/lean-launch.mp4)**
+**[Watch the film (60 seconds, with sound)](https://drive.google.com/file/d/1deEK83iDlktYQf_wakf9h4y9qoiObSRG/view)**
 
 Lean is native. It draws its own window with [GPUI](https://www.gpui.rs/), the toolkit of the
 Zed editor, and has no browser inside. The download is 8 MB and the app takes 22 MB on disk.
@@ -69,10 +69,13 @@ problems in your code. The Language menu installs the helper for you.
 save, a real terminal, and git changes with a diff. The text is kept in a rope written for
 this project: typing at the end of a file of a million lines takes about 10 milliseconds.
 
-**Kits.** Nine examples are in [`native/kits`](native/kits): an API tester, a SQLite explorer,
-music written as code, a to-do list, the tasks of a Notion database, and windows built around
-lazygit, lazysql and atac. To try one, copy its folder into `~/.lean/kits/` and choose it in
-the Kit menu. A kit that wants to run programs shows the list and asks first.
+**Kits.** Five come with the app: a to-do list, a SQLite explorer, an API tester, music
+written as code, and the tasks of a Notion database. Each is one line in the Kit menu, for
+example Add "To do": that puts the kit's folder into `~/.lean/kits/`, where it is yours to
+read and change, and turns the window into it. Their Blocks are small programs in Python
+(Node for the API tester), so those need to be on your Mac. A kit that wants to run programs
+shows the list and asks first. Four more, built around lazygit, lazysql and atac, are in
+[`native/kits`](native/kits): copy a folder into `~/.lean/kits/` to try one.
 
 ## Try it
 

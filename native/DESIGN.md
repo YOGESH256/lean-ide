@@ -47,6 +47,22 @@ todo/
 ```
 
 - Installing a kit is putting that folder into `~/.lean/kits/`. Removing the folder removes it.
+- **Five kits come with the program**: To do, Database explorer, API tester, Music by code
+  and Notion, the kits whose blocks are the project's own. The program carries their files
+  as text; it never runs a kit from inside itself. Each has a line in the Kit menu, `Add
+  "To do"`, as long as nothing of its folder's name is in the kits folder. Choosing the line
+  writes the kit's folder into `~/.lean/kits/` and then chooses it like any other kit, so
+  the question about its programs is asked as for a kit from anywhere (see Safety). From
+  then on the folder is the person's: they can read it, change it, or delete it, which
+  brings the "Add" line back. A folder that is there is never written over, also not by a
+  newer version of the program. The files are written into a folder with a dot in front of
+  its name, inside the kits folder (which may be a link to another disk), and moved into
+  place with one step; a folder with a dot in front is never listed as a kit, so a
+  half-written kit is never shown or started. A kit put into the folder by hand while its
+  "Add" line was still in the menu is simply chosen by that line.
+  The kits that only show someone else's terminal program (lazygit, lazysql, atac, the
+  workbench) do not come along: without that program installed they are empty. They are
+  in the repository's `kits/` folder for whoever wants them.
 - **The window is one thing at a time.** The Kit menu lists everything it can be: the code
   editor (with each of the user's own templates), then the installed kits. Choosing a kit
   turns the window into that app.
@@ -1862,9 +1878,9 @@ machine what otherwise only a hand can try.
   keeps the places of its last picture. Behind other windows it is drawn anew only for a key
   that is pressed, so there a key goes before a click on something that has just appeared.
 - `{ "folder": "/Users/meera/other-project" }` makes another folder the project, without
-  the panel that asks. `{ "menu": "new_language" }` chooses a line of the Template or the
-  Language menu (`edit_template`, `new_template`, `edit_language`, `new_language`,
-  `get_helper`, `language:<name>`).
+  the panel that asks. `{ "menu": "new_language" }` chooses a line of the Template, the
+  Language or the Kit menu (`edit_template`, `new_template`, `edit_language`, `new_language`,
+  `get_helper`, `language:<name>`, `add_kit:<folder>`).
 - `LEAN_WINDOW=1240x760` opens the window in that size (in points), for a film that is cut
   to the window.
 - The script is started once for the whole run of the app and plays to whatever is in the

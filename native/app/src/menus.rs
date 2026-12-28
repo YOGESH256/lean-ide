@@ -24,6 +24,14 @@ pub struct UseTemplate {
     pub file: String,
 }
 
+/// "Add this kit": sent by an "Add" line of the Kit menu. `folder` names one of the kits that
+/// come inside the program.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = lean, no_json)]
+pub struct AddKit {
+    pub folder: String,
+}
+
 /// "Put this block there": sent by a line of the Blocks menu. `to` is one of the three places
 /// a block can be in: the main window, a window of its own, or not shown.
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -98,6 +106,10 @@ pub fn init(cx: &mut App) {
         let file = chosen.file.clone();
         cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.use_template(&file, window, cx)));
     });
+    cx.on_action(|added: &AddKit, cx: &mut App| {
+        let folder = added.folder.clone();
+        cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.add_kit(&folder, window, cx)));
+    });
     cx.on_action(|_: &OpenFolder, cx: &mut App| {
         cx.defer(|cx| with_shell(cx, |shell, window, cx| shell.ask_for_folder(window, cx)));
     });
@@ -135,10 +147,16 @@ pub(crate) fn with_shell(cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &
     }
 }
 
+/// What an "Add" line of the Kit menu says: `Add "To do"`.
+pub(crate) fn add_line_title(name: &str) -> String {
+    format!("Add \u{201c}{name}\u{201d}")
+}
+
 /// Puts the menu bar in place. `choices` is everything the window can be (the templates of
 /// the code editor and the installed kits) and `current` the one it is now; `languages` are
-/// the names of the packs; `blocks` are the lines of the Blocks menu.
-pub fn set(choices: &[Choice], current: &str, languages: &[String], blocks: &[BlockLine], cx: &mut App) {
+/// the names of the packs; `blocks` are the lines of the Blocks menu; `kits_to_add` are the
+/// kits that come with the program and are not installed, as (folder, name).
+pub fn set(choices: &[Choice], current: &str, languages: &[String], blocks: &[BlockLine], kits_to_add: &[(String, String)], cx: &mut App) {
     let line = |choice: &Choice| MenuItem::action(choice.name.clone(), UseTemplate { file: choice.file.clone() }).checked(choice.file == current);
     let (kits, templates): (Vec<&Choice>, Vec<&Choice>) = choices.iter().partition(|choice| config::kit_of(&choice.file).is_some());
 
@@ -155,6 +173,12 @@ pub fn set(choices: &[Choice], current: &str, languages: &[String], blocks: &[Bl
     // Kit: what was installed, a folder with a template, blocks and languages of its own.
     let mut kit_lines: Vec<MenuItem> = kits.into_iter().map(line).collect();
     if !kit_lines.is_empty() {
+        kit_lines.push(MenuItem::separator());
+    }
+    // Below them, the kits that come with the program and are not installed yet. Adding one
+    // puts its folder among the person's kits, where it is theirs to read and change.
+    if !kits_to_add.is_empty() {
+        kit_lines.extend(kits_to_add.iter().map(|(folder, name)| MenuItem::action(add_line_title(name), AddKit { folder: folder.clone() })));
         kit_lines.push(MenuItem::separator());
     }
     kit_lines.push(MenuItem::action("Show Kits Folder", ShowKitsFolder));

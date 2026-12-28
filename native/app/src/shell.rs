@@ -1147,7 +1147,8 @@ impl Shell {
     pub(crate) fn set_menus(&mut self, cx: &mut Context<Self>) {
         let blocks: Vec<BlockLine> = self.blocks.iter().map(|block| BlockLine { id: block.id().to_string(), title: block.title().to_string(), place: self.place_of(block.id()) }).collect();
         let languages = crate::packs::language_names(cx);
-        menus::set(&self.template_choices, &self.choice, &languages, &blocks, cx);
+        let kits_to_add = config::kits_to_add(self.user_dir.as_deref());
+        menus::set(&self.template_choices, &self.choice, &languages, &blocks, &kits_to_add, cx);
     }
 
     /// Binds the template's keys on top of the built-in ones. A key that cannot be bound is
@@ -1347,6 +1348,40 @@ impl Shell {
         if choices != self.template_choices {
             self.template_choices = choices;
             self.set_menus(cx);
+        }
+    }
+
+    /// An "Add" line of the Kit menu: puts a kit that comes with the program among the
+    /// user's kits and then chooses it, as if it had been picked from the menu. Choosing can
+    /// still be refused (unsaved work, a running program) or asked about (a kit that starts
+    /// programs); the kit is in the menu either way.
+    pub fn add_kit(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(user_dir) = self.user_dir.clone() else {
+            self.show("There is no home folder to keep kits in", true, cx);
+            return;
+        };
+        // The menu is as old as the last look at the kits folder. A kit that was put there by
+        // hand since then is simply chosen: its "Add" line was out of date, not wrong.
+        let listed = |choice: &str| config::all_choices(Some(&user_dir)).0.iter().any(|known| known.file == choice);
+        let already = format!("kits/{folder}");
+        let added = if listed(&already) { Ok(already) } else { config::add_built_in_kit(&user_dir, folder) };
+        // Whatever happened, the menu is made from what is in the folder now: the "Add" line
+        // goes when the kit is there, and stays when it could not be added.
+        self.template_choices = config::all_choices(Some(&user_dir)).0;
+        self.set_menus(cx);
+        match added {
+            // The kit in use had been taken away and the window could not leave it yet
+            // (unsaved work, a running program). Now its folder is back, so the window stays
+            // what it is: choosing it would change nothing, as it is the choice already.
+            // Its template is read again at the next look, and is saved to again.
+            Ok(choice) if choice == self.choice && self.kit_gone => {
+                self.kit_gone = false;
+                self.template_stamp = None;
+                self.template_in_doubt = false;
+                self.show("The kit is back in the kits folder", false, cx);
+            }
+            Ok(choice) => self.use_template(&choice, window, cx),
+            Err(err) => self.show(err, true, cx),
         }
     }
 
