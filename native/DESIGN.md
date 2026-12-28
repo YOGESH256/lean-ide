@@ -594,6 +594,20 @@ broken would start and stop on every save. It is tried once more when a file of 
 opened in a new tab (or saved under a new name), and when the packs change. The files that
 were on it go to the new copy with it.
 
+**What a helper is sent while somebody types.** After a pause of 150 thousandths of a second, or
+before a question if that comes first, the helper is told what is new. One that says it can
+take parts (`textDocumentSync` 2, "incremental") gets only the stretch between the first and
+the last letter that are different from the text it was last told. No list of edits is kept
+for that: the text it was last told is kept as a snapshot (see "The text buffer") and compared
+with the text of now, so what is sent always leads from the one to the other, also after an Undo
+or when a formatter changed the file. (Two edits far apart within one pause go as one stretch
+that holds what is between them.) The whole text is sent as before when the helper takes
+only that or says nothing clear, before it has answered at all, and when a carriage return stands
+inside a line, since a helper counts that as a line end and this editor does not. Tried with
+`pyright-langserver`, `tsc --lsp --stdio` and `clangd`: a test changes a file all over, sends 110 such
+messages, asks where every function is, and jumps and completes at the end
+(`app/src/language/real_helpers.rs`); it is passed over for a helper that is not installed.
+
 **Where packs come from, and when.** The packs built into the program are read first
 (Python, JavaScript and TypeScript with their JSX variants, Rust, Go, C, C++, JSON, HTML,
 CSS, Markdown and Shell; each names its helper and how to get it, and Markdown has none), then every `*.json` in the user's
@@ -819,9 +833,9 @@ block and not a box floating over the text, so it never covers a line that was f
   bytes (é, 日本, an emoji) and behind letters whose small form is longer than their capital
   (İ). Without "Aa", two letters are the same when their small forms are; `ß` is not `SS`.
 - The text is searched when it changes or when what is looked for changes, never for every
-  frame that is drawn. Searching a file of 50,000 lines (some three million letters) took 3
-  to 4 thousandths of a second built for use (`--release`) and 17 to 25 as built while
-  developing; Replace All of 25,000 places in it took 9 and 25 (measured by two tests in
+  frame that is drawn. Searching a file of 50,000 lines (some three million letters) took up to
+  8 thousandths of a second built for use (`--release`) and 31 as built while
+  developing; Replace All of 25,000 places in it took 13 and 80 (measured by two tests in
   `crates/text/src/find.rs` on the Mac this was written on). With the bar closed, typing
   searches nothing.
 - Not built: regular expressions; a search text of several lines, or with a tab in it (the
@@ -1224,6 +1238,141 @@ is written into the template's file a moment later, once a drag is over.
 Not built: controls for the picture (`image`, `image_opacity`); undo for anything but a shuffle;
 saving the look as a new template. A font the system does not list (Courier, on a Mac) can be
 named in the file but not picked here.
+
+## The text buffer
+
+How the text of an open file is kept (`crates/text`), and what a key costs in a large one.
+`crates/text/src/rope.rs` tells the same story beside the code, with a change worked out step
+by step.
+
+### The rope
+
+The text is cut into pieces of up to 2 KB, about 25 lines each. The pieces are the leaves of a
+tree, from left to right. A branch holds no text; it knows how much lies under it: bytes,
+line ends, and letters as macOS and language helpers count them (UTF-16 units).
+
+```text
+                     38 bytes, 4 line ends
+                    /                     \
+       20 bytes, 2 line ends               \
+          /            \                    \
+  "let a = 1⏎"   "let b = 2⏎"    "print(a)⏎print(b)⏎"
+```
+
+- **Finding line 900,000** is a walk from the top: is it on the left or on the right? A file of
+  a million lines is about 16 such questions deep.
+- **A change** never alters a piece. It makes one new piece and new branches above it, up to a
+  new top; everything else is used again as it is. So it costs the same wherever it is and
+  however long the file is.
+- **A snapshot** follows from that: whoever keeps the old top has the old text, whole, for the
+  price of one pointer, also on another thread (`Buffer::snapshot`). Undo keeps what was taken
+  out and put in the same way. Undoing a paste of 10,000 lines hangs the old pieces back in.
+- **What is different between two snapshots** is found by passing over all the pieces they
+  share. The colours, the minimap and the language helper use this: each keeps the text it saw
+  last and asks what is new.
+- **A line is usually in one piece** and is handed out as it lies there. A line longer than a
+  piece goes over several, so that typing in a line of 5 MB copies 2 KB and not 5 MB.
+  Whoever wants all of such a line as one string (`Buffer::line`) gets it put together, once
+  after each change.
+
+### Why this and not something simpler
+
+- **What was there before**, one string per line in one list, is the simplest there is and was
+  quick enough up to some 100,000 lines. Its weak spots were a line put in near the top of a
+  huge file (all lines behind it move along) and a very long line (every key copies it). And
+  whoever wanted to keep the text had to copy all of it.
+- **A gap buffer** (one block of text with a hole at the cursor) is quick where one types,
+  and has to move the hole for a change elsewhere. It has no cheap snapshot.
+- **A piece table** (the file as it was, and a list of which stretches of it and of the added
+  text make up the text now) has cheap changes, but finding a line needs a second structure
+  over the list, which is this tree again, and with every edit the list gets longer.
+- **A flat list of pieces** would be the least code. Measured for five million lines: 55
+  millionths of a second to find a line and 220 to put a piece in, which would do. But a
+  snapshot copies the list, 0.8 thousandths of a second for a million lines and 4.5 for five
+  million, and three parts of the editor take one for every key.
+- The rope is some 670 lines with its explanations, without `unsafe` and without a crate from
+  outside.
+
+### Measured
+
+Built for use (`--release`), on the Mac this was written on (8 cores, 16 GB), while other
+programs were running; lines of 84 bytes. Before → after; a µs is a millionth of a second, a
+frame on screen has 8,000 to 16,000 of them.
+
+| | 1,000 lines | 100,000 lines | 1,000,000 lines | 5,000,000 lines | one line of 5 MB |
+|---|---:|---:|---:|---:|---:|
+| open: build from the text | 106 µs → 180 µs | 5.7 ms → 5.6 ms | 51.0 ms → 48.3 ms | 457 ms → 241 ms | 636 µs → 5.4 ms |
+| type a letter at the top | 0.2 µs → 3.8 µs | 0.1 µs → 3.0 µs | 0.1 µs → 3.3 µs | 0.3 µs → 3.9 µs | 535 µs → 2.5 µs |
+| type a letter in the middle | 0.2 µs → 9.8 µs | 0.1 µs → 9.8 µs | 0.1 µs → 11 µs | 0.3 µs → 12 µs | 253 µs → 7.3 µs |
+| type a letter at the end | 0.1 µs → 6.5 µs | 0.1 µs → 4.1 µs | 0.0 µs → 4.3 µs | 0.2 µs → 4.7 µs | 0.0 µs → 2.8 µs |
+| Enter at the top | 0.9 µs → 6.4 µs | 56 µs → 5.1 µs | 630 µs → 5.3 µs | 8.7 ms → 6.0 µs | 712 µs → 4.3 µs |
+| delete a line at the top | 1.0 µs → 3.1 µs | 52 µs → 2.3 µs | 589 µs → 2.4 µs | 5.0 ms → 2.8 µs | 475 µs → 1.9 µs |
+| paste 10,000 lines in the middle | 880 µs → 1.3 ms | 602 µs → 456 µs | 1.0 ms → 414 µs | 3.0 ms → 427 µs | 992 µs → 414 µs |
+| undo the paste | 718 µs → 15 µs | 519 µs → 12 µs | 809 µs → 13 µs | 2.9 ms → 15 µs | 967 µs → 8.0 µs |
+| 1,000 small edits all over | 423 µs → 11.4 ms | 6.6 ms → 8.9 ms | 76.9 ms → 10.9 ms | 600 ms → 12.6 ms | 282 ms → 6.8 ms |
+| undo all of them | 353 µs → 8.9 ms | 6.4 ms → 7.5 ms | 78.0 ms → 9.2 ms | 818 ms → 10.4 ms | 399 ms → 6.1 ms |
+| redo all of them | 366 µs → 7.7 ms | 6.3 ms → 7.2 ms | 99.8 ms → 9.3 ms | 807 ms → 10.1 ms | 419 ms → 6.1 ms |
+| read 50 lines in the middle (a repaint) | 3.4 µs → 14 µs | 1.3 µs → 8.0 µs | 1.2 µs → 8.2 µs | 1.2 µs → 8.5 µs | 370 µs → 688 µs |
+| find a word that is there once | 139 µs → 186 µs | 7.2 ms → 8.8 ms | 153 ms → 87.5 ms | 428 ms → 477 ms | 3.2 ms → 4.8 ms |
+| glue the whole text | 25 µs → 34 µs | 923 µs → 1.4 ms | 10.3 ms → 11.9 ms | 47.3 ms → 97.6 ms | 278 µs → 574 µs |
+
+The memory for the text went from 1.8 to 2.5 times its size to 1.1 to 1.9 times (as the system
+counts it, which varies from run to run). To measure again:
+`cargo run --release -p text --example measure`, and `--example around` for the table below.
+
+Honestly read: a single letter typed in a usual file was quicker before, and both are far below
+what anybody can notice. Reading many lines one by one is slower too, so whoever reads many
+takes `lines_from`. What was gained is that nothing grows with the file any more.
+
+**What stood around the buffer cost far more than the buffer.** Per key, before → after:
+
+| | 100,000 lines | 1,000,000 lines |
+|---|---:|---:|
+| Colours, typing near the end | 47 ms → 0.04 ms | 470 ms → 0.04 ms |
+| Places as macOS asks for them, each time | 3.4 ms → 0.001 ms | 35 ms → 0.001 ms |
+| Minimap: what changed | 2.1 ms → 0.24 ms | (no colours) |
+| Minimap: the picture | 1.3 ms → 1.5 ms | 3.7 ms → 7.2 ms |
+| The message to a language helper, after a pause | 4.2 ms → 0.02 ms | 41 ms → 0.02 ms |
+| Find bar open: searching again | 4.4 ms → 5.8 ms | 45 ms → 60 ms |
+
+And in the app itself, played by a script (Demo mode) in a window behind others, per letter
+typed, before → after:
+
+| | |
+|---|---:|
+| 100,000 lines, near the top | 2.3 ms → 1.0 ms |
+| 100,000 lines, at the end | 54 ms → 1.7 ms |
+| 1,000,000 lines, near the top | 13 ms → 0.8 ms |
+| 1,000,000 lines, at the end (with the first look there, see below) | 530 ms → 10 ms |
+| One line of 5 MB | 13,400 ms → 6 ms |
+| Saving the 1,000,000 lines, once | 560 ms → 40 ms |
+
+A line longer than 10 KB is laid out only around the part in view, and one longer than 100 KB
+gets no colours (`app/src/editor/drawn_line.rs`, `syntax::LONGEST_COLOURED`). In such a line
+letters out of view are taken to be as wide as a letter of the code font usually is; with many
+that are not (Chinese ones, say) the text can jump a little when the view is moved far.
+
+### Still slow
+
+- The first look at a place far down a file: the colours are worked out from the top once, 50
+  ms for 100,000 lines and half a second for a million. It would take working them out on
+  another thread (a snapshot makes that possible) and drawing plain text until then.
+- With the find bar open every key searches the whole file again (last row above). It would
+  take searching only the changed lines, or on another thread.
+- The minimap of a file too long for colours reads up to 32 lines for each of its rows again
+  after every key.
+- The Outline block without a helper reads the whole text after a pause: 3 ms for 100,000
+  lines, 34 ms for a million. The Preview block copies the text (1 and 12 ms) before
+  it reads it on another thread.
+- Opening a file reads all of it at once, and a helper is sent all of it then.
+
+### How it is known to be right
+
+The old buffer is kept for the tests (`old_buffer.rs`). 13,500 changes thrown by chance, the same
+ones on every run, are made to both: typing, deleting, pasting, replacing several places, Undo,
+Redo, saving. After each the text, the number of lines, the cursor and places anywhere must
+be the same. They start from nine texts: empty, with and without a last line end, with Windows
+and mixed line ends, letters of one to four bytes, one line of many pieces.
 
 ## Where things live
 

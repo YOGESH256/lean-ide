@@ -190,3 +190,21 @@ pub(crate) fn plain_line_ends(file_text: &str) -> (Cow<'_, str>, bool) {
     let crlf_ends = file_text.matches("\r\n").count();
     (Cow::Owned(file_text.replace("\r\n", "\n")), crlf_ends * 2 > line_ends)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Buffer;
+
+    #[test]
+    fn a_snapshot_is_read_on_another_thread_while_the_typing_goes_on() {
+        let mut buffer = Buffer::new(&"line\r\n".repeat(20_000));
+        let snapshot = buffer.snapshot();
+        let reader = std::thread::spawn(move || (snapshot.line_count(), snapshot.lines().filter(|line| line == "line").count(), snapshot.text_for_file()));
+        for line in 0..2_000 {
+            buffer.insert(Pos::new(line, 0), "x");
+        }
+        assert_eq!(reader.join().unwrap(), (20_001, 20_000, "line\r\n".repeat(20_000)));
+        assert_eq!(buffer.line(1_999), "xline");
+    }
+}

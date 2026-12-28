@@ -16,7 +16,7 @@
 //! **Finding a place.** Where does line 3 start (counted from 0: `print(b)`)? The left side of
 //! the top has 2 line ends, so line 3 is on the right side, and there it starts after the
 //! first line end (3 - 2 = 1). Two steps instead of reading three lines. A file of a million
-//! lines is about 15 steps high.
+//! lines is about 16 steps high.
 //!
 //! **Making a change.** An `x` is typed after `let b`. The leaf `let b = 2⏎` is not changed;
 //! nothing in the tree ever is. A new leaf `let bx = 2⏎` is made, and new branches above it, up
