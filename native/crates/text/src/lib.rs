@@ -1,11 +1,29 @@
 //! Text storage. No screen code here.
 //!
-//! The text is a list of lines. A position is a line number and a byte offset inside that line,
-//! always on a character boundary.
+//! `Buffer` is the text being edited, with its Undo. To whoever uses it, the text is a list of
+//! lines, and a position is a line number and a byte offset inside that line, always on a
+//! character boundary. Inside, the text is a tree of small pieces, so that a change costs the
+//! same in a file of a million lines as in one of ten: `rope.rs` explains how, with a picture.
+//!
+//! `Buffer::snapshot` gives the text of this moment to whoever needs it for longer.
 
 use std::ops::Range;
 
+#[cfg(test)]
+mod dice;
 pub mod find;
+mod long_lines;
+#[cfg(test)]
+mod old_buffer;
+#[cfg(test)]
+mod random_tests;
+mod rope;
+mod snapshot;
+
+use long_lines::LongLines;
+pub use rope::{Lines, Rope};
+pub use snapshot::{Difference, Snapshot};
+use snapshot::plain_line_ends;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
@@ -42,11 +60,14 @@ impl Selection {
 
 /// One recorded change: at `at`, `removed` was taken out and `inserted` put in.
 /// Edits with the same `group` are undone and redone together.
+///
+/// The two texts are ropes: they share their leaves with the text they were taken from or put
+/// into, so remembering that half a file was deleted does not take half a file of memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
     pub at: Pos,
-    pub removed: String,
-    pub inserted: String,
+    pub removed: Rope,
+    pub inserted: Rope,
     /// Edits sharing this number form one undo step.
     pub group: u64,
 }
@@ -62,31 +83,39 @@ impl Edit {
     }
     /// A single character put in, nothing taken out (typing).
     fn is_typed_char(&self) -> bool {
-        self.removed.is_empty() && self.inserted.chars().count() == 1
+        self.removed.is_empty() && single_char(&self.inserted).is_some()
     }
     /// A single character taken out, nothing put in (backspace or delete key).
     fn is_deleted_char(&self) -> bool {
-        self.inserted.is_empty() && self.removed.chars().count() == 1
+        self.inserted.is_empty() && single_char(&self.removed).is_some()
     }
     /// A selection replaced by a single typed character (typing over a selection).
     fn is_char_over_selection(&self) -> bool {
-        !self.removed.is_empty() && self.inserted.chars().count() == 1
+        !self.removed.is_empty() && single_char(&self.inserted).is_some()
     }
 }
 
+/// The character that `text` is, when it is exactly one.
+fn single_char(text: &Rope) -> Option<char> {
+    // (No character is longer than four bytes, so a long text need not be read.)
+    let text = (text.len() <= 4).then(|| text.read(0..text.len()))?;
+    let mut chars = text.chars();
+    chars.next().filter(|_| chars.next().is_none())
+}
+
 /// The position just after `text` if it were inserted at `at`.
-fn end_of(at: Pos, text: &str) -> Pos {
-    match text.rfind('\n') {
-        None => Pos::new(at.line, at.col + text.len()),
-        Some(i) => Pos::new(at.line + text.matches('\n').count(), text.len() - i - 1),
+fn end_of(at: Pos, text: &Rope) -> Pos {
+    match text.totals().line_ends {
+        0 => Pos::new(at.line, at.col + text.len()),
+        ends => Pos::new(at.line + ends, text.len() - text.line_start(ends)),
     }
 }
 
 pub struct Buffer {
-    lines: Vec<String>,
-    /// The file used Windows line ends (CR LF) when it was opened; it is saved the same way.
-    crlf: bool,
-    version: u64,
+    /// The text as it is now, with its version and the kind of line end its file has.
+    now: Snapshot,
+    /// Lines too long for one piece of the tree, put together because somebody read them.
+    long_lines: LongLines,
     /// Length of `undo_list` when the text was last saved, or `None` when that state can no
     /// longer be reached by undo or redo (the user undid past it and then made a new edit).
     saved_len: Option<usize>,
@@ -100,34 +129,48 @@ pub struct Buffer {
     group_open: bool,
 }
 
+impl From<&Buffer> for Snapshot {
+    fn from(buffer: &Buffer) -> Self {
+        buffer.snapshot()
+    }
+}
+
 impl Buffer {
     pub fn new(text: &str) -> Self {
-        let (lines, crlf) = split_lines(text);
-        Self { lines, crlf, version: 0, saved_len: Some(0), undo_list: Vec::new(), redo_list: Vec::new(), next_group: 0, group_open: false }
+        Self { now: Snapshot::from(text), long_lines: LongLines::default(), saved_len: Some(0), undo_list: Vec::new(), redo_list: Vec::new(), next_group: 0, group_open: false }
+    }
+
+    /// The text as it is now, to be kept: later changes of the buffer do not touch it. This
+    /// costs nothing to speak of, and it can be read on another thread.
+    pub fn snapshot(&self) -> Snapshot {
+        self.now.clone()
     }
 
     /// Whether the text of a file holds the same lines as this buffer, whatever line ends the
     /// file uses.
     pub fn same_lines(&self, file_text: &str) -> bool {
-        split_lines(file_text).0 == self.lines
+        Rope::from(&*plain_line_ends(file_text).0) == self.now.text
     }
 
     /// Saves with the kind of line end that `file_text` uses, from now on. For when another
     /// program changed nothing in the file but its line ends.
     pub fn take_line_ends_from(&mut self, file_text: &str) {
-        self.crlf = split_lines(file_text).1;
+        self.now.crlf = plain_line_ends(file_text).1;
     }
 
-    /// Takes on the text of the file as another program left it. The whole text is replaced in
-    /// one step, which one Undo takes back; the kind of line end becomes that of the new text;
-    /// and the new text counts as saved, since it is what is on disk.
+    /// Takes on the text of the file as another program left it. What is different is replaced
+    /// in one step, which one Undo takes back; the kind of line end becomes that of the new
+    /// text; and the new text counts as saved, since it is what is on disk.
     pub fn take_from_file(&mut self, file_text: &str) {
-        let (lines, crlf) = split_lines(file_text);
-        self.crlf = crlf;
-        if lines != self.lines {
-            let end = Pos::new(self.lines.len() - 1, usize::MAX);
+        let (new, crlf) = plain_line_ends(file_text);
+        self.now.crlf = crlf;
+        let new = Rope::from(&*new);
+        // Only the stretch from the first difference to the last: a formatter that moved one
+        // line of a long file leaves the rest as it is, here and in what Undo keeps.
+        if let Some((old_part, new_part)) = self.now.text.difference(&new) {
+            let (start, end) = (self.now.pos_at(old_part.start), self.now.pos_at(old_part.end));
             self.break_undo_group();
-            self.replace(Pos::new(0, 0)..end, &lines.join("\n"));
+            self.change(start..end, Rope::from(&*new.read(new_part)));
             self.break_undo_group();
         }
         self.mark_saved();
@@ -140,9 +183,10 @@ impl Buffer {
         self.saved_len = None;
     }
 
-    /// The whole text with `\n` between lines. This is what the editor works with.
+    /// The whole text with `\n` between lines. This is a full copy; to read the text or hand it
+    /// on, `lines` and `snapshot` do without one.
     pub fn text(&self) -> String {
-        self.lines.join("\n")
+        self.now.text()
     }
 
     /// Replaces the text in `range` with `text` (the range may run either way).
@@ -155,12 +199,11 @@ impl Buffer {
     /// characters join, so one undo takes back the whole word and restores the selection's text.
     pub fn replace(&mut self, range: Range<Pos>, text: &str) -> Pos {
         let start = self.clamp(range.start.min(range.end));
-        let end = self.clamp(range.start.max(range.end));
-        let removed = self.raw_delete(start..end);
-        let after = if text.is_empty() { start } else { self.raw_insert(start, text) };
-        if !removed.is_empty() || !text.is_empty() {
-            self.record(Edit { at: start, removed, inserted: text.to_string(), group: 0 });
-        }
+        // (A place on a line behind the last one can come to lie before the start.)
+        let end = self.clamp(range.start.max(range.end)).max(start);
+        let new = Rope::from(text);
+        let after = end_of(start, &new);
+        self.change(start..end, new);
         after
     }
 
@@ -195,72 +238,90 @@ impl Buffer {
     }
 
     /// The whole text as it should be written to disk: with the line ends the file came with.
+    /// This is a full copy; `Snapshot::write_to` writes the same without one.
     pub fn text_for_file(&self) -> String {
-        self.lines.join(if self.crlf { "\r\n" } else { "\n" })
+        self.now.text_for_file()
     }
 
     pub fn line_count(&self) -> usize {
-        self.lines.len()
+        self.now.line_count()
+    }
+
+    /// The length of the whole text in bytes, a line end counting as one.
+    pub fn len(&self) -> usize {
+        self.now.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.now.is_empty()
     }
 
     /// Text of line `i` without its line end. Panics when `i` is out of range.
+    ///
+    /// Each call walks down the tree: for many lines in a row `lines_from` is quicker. A line
+    /// longer than a piece of the tree is put together the first time it is asked for after a
+    /// change; for its length alone there is `line_len`.
     pub fn line(&self, i: usize) -> &str {
-        &self.lines[i]
+        assert!(i < self.line_count(), "line {i} of {}", self.line_count());
+        let start = self.now.text.line_start(i);
+        let (leaf, leaf_start) = self.now.text.leaf_at(start);
+        let rest = &leaf[start - leaf_start..];
+        match rest.find('\n') {
+            Some(end) => &rest[..end],
+            // The last line of all ends with the text.
+            None if leaf_start + leaf.len() == self.len() => rest,
+            None => self.long_lines.get(i, || self.now.text.read(self.now.line_bytes(i)).into_owned()),
+        }
+    }
+
+    /// The length of line `i` in bytes, without its line end.
+    pub fn line_len(&self, i: usize) -> usize {
+        self.now.line_len(i)
+    }
+
+    /// The lines from line `first` on, without their line ends.
+    pub fn lines_from(&self, first: usize) -> Lines<'_> {
+        self.now.lines_from(first)
     }
 
     /// Goes up by one on every change.
     pub fn version(&self) -> u64 {
-        self.version
+        self.now.version
     }
 
     /// The nearest valid position to `pos`.
     pub fn clamp(&self, pos: Pos) -> Pos {
-        let line = pos.line.min(self.lines.len() - 1);
-        let text = &self.lines[line];
-        let mut col = pos.col.min(text.len());
-        while !text.is_char_boundary(col) {
-            col -= 1;
-        }
-        Pos { line, col }
+        self.now.clamp(pos)
+    }
+
+    /// How many UTF-16 units the whole text before `pos` is, a line end counting as one. (This
+    /// is how macOS counts places in a text.)
+    pub fn utf16_before(&self, pos: Pos) -> usize {
+        self.now.utf16_before(pos)
+    }
+
+    /// The position with so many UTF-16 units before it: the way back of `utf16_before`.
+    pub fn pos_at_utf16(&self, units: usize) -> Pos {
+        self.now.pos_at_utf16(units)
     }
 
     /// Inserts `text` (may contain line ends) at `at`. Returns the position after it.
     pub fn insert(&mut self, at: Pos, text: &str) -> Pos {
-        let at = self.clamp(at);
-        let end = self.raw_insert(at, text);
-        if !text.is_empty() {
-            self.record(Edit { at, removed: String::new(), inserted: text.to_string(), group: 0 });
-        }
-        end
+        self.replace(at..at, text)
     }
 
     /// Removes the text in `range` and returns it.
     pub fn delete(&mut self, range: Range<Pos>) -> String {
-        let start = self.clamp(range.start);
-        let removed = self.raw_delete(range);
-        if !removed.is_empty() {
-            self.record(Edit { at: start, removed: removed.clone(), inserted: String::new(), group: 0 });
-        }
-        removed
-    }
-
-    /// The text in `range`.
-    pub fn slice(&self, range: Range<Pos>) -> String {
         let (start, end) = (self.clamp(range.start), self.clamp(range.end));
         if start >= end {
             return String::new();
         }
-        if start.line == end.line {
-            return self.lines[start.line][start.col..end.col].to_string();
-        }
-        let mut out = self.lines[start.line][start.col..].to_string();
-        for line in &self.lines[start.line + 1..end.line] {
-            out.push('\n');
-            out.push_str(line);
-        }
-        out.push('\n');
-        out.push_str(&self.lines[end.line][..end.col]);
-        out
+        self.change(start..end, Rope::default()).to_string()
+    }
+
+    /// The text in `range`.
+    pub fn slice(&self, range: Range<Pos>) -> String {
+        self.now.slice(range)
     }
 
     /// Takes back the last change. Returns where the cursor should go,
@@ -272,10 +333,8 @@ impl Buffer {
         let group = self.undo_list.last()?.group;
         let mut cursor = None;
         let mut count = 0;
-        while self.undo_list.last().is_some_and(|e| e.group == group) {
-            let edit = self.undo_list.pop().unwrap();
-            self.raw_delete(edit.at..edit.inserted_end());
-            self.raw_insert(edit.at, &edit.removed);
+        while let Some(edit) = self.undo_list.pop_if(|edit| edit.group == group) {
+            self.swap(edit.at..edit.inserted_end(), &edit.removed);
             cursor = Some(edit.removed_end());
             self.redo_list.push(edit);
             count += 1;
@@ -283,8 +342,7 @@ impl Buffer {
         // A run of forward deletes all share one `at`; the restored text is all of them together.
         let undone = &self.redo_list[self.redo_list.len() - count..];
         if count > 1 && undone.iter().all(|e| e.inserted.is_empty() && e.at == undone[0].at) {
-            let restored: String = undone.iter().rev().map(|e| e.removed.as_str()).collect();
-            cursor = Some(end_of(undone[0].at, &restored));
+            cursor = Some(undone.iter().rev().fold(undone[0].at, |end, edit| end_of(end, &edit.removed)));
         }
         self.group_open = false;
         cursor
@@ -295,10 +353,8 @@ impl Buffer {
     pub fn redo(&mut self) -> Option<Pos> {
         let group = self.redo_list.last()?.group;
         let mut cursor = None;
-        while self.redo_list.last().is_some_and(|e| e.group == group) {
-            let edit = self.redo_list.pop().unwrap();
-            self.raw_delete(edit.at..edit.removed_end());
-            self.raw_insert(edit.at, &edit.inserted);
+        while let Some(edit) = self.redo_list.pop_if(|edit| edit.group == group) {
+            self.swap(edit.at..edit.removed_end(), &edit.inserted);
             cursor = Some(edit.inserted_end());
             self.undo_list.push(edit);
         }
@@ -314,20 +370,34 @@ impl Buffer {
 
     /// Number of undo steps available.
     pub fn history_len(&self) -> usize {
-        let mut steps = 0;
-        let mut last_group = None;
-        for edit in &self.undo_list {
-            if last_group != Some(edit.group) {
-                steps += 1;
-                last_group = Some(edit.group);
-            }
-        }
-        steps
+        self.undo_list.chunk_by(|one, next| one.group == next.group).count()
     }
 
     /// Every change that can be undone, oldest first.
     pub fn history(&self) -> &[Edit] {
         &self.undo_list
+    }
+
+    /// Makes one change and remembers it for Undo. Returns what was taken out. Taking nothing
+    /// out and putting nothing in is no change. The two ends of the range are valid positions.
+    fn change(&mut self, range: Range<Pos>, inserted: Rope) -> Rope {
+        if range.is_empty() && inserted.is_empty() {
+            return Rope::default();
+        }
+        let removed = self.swap(range.clone(), &inserted);
+        self.record(Edit { at: range.start, removed: removed.clone(), inserted, group: 0 });
+        removed
+    }
+
+    /// Puts `with` in the place of the text in `range`, without touching the history. Returns
+    /// what was there. Every change of the text goes through here.
+    fn swap(&mut self, range: Range<Pos>, with: &Rope) -> Rope {
+        let bytes = self.now.byte_at(range.start)..self.now.byte_at(range.end);
+        let (text, removed) = self.now.text.replace(bytes, with);
+        self.now.text = text;
+        self.now.version += 1;
+        self.long_lines.clear();
+        removed
     }
 
     /// Adds a new edit to the history, joining the last group when it continues it,
@@ -357,74 +427,13 @@ impl Buffer {
             edit.group = self.next_group;
             self.next_group += 1;
         }
-        // Whitespace closes the group it ends, so one undo takes back about a word.
-        // (Typing over a selection only looks at what was typed, not at what it replaced.)
-        let ends_word = if edit.is_char_over_selection() {
-            edit.inserted.chars().any(char::is_whitespace)
-        } else {
-            edit.inserted.chars().chain(edit.removed.chars()).any(char::is_whitespace)
-        };
-        self.group_open =
-            !ends_word && (edit.is_typed_char() || edit.is_deleted_char() || edit.is_char_over_selection());
+        // A single character keeps the group open, typed (also over a selection) or deleted.
+        // Whitespace closes the group it ends, so one undo takes back about a word. (Typing
+        // over a selection only looks at what was typed, not at what it replaced.)
+        let character = single_char(&edit.inserted).or_else(|| single_char(&edit.removed).filter(|_| edit.inserted.is_empty()));
+        self.group_open = character.is_some_and(|character| !character.is_whitespace());
         self.undo_list.push(edit);
     }
-
-    /// Inserts without touching the history.
-    fn raw_insert(&mut self, at: Pos, text: &str) -> Pos {
-        let at = self.clamp(at);
-        let tail = self.lines[at.line].split_off(at.col);
-        let mut parts = text.split('\n');
-        self.lines[at.line].push_str(parts.next().unwrap_or(""));
-        // The further lines go in all at once. Put in one by one, each would push every line
-        // after it along again: 25,000 lines into the middle of a file of 50,000 (a Replace
-        // All, a big paste, their undo) took a third of a second that way.
-        let more: Vec<String> = parts.map(String::from).collect();
-        let line = at.line + more.len();
-        self.lines.splice(at.line + 1..at.line + 1, more);
-        let end = Pos { line, col: self.lines[line].len() };
-        self.lines[line].push_str(&tail);
-        self.version += 1;
-        end
-    }
-
-    /// Deletes without touching the history.
-    fn raw_delete(&mut self, range: Range<Pos>) -> String {
-        let (start, end) = (self.clamp(range.start), self.clamp(range.end));
-        if start >= end {
-            return String::new();
-        }
-        let removed = self.slice(start..end);
-        let tail = self.lines[end.line].split_off(end.col);
-        self.lines.drain(start.line + 1..=end.line);
-        self.lines[start.line].truncate(start.col);
-        self.lines[start.line].push_str(&tail);
-        self.version += 1;
-        removed
-    }
-}
-
-/// The lines of a file's text, and whether the file uses Windows line ends (CR LF).
-///
-/// A line end is LF or CR LF. Only the one CR that belongs to a line end is taken off; any
-/// other CR stays in the line as it is. The last piece has no line end after it. The file
-/// counts as using the line end most of its lines have, so one stray Windows line in a Unix
-/// file (or the other way round) does not rewrite every line.
-fn split_lines(text: &str) -> (Vec<String>, bool) {
-    let pieces: Vec<&str> = text.split('\n').collect();
-    let line_ends = pieces.len() - 1;
-    let mut crlf_ends = 0;
-    let lines: Vec<String> = pieces
-        .iter()
-        .enumerate()
-        .map(|(i, piece)| match piece.strip_suffix('\r') {
-            Some(rest) if i < line_ends => {
-                crlf_ends += 1;
-                rest.to_string()
-            }
-            _ => piece.to_string(),
-        })
-        .collect();
-    (lines, crlf_ends * 2 > line_ends)
 }
 
 #[cfg(test)]
