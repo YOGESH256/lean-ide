@@ -19,9 +19,9 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
-use syntax::{LineState, TokenKind};
+use syntax::{LineStates, TokenKind};
 use text::find::{self, Go, Query, Search};
-use text::{Buffer, Pos, Selection};
+use text::{Buffer, Pos, Selection, Snapshot};
 
 actions!(
     editor,
@@ -136,9 +136,10 @@ pub struct EditorView {
     reveal_cursor: bool,
     /// Character column that up/down try to keep; reset by any other movement.
     goal_col: Option<usize>,
-    /// Syntax state at the START of each line, valid for `states_version`.
-    states: Vec<LineState>,
-    states_version: u64,
+    /// Syntax state at the start of each line, as far down as was needed for drawing.
+    states: LineStates,
+    /// The text those states belong to; None when they have to be worked out from the top.
+    states_of: Option<Snapshot>,
     /// IME composition range (on one line), if any.
     marked: Option<Range<Pos>>,
     /// Filled during paint: where the editor is and the shaped visible lines (for hit testing).
@@ -200,8 +201,8 @@ impl EditorView {
             autoscroll_x: false,
             reveal_cursor: false,
             goal_col: None,
-            states: Vec::new(),
-            states_version: u64::MAX,
+            states: LineStates::default(),
+            states_of: None,
             marked: None,
             last_bounds: None,
             text_x: px(0.),
@@ -291,7 +292,7 @@ impl EditorView {
             self.chosen_language = None;
         }
         self.pack = chosen.or_else(|| pack_for(self.path.as_deref(), cx));
-        self.states_version = u64::MAX;
+        self.states_of = None;
         cx.notify();
     }
 
@@ -301,18 +302,18 @@ impl EditorView {
     pub fn use_language(&mut self, pack: Arc<Pack>, cx: &mut Context<Self>) {
         self.chosen_language = Some(pack.name.clone());
         self.pack = Some(pack);
-        self.states_version = u64::MAX;
+        self.states_of = None;
         cx.notify();
     }
 
     /// Gives the buffer a (new) file and writes it there. The buffer keeps its old name when the
     /// write fails, so a failed Save As can simply be tried again.
     pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
-        write_whole(&path, &self.buffer.text_for_file())?;
+        write_whole(&path, self.buffer.snapshot())?;
         // A new name can mean a new language: pick the pack again and colour from the top.
         self.chosen_language = None;
         self.pack = pack_for(Some(&path), cx);
-        self.states_version = u64::MAX;
+        self.states_of = None;
         self.path = Some(path);
         self.saved(cx);
         Ok(())
@@ -347,7 +348,7 @@ impl EditorView {
         let Some(path) = &self.path else {
             return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no file name"));
         };
-        write_whole(path, &self.buffer.text_for_file())?;
+        write_whole(path, self.buffer.snapshot())?;
         self.saved(cx);
         Ok(())
     }
@@ -427,24 +428,22 @@ impl EditorView {
         cx.global::<Theme>().line_height
     }
 
-    /// Recomputes syntax states up to `upto` lines when the buffer changed. Without a pack every
-    /// line simply starts in the normal state.
+    /// Works out the syntax states of the lines up to `upto`. After a change of the text only the
+    /// lines from the change on are read again. Without a pack every line simply starts in the
+    /// normal state.
     fn ensure_states(&mut self, upto: usize) {
-        if self.states_version != self.buffer.version() {
-            self.states.clear();
-            self.states_version = self.buffer.version();
+        match &self.states_of {
+            Some(text) if text.version() == self.buffer.version() => {}
+            Some(text) => {
+                if let Some(changed) = self.buffer.snapshot().difference_from(text) {
+                    self.states.forget_below(changed.start.line);
+                }
+            }
+            None => self.states = LineStates::default(),
         }
-        let upto = upto.min(self.buffer.line_count());
-        if self.states.is_empty() {
-            self.states.push(LineState::default());
-        }
-        while self.states.len() <= upto {
-            let i = self.states.len() - 1;
-            let next = match &self.pack {
-                Some(pack) => syntax::highlight_line(self.buffer.line(i), self.states[i], &pack.rules).1,
-                None => LineState::Normal,
-            };
-            self.states.push(next);
+        self.states_of = Some(self.buffer.snapshot());
+        if let Some(pack) = &self.pack {
+            self.states.work_out(upto, &pack.rules, |line| self.buffer.lines_from(line));
         }
     }
 
@@ -840,7 +839,7 @@ impl EditorView {
             n if n >= 3 => {
                 self.dragging = false;
                 let line = pos.line;
-                let end = if line + 1 < self.buffer.line_count() { Pos::new(line + 1, 0) } else { Pos::new(line, self.buffer.line(line).len()) };
+                let end = if line + 1 < self.buffer.line_count() { Pos::new(line + 1, 0) } else { Pos::new(line, self.buffer.line_len(line)) };
                 self.selection.anchor = Pos::new(line, 0);
                 self.move_head(end, true, cx);
             }
@@ -887,33 +886,16 @@ impl EditorView {
     }
 
     // ---- UTF-16 conversions for the platform input handler (whole-document offsets) ----
+    //
+    // macOS asks for these several times for every key. The buffer knows them without reading
+    // the text from the top.
 
     fn to_utf16(&self, p: Pos) -> usize {
-        let mut n = 0;
-        for i in 0..p.line.min(self.buffer.line_count()) {
-            n += self.buffer.line(i).encode_utf16().count() + 1;
-        }
-        let line = self.buffer.line(p.line.min(self.buffer.line_count().saturating_sub(1)));
-        n + line[..p.col.min(line.len())].encode_utf16().count()
+        self.buffer.utf16_before(p)
     }
 
-    fn from_utf16(&self, mut off: usize) -> Pos {
-        for i in 0..self.buffer.line_count() {
-            let line = self.buffer.line(i);
-            let len = line.encode_utf16().count();
-            if off <= len {
-                let mut u = 0;
-                for (b, ch) in line.char_indices() {
-                    if u >= off {
-                        return Pos::new(i, b);
-                    }
-                    u += ch.len_utf16();
-                }
-                return Pos::new(i, line.len());
-            }
-            off -= len + 1;
-        }
-        motion::doc_end(&self.buffer, Pos::default())
+    fn from_utf16(&self, off: usize) -> Pos {
+        self.buffer.pos_at_utf16(off)
     }
 
     fn range_from_utf16(&self, r: &Range<usize>) -> Range<Pos> {
@@ -1184,7 +1166,7 @@ impl Element for EditorElement {
         for i in first..last {
             let (line, state) = {
                 let v = self.view.read(cx);
-                (v.buffer.line(i).to_string(), v.states[i])
+                (v.buffer.line(i).to_string(), v.states.at(i))
             };
             let spans = match &pack {
                 Some(pack) => syntax::highlight_line(&line, state, &pack.rules).0,
@@ -1456,10 +1438,10 @@ fn newline_text(line: &str, col: usize, indent_after: &[String], unit: &str) -> 
 
 /// Writes `text` to `path` so that the file is never left half written: the text goes to a
 /// temporary file beside it first, which then takes the real file's place in one step.
-fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+fn write_whole(path: &std::path::Path, text: impl Into<Snapshot>) -> std::io::Result<()> {
     let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file name"))?;
     let temp = path.with_file_name(format!(".{}.saving", name.to_string_lossy()));
-    std::fs::write(&temp, text)?;
+    write_text(&temp, &text.into())?;
     // Keep the permissions the file already had (an executable script stays executable).
     if let Ok(meta) = std::fs::metadata(path) {
         let _ = std::fs::set_permissions(&temp, meta.permissions());
@@ -1467,6 +1449,14 @@ fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&temp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })
+}
+
+/// Writes a text into a file of its own, piece by piece: the whole text is never put together
+/// in memory. The pieces are small, so they are gathered into larger ones for the disk.
+fn write_text(path: &std::path::Path, text: &Snapshot) -> std::io::Result<()> {
+    let mut file = std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(path)?);
+    text.write_to(&mut file)?;
+    std::io::Write::flush(&mut file)
 }
 
 /// The scroll offset that shows the line at `line_y` (its distance from the top of the text):

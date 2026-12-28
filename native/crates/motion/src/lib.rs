@@ -17,7 +17,7 @@ pub fn left(buf: &Buffer, pos: Pos) -> Pos {
         }
         Pos::new(pos.line, col)
     } else if pos.line > 0 {
-        Pos::new(pos.line - 1, buf.line(pos.line - 1).len())
+        Pos::new(pos.line - 1, buf.line_len(pos.line - 1))
     } else {
         pos
     }
@@ -47,7 +47,7 @@ pub fn up(buf: &Buffer, pos: Pos, goal_col: usize) -> Pos {
 pub fn down(buf: &Buffer, pos: Pos, goal_col: usize) -> Pos {
     let pos = buf.clamp(pos);
     if pos.line + 1 >= buf.line_count() {
-        Pos::new(pos.line, buf.line(pos.line).len())
+        Pos::new(pos.line, buf.line_len(pos.line))
     } else {
         buf.clamp(Pos::new(pos.line + 1, goal_col))
     }
@@ -90,7 +90,7 @@ pub fn up_chars(buf: &Buffer, pos: Pos, goal_chars: usize) -> Pos {
 pub fn down_chars(buf: &Buffer, pos: Pos, goal_chars: usize) -> Pos {
     let pos = buf.clamp(pos);
     if pos.line + 1 >= buf.line_count() {
-        Pos::new(pos.line, buf.line(pos.line).len())
+        Pos::new(pos.line, buf.line_len(pos.line))
     } else {
         let line = pos.line + 1;
         Pos::new(line, chars_to_col(buf.line(line), goal_chars))
@@ -103,7 +103,7 @@ pub fn line_start(_buf: &Buffer, pos: Pos) -> Pos {
 
 pub fn line_end(buf: &Buffer, pos: Pos) -> Pos {
     let pos = buf.clamp(pos);
-    Pos::new(pos.line, buf.line(pos.line).len())
+    Pos::new(pos.line, buf.line_len(pos.line))
 }
 
 pub fn doc_start(_buf: &Buffer, _pos: Pos) -> Pos {
@@ -112,7 +112,7 @@ pub fn doc_start(_buf: &Buffer, _pos: Pos) -> Pos {
 
 pub fn doc_end(buf: &Buffer, _pos: Pos) -> Pos {
     let line = buf.line_count() - 1;
-    Pos::new(line, buf.line(line).len())
+    Pos::new(line, buf.line_len(line))
 }
 
 /// What kind of character this is, for word movement.
