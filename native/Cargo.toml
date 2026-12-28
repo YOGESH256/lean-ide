@@ -22,7 +22,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.1.1"
+version = "0.1.2"
 
 [workspace.dependencies]
 # The toolkit is pinned to an exact version: nothing changes until we choose to upgrade.

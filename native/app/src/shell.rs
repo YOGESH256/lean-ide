@@ -1351,6 +1351,14 @@ impl Shell {
         }
     }
 
+    /// File, New Window: another copy of the app beside this one, with an empty window (see
+    /// `second_window.rs`). This window stays as it is.
+    pub fn new_window(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = crate::second_window::open() {
+            self.show(err, true, cx);
+        }
+    }
+
     /// An "Add" line of the Kit menu: puts a kit that comes with the program among the
     /// user's kits and then chooses it, as if it had been picked from the menu. Choosing can
     /// still be refused (unsaved work, a running program) or asked about (a kit that starts

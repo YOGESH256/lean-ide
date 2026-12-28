@@ -656,7 +656,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "changes"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "cipher"
@@ -718,7 +718,7 @@ checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "commands"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "concurrent-queue"
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dock",
  "serde_json",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "dock"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "document-features"
@@ -1107,7 +1107,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "editor"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "changes",
  "commands",
@@ -1305,11 +1305,11 @@ dependencies = [
 
 [[package]]
 name = "files"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "film"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "objc2 0.6.5",
  "objc2-av-foundation",
@@ -2736,7 +2736,7 @@ dependencies = [
 
 [[package]]
 name = "lsp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "commands",
  "serde_json",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "minimap"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "syntax",
 ]
@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "motion"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "text",
 ]
@@ -3689,7 +3689,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plugin"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
 ]
@@ -3785,7 +3785,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "preview"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
 ]
@@ -4305,7 +4305,7 @@ checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
 
 [[package]]
 name = "search"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "text",
 ]
@@ -4657,7 +4657,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "suggest"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "lsp",
  "motion",
@@ -4726,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "syntax"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "sys-locale"
@@ -4807,7 +4807,7 @@ dependencies = [
 
 [[package]]
 name = "term"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "alacritty_terminal",
  "rustix",
@@ -4824,7 +4824,7 @@ dependencies = [
 
 [[package]]
 name = "text"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "config",
  "lsp",

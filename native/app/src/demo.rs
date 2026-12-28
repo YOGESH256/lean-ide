@@ -64,8 +64,8 @@ pub enum Step {
     /// Make another folder the project of the window (File, Open Folder… without the panel).
     Folder(String),
     /// Choose a line of the Template or the Language menu, by a short name: "edit_template",
-    /// "new_template", "edit_language", "new_language", "get_helper", "language:Python", or
-    /// "add_kit:todo" (an "Add" line of the Kit menu).
+    /// "new_template", "edit_language", "new_language", "get_helper", "new_window",
+    /// "language:Python", or "add_kit:todo" (an "Add" line of the Kit menu).
     Menu(String),
     /// Open a file of the project, maybe at a line (counted from 1).
     Open { file: String, line: Option<usize> },
@@ -257,7 +257,7 @@ pub struct Stage {
 impl Global for Stage {}
 
 /// The lines of the Template and Language menus a script can choose.
-const MENU_LINES: [&str; 5] = ["edit_template", "new_template", "edit_language", "new_language", "get_helper"];
+const MENU_LINES: [&str; 6] = ["edit_template", "new_template", "edit_language", "new_language", "get_helper", "new_window"];
 
 /// The script named in the environment, if there is one and it can be read. A script with a
 /// mistake is said on the error stream and not played.
@@ -340,6 +340,7 @@ async fn play(steps: Vec<Step>, cx: &mut AsyncWindowContext) {
                 "edit_language" => shell.edit_language(cx),
                 "new_language" => shell.new_language(cx),
                 "get_helper" => shell.get_helper(cx),
+                "new_window" => shell.new_window(cx),
                 other => match other.strip_prefix("add_kit:") {
                     Some(folder) => shell.add_kit(folder, window, cx),
                     None => {

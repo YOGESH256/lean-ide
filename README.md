@@ -138,6 +138,10 @@ lean ~/shop     # that folder
 lean notes.md   # that file, with its folder as the project
 ```
 
+Every call opens a window of its own: one window is one project. From inside Lean, File,
+New Window (Cmd+Shift+N) opens a second, empty window, and File, Open… (Cmd+O) changes the
+project of the window you are in.
+
 With the downloaded app the command is inside it:
 `cp /Applications/Lean.app/Contents/Resources/lean ~/.local/bin/lean`. The Lean theorem
 prover's command has the same name; if you use it, give this one another name.
