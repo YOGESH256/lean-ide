@@ -34,12 +34,12 @@ impl EditorView {
         Spot::at(&self.buffer, self.cursor())
     }
 
-    /// The helper was asked about `spot`; its answer will have the number `id`.
-    pub fn suggestions_asked(&mut self, id: u64, spot: Spot, by_hand: bool) {
+    /// The helper was asked about `spot` for the reason `why`; its answer will have the number `id`.
+    pub fn suggestions_asked(&mut self, id: u64, spot: Spot, why: &lsp::Why, by_hand: bool) {
         if by_hand {
             self.suggesting.asked_by_hand();
         }
-        self.suggesting.asked(id, spot, by_hand);
+        self.suggesting.asked(id, spot, why, by_hand);
     }
 
     /// Whether the answer with this number is for this text.
@@ -54,9 +54,10 @@ impl EditorView {
         self.suggesting.answer(id, found, &self.buffer, cursor)
     }
 
-    /// Whether the last answer was about fewer letters than there are now, and not complete.
-    pub fn more_suggestions_to_ask(&self) -> bool {
-        self.suggesting.more_to_ask(self.buffer.clamp(self.cursor()))
+    /// Why the helper should be asked again after its last answer, if it should: that was about
+    /// fewer letters than there are now.
+    pub fn more_suggestions_to_ask(&self) -> Option<lsp::Why> {
+        self.suggesting.more_to_ask(&self.buffer, self.buffer.clamp(self.cursor()))
     }
 
     /// Puts the list away, and forgets a question that is still open. The text or the cursor
@@ -102,20 +103,26 @@ impl EditorView {
     /// the key twice.
     pub(super) fn take_marked(&mut self, is_enter: bool, cx: &mut Context<Self>) -> bool {
         let cursor = self.buffer.clamp(self.cursor());
-        let Some(change) = self.suggesting.shown().and_then(|list| list.taken(&self.buffer, cursor)) else { return false };
+        let Some(list) = self.suggesting.shown() else { return false };
+        let Some(change) = list.taken(&self.buffer, cursor) else { return false };
+        let name = list.rows(1).first().map(|row| row.suggestion.label.clone()).unwrap_or_default();
         self.close_suggestions(cx);
-        if change.changes_nothing(&self.buffer) {
+        let left_out = change.left_out;
+        if !change.changes_nothing(&self.buffer) {
+            self.make_change(change, cx);
+        } else if !left_out {
             return !is_enter;
         }
-        self.make_change(change, cx);
+        // Said after the change: an edit clears what the status bar said before it.
+        if left_out {
+            cx.emit(EditorEvent::LeftOut(name));
+        }
         true
     }
 
     /// Puts a suggestion into the text, as an undo step of its own.
     fn make_change(&mut self, change: Change, cx: &mut Context<Self>) {
-        self.buffer.break_undo_group();
-        self.buffer.replace(change.range, &change.text);
-        self.buffer.break_undo_group();
+        change.make(&mut self.buffer);
         self.selection = Selection::at(self.buffer.clamp(change.cursor));
         self.goal_col = None;
         self.changed(cx);

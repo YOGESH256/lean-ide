@@ -398,6 +398,7 @@ impl EditorArea {
             EditorEvent::Typed(letters) => return self.letters_typed(&editor, letters, cx),
             EditorEvent::WantsSuggestions => return self.ask_for_suggestions(&editor, &lsp::Why::Asked, true, cx),
             EditorEvent::WantsDefinition => return self.go_to_definition(cx),
+            EditorEvent::LeftOut(name) => return self.show(format!("{name} was put in, but a change that belongs to it (an import, say) could not be made: please add it by hand"), true, cx),
             EditorEvent::Changed | EditorEvent::Reloaded => {}
         }
         let id = editor.entity_id();

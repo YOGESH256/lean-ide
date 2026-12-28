@@ -62,6 +62,8 @@ pub enum EditorEvent {
     WantsSuggestions,
     /// The person clicked a name to see where it is defined. The cursor is on it.
     WantsDefinition,
+    /// This suggestion was put in, but a change elsewhere that belongs to it could not be made.
+    LeftOut(String),
 }
 
 /// What a look at the editor's file on disk found.
