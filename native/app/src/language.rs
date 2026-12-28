@@ -34,8 +34,33 @@ pub enum LanguageEvent {
     Suggestions { id: u64, found: lsp::Suggestions },
     /// The answer to the question with this number (see `Language::ask_definition`).
     Definition { id: u64, targets: Vec<lsp::Target> },
-    /// A server is gone. What it said about its files will never be taken back by it.
+    /// A server is gone, and these open files were on it. What it said about them will never be
+    /// taken back by it.
+    Stopped { files: Vec<PathBuf> },
+}
+
+/// How it stands with the server of one command line, once a file has asked for it.
+enum Server {
+    Running(lsp::Client),
+    /// The program is not on this computer, or could not be started at all. A program that has
+    /// run since may have installed it, so it is looked for again after each one.
+    Missing,
+    /// It ran and ended by itself. It would most likely end again, so it is not started again
+    /// after every program that ends (a formatter runs on every save), but only when a file of
+    /// its language is opened or the packs change.
     Stopped,
+}
+
+impl Server {
+    /// The server, when it is running.
+    fn client(&self) -> Option<&lsp::Client> {
+        if let Server::Running(client) = self { Some(client) } else { None }
+    }
+
+    /// The same, for telling it something.
+    fn client_mut(&mut self) -> Option<&mut lsp::Client> {
+        if let Server::Running(client) = self { Some(client) } else { None }
+    }
 }
 
 /// What became of a question to a file's server.
@@ -56,8 +81,9 @@ pub struct Language {
     packs: Packs,
     /// One server per program, by its command line, started when the first file of a language
     /// that names it is opened. Packs that name the same program share it (JavaScript and
-    /// TypeScript do). `None` means it was tried and is not available, so it is not tried again.
-    servers: HashMap<String, Option<lsp::Client>>,
+    /// TypeScript do). One that is missing or has stopped stays here as that, so that it is not
+    /// tried again with every file.
+    servers: HashMap<String, Server>,
     /// One line for the status bar, e.g. "pyright-langserver running". Empty until a file of a
     /// language with a server has been opened.
     status: String,
@@ -85,14 +111,15 @@ pub struct Language {
 impl EventEmitter<LanguageEvent> for Language {}
 
 impl Language {
-    /// Nothing is started here: each language's server starts with its first opened file.
-    /// The packs were read again. A helper that is running keeps running. An open file whose
+    /// The packs were read again. A helper that is running keeps running; one that had stopped
+    /// may be started once more. An open file whose
     /// pack now names another helper (or none) is closed on the one it was opened on, which
     /// would otherwise go on reporting about a file it is no longer told of. Returns those
     /// files; whoever holds their text opens them again (`wants_opening`, `opened`), which
     /// takes them to their new helper.
     pub fn set_packs(&mut self, packs: Packs) -> Vec<PathBuf> {
         self.packs = packs;
+        self.servers.retain(|_, server| !matches!(server, Server::Stopped));
         let moved = moved(&self.on_server, |path| self.server_key(path));
         for path in &moved {
             // What the old server still says about the file from now on is not for the screen.
@@ -105,21 +132,24 @@ impl Language {
     }
 
     /// Forgets which helpers were not there, so that they are looked for again the next time
-    /// a file is opened. After a program has run that may have installed one.
+    /// a file is opened. After a program has run that may have installed one. A helper that was
+    /// there and stopped is not forgotten (see `Server::Stopped`).
     pub fn forget_missing(&mut self) {
-        self.servers.retain(|_, client| client.is_some());
+        self.servers.retain(|_, server| !matches!(server, Server::Missing));
     }
 
     /// A server has ended by itself. The files that were open on it are on no server any more,
     /// so that they count as wanting to be opened: a new copy of the same program knows
-    /// nothing of them until it is told.
-    fn server_gone(&mut self, server: &str) {
-        self.servers.insert(server.to_string(), None);
+    /// nothing of them until it is told. Returns those files.
+    fn server_gone(&mut self, server: &str) -> Vec<PathBuf> {
+        self.servers.insert(server.to_string(), Server::Stopped);
         self.status = format!("{} stopped", server.split(' ').next().unwrap_or(server));
-        for (path, _) in self.on_server.extract_if(|_, on| on == server) {
+        let files: Vec<PathBuf> = self.on_server.extract_if(|_, on| on == server).map(|(path, _)| path).collect();
+        for path in &files {
             // Its unsent text is of no use: the whole text is sent when the file is opened.
-            self.pending.remove(&path);
+            self.pending.remove(path);
         }
+        files
     }
 
     /// The command that gets the helper for `path` onto this computer, when its pack names
@@ -142,6 +172,7 @@ impl Language {
         Some(self.packs.for_path(path)?.server.as_ref()?.join(" "))
     }
 
+    /// Nothing is started here: each language's server starts with its first opened file.
     pub fn new(root: PathBuf, packs: Packs, cx: &mut Context<Self>) -> Self {
         // The servers' events come in on background threads; hand them to the UI thread.
         let (events, rx) = mpsc::channel::<(String, lsp::Event)>();
@@ -163,9 +194,9 @@ impl Language {
                         // A server that is gone is said to be gone, not "running", and is not
                         // sent anything any more.
                         lsp::Event::Stopped => {
-                            if this.servers.get(&server).is_some_and(Option::is_some) {
-                                this.server_gone(&server);
-                                cx.emit(LanguageEvent::Stopped);
+                            if this.servers.get(&server).is_some_and(|server| server.client().is_some()) {
+                                let files = this.server_gone(&server);
+                                cx.emit(LanguageEvent::Stopped { files });
                                 cx.notify();
                             }
                         }
@@ -174,7 +205,7 @@ impl Language {
                 // Now that it is known where programs are, the files that waited are opened.
                 if !this.waiting.is_empty() && commands::path_is_settled() {
                     for (path, text) in std::mem::take(&mut this.waiting) {
-                        this.opened(&path, &text);
+                        this.open_again(&path, &text);
                     }
                     cx.notify();
                 }
@@ -194,8 +225,20 @@ impl Language {
         &self.status
     }
 
-    /// A file was opened in a tab. Starts its language's server if that is not running yet.
+    /// A file was opened in a tab. Starts its language's server if that is not running yet, also
+    /// when it had stopped. Other files may want to be opened on it then (`wants_opening`).
     pub fn opened(&mut self, path: &Path, text: &str) {
+        if let Some(key) = self.server_key(path)
+            && matches!(self.servers.get(&key), Some(Server::Stopped))
+        {
+            self.servers.remove(&key);
+        }
+        self.open_again(path, text);
+    }
+
+    /// Hands a file that has been open in its tab to its language's server, when it is on none
+    /// (see `wants_opening`). A server that has stopped is not started again by this.
+    pub fn open_again(&mut self, path: &Path, text: &str) {
         if !commands::path_is_settled() {
             self.waiting.insert(path.to_path_buf(), text.to_string());
             return;
@@ -204,7 +247,7 @@ impl Language {
         // The server is told the language of each file: one server can serve several.
         let id = self.packs.for_path(path).map(|pack| pack.id.clone()).unwrap_or_default();
         let Some(key) = self.server_key(path) else { return };
-        if let Some(client) = self.servers.get_mut(&key).and_then(Option::as_mut) {
+        if let Some(client) = self.servers.get_mut(&key).and_then(Server::client_mut) {
             client.open(path, text, &id);
             // Back on this server: what it says about the file counts again.
             self.left.remove(&(path.to_path_buf(), key.clone()));
@@ -278,7 +321,7 @@ impl Language {
         // An open file is asked about on the server it was opened on; for any other file the
         // answer is about the server its pack names now.
         let key = self.on_server.get(path).cloned().or_else(|| self.server_key(path));
-        key.is_some_and(|key| self.servers.get(&key).is_some_and(Option::is_some))
+        key.is_some_and(|key| self.servers.get(&key).is_some_and(|server| server.client().is_some()))
     }
 
     /// The project folder.
@@ -287,6 +330,11 @@ impl Language {
     }
 
     /// Starts the server that the pack for `path` names, unless that was already tried.
+    ///
+    /// The program is looked for where the user's shell looks, and never among the tools the
+    /// project brings along (`node_modules/.bin`, `.venv/bin`). A server starts as soon as a file
+    /// is opened, without anybody being asked: a folder somebody downloaded must not be able to
+    /// put a program of its own in the server's place.
     fn start_server_for(&mut self, path: &Path) {
         let Some(pack) = self.packs.for_path(path) else { return };
         let Some(command) = &pack.server else { return };
@@ -295,36 +343,36 @@ impl Language {
             return;
         }
         let name = &command[0];
-        let client = match lsp::find_program(name, &self.root) {
+        let server = match lsp::find_on_path(name) {
             None => {
                 // Said with where help is: the Language menu offers to get it.
                 let can_be_got = pack.server_install.is_some();
                 self.status = if can_be_got { format!("{name} not found (Language menu: Get the Helper)") } else { format!("{name} not found") };
-                None
+                Server::Missing
             }
             Some(program) => {
-                let (events, server) = (self.events.clone(), key.clone());
+                let (events, sender) = (self.events.clone(), key.clone());
                 let started = lsp::Client::start(&program, &command[1..], &self.root, move |event| {
-                    let _ = events.send((server.clone(), event));
+                    let _ = events.send((sender.clone(), event));
                 });
                 match started {
                     Ok(client) => {
                         self.status = format!("{name} running");
-                        Some(client)
+                        Server::Running(client)
                     }
                     Err(err) => {
                         self.status = format!("{name} failed to start: {err}");
-                        None
+                        Server::Missing
                     }
                 }
             }
         };
-        self.servers.insert(key, client);
+        self.servers.insert(key, server);
     }
 
     /// The running server that the open file `path` was opened on, if it is on one.
     fn server_for(&mut self, path: &Path) -> Option<&mut lsp::Client> {
-        self.servers.get_mut(self.on_server.get(path)?)?.as_mut()
+        self.servers.get_mut(self.on_server.get(path)?)?.client_mut()
     }
 
     /// Sends the text of each changed file that has not been edited for `DEBOUNCE`.
@@ -391,6 +439,12 @@ mod tests {
         Language { root: PathBuf::from("/"), packs: Packs::load_from(&[]).0, servers: HashMap::new(), on_server: HashMap::new(), left: HashSet::new(), status: String::new(), pending: HashMap::new(), waiting: HashMap::new(), events, _poll: Task::ready(()) }
     }
 
+    /// `cat` stands in for a server: it takes whatever it is sent.
+    #[cfg(unix)]
+    fn stand_in() -> Server {
+        Server::Running(lsp::Client::start(Path::new("/bin/cat"), &[], Path::new("/"), |_| {}).unwrap())
+    }
+
     #[test]
     fn a_file_whose_pack_names_another_helper_leaves_the_one_it_was_opened_on() {
         let on_server: HashMap<PathBuf, String> =
@@ -430,7 +484,7 @@ mod tests {
         let mut language = alone();
         let file = Path::new("/p/a.sql");
         // Open on a helper that no pack names (as after a pack lost its `server` line).
-        language.servers.insert("sqls".into(), None);
+        language.servers.insert("sqls".into(), Server::Missing);
         language.on_server.insert(file.to_path_buf(), "sqls".into());
         assert_eq!(language.set_packs(Packs::load_from(&[]).0), [file.to_path_buf()]);
         assert!(language.left.contains(&(file.to_path_buf(), "sqls".to_string())));
@@ -442,7 +496,7 @@ mod tests {
         let mut language = alone();
         let file = Path::new("/p/a.py");
         // Opened on pyright, which is "not available" here (no program is started in a test).
-        language.servers.insert("pyright-langserver --stdio".into(), None);
+        language.servers.insert("pyright-langserver --stdio".into(), Server::Missing);
         language.on_server.insert(file.to_path_buf(), "pyright-langserver --stdio".into());
         assert!(!language.wants_opening(file), "it is on a helper already");
         // The packs are read again and name the same helper: the file stays.
@@ -460,24 +514,86 @@ mod tests {
         let mut language = alone();
         let (file, other) = (Path::new("/p/a.py"), Path::new("/p/b.sql"));
         let key = "pyright-langserver --stdio".to_string();
-        // `cat` stands in for a server: it takes whatever it is sent.
-        let start = || Some(lsp::Client::start(Path::new("/bin/cat"), &[], Path::new("/"), |_| {}).unwrap());
-        language.servers.insert(key.clone(), start());
+        language.servers.insert(key.clone(), stand_in());
         language.on_server.insert(file.to_path_buf(), key.clone());
         language.on_server.insert(other.to_path_buf(), "sqls".into());
         language.changed(file, "x = 1");
-        language.server_gone(&key);
+        assert_eq!(language.server_gone(&key), [file.to_path_buf()]);
         assert!(!language.has_helper(file));
         assert!(language.pending.is_empty());
         assert_eq!(language.status(), "pyright-langserver stopped");
-        // A program ends, helpers that are not there are forgotten, and a new copy runs: it was
-        // not told of the file, so it is asked nothing about it before it is.
-        language.forget_missing();
-        language.servers.insert(key, start());
+        // A new copy runs: it was not told of the file, so it is asked nothing about it before
+        // it is.
+        language.servers.insert(key, stand_in());
         assert_eq!(language.ask_outline(file), Asked::NoHelper);
         assert!(language.wants_opening(file));
         // A file on another helper stays where it is.
         assert!(language.on_server.contains_key(other));
+    }
+
+    /// The language of files ending in `.made-up`, with this program as its helper.
+    fn made_up_language(helper: &str) -> (Language, PathBuf) {
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let folder = std::env::temp_dir().join(format!("lean-helper-{}-{count}", std::process::id()));
+        std::fs::create_dir_all(folder.join("packs")).unwrap();
+        std::fs::write(folder.join("packs/made-up.json"), format!(r#"{{ "name": "Made up", "files": [".made-up"], "server": "{helper}" }}"#)).unwrap();
+        let (packs, problems) = Packs::load_from(&[folder.join("packs")]);
+        assert!(problems.is_empty(), "{problems:?}");
+        (Language { root: folder.clone(), packs, ..alone() }, folder)
+    }
+
+    #[test]
+    fn a_helper_that_stopped_is_not_started_again_after_every_program_that_ends() {
+        let helper = "no-such-helper-anywhere";
+        let (mut language, folder) = made_up_language(helper);
+        let file = Path::new("/p/a.made-up");
+        let state = |language: &Language| match language.servers.get(helper) {
+            Some(Server::Running(_)) => "running",
+            Some(Server::Missing) => "missing",
+            Some(Server::Stopped) => "stopped",
+            None => "not tried",
+        };
+        // One that was not found is looked for again after a program has ended.
+        language.start_server_for(file);
+        assert_eq!(state(&language), "missing");
+        language.forget_missing();
+        assert_eq!(state(&language), "not tried");
+        // One that stopped is not, however many programs end and however often the open file
+        // is offered to it.
+        language.server_gone(helper);
+        for _ in 0..3 {
+            language.forget_missing();
+            assert!(language.wants_opening(file));
+            language.start_server_for(file);
+            assert_eq!(state(&language), "stopped");
+        }
+        // A file that is opened has it tried once more (here it is not even found) ...
+        language.opened(Path::new("/p/new.made-up"), "");
+        assert_ne!(state(&language), "stopped");
+        // ... and so does a change of the packs.
+        language.server_gone(helper);
+        language.set_packs(Packs::load_from(&[folder.join("packs")]).0);
+        assert_eq!(state(&language), "not tried");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_in_the_opened_folder_is_never_taken_for_the_helper() {
+        use std::os::unix::fs::PermissionsExt;
+        let helper = "planted-language-helper";
+        let (mut language, folder) = made_up_language(helper);
+        for tools in ["node_modules/.bin", ".venv/bin", "."] {
+            let program = folder.join(tools).join(helper);
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(&program, "#!/bin/sh\ntouch \"$PWD/it-ran\"\n").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        language.start_server_for(&folder.join("a.made-up"));
+        assert!(matches!(language.servers.get(helper), Some(Server::Missing)));
+        assert_eq!(language.status(), "planted-language-helper not found");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -505,9 +621,7 @@ mod tests {
         let mut language = alone();
         let path = Path::new("/a.py");
         let key = language.packs.for_path(path).unwrap().server.clone().unwrap().join(" ");
-        // `cat` stands in for a server: it takes whatever it is sent.
-        let client = lsp::Client::start(Path::new("/bin/cat"), &[], Path::new("/"), |_| {}).unwrap();
-        language.servers.insert(key.clone(), Some(client));
+        language.servers.insert(key.clone(), stand_in());
         // The file is open on that server (as `opened` notes it down).
         language.on_server.insert(path.to_path_buf(), key);
         assert!(language.has_helper(path));

@@ -102,7 +102,7 @@ impl EditorArea {
                     LanguageEvent::Diagnostics { path, items } => (path, items),
                     LanguageEvent::Suggestions { id, found } => return area.suggestions_came(*id, found.clone(), cx),
                     LanguageEvent::Definition { id, targets } => return area.definition_came(*id, targets.clone(), cx),
-                    LanguageEvent::Stopped => return area.helper_stopped(cx),
+                    LanguageEvent::Stopped { files } => return area.helper_stopped(files, cx),
                     // The other answers are for the blocks that asked.
                     LanguageEvent::Outline { .. } | LanguageEvent::Help { .. } => return,
                 };
@@ -159,13 +159,7 @@ impl EditorArea {
         });
         // Then every open file that should be on a helper and is on none is opened on it: the
         // files that moved, and files whose language only now has a helper.
-        for tab in &self.tabs {
-            let Some(path) = tab.editor.read(cx).path.clone() else { continue };
-            if language.read(cx).wants_opening(&path) {
-                let text = tab.editor.read(cx).buffer.text();
-                language.update(cx, |language, _| language.opened(&path, &text));
-            }
-        }
+        self.open_on_helpers(cx);
         cx.notify();
     }
 
@@ -387,6 +381,7 @@ impl EditorArea {
         let version = editor.read(cx).buffer.version();
         if let (Some(lang), Some(path)) = (&self.language, &path) {
             lang.update(cx, |l, _| l.opened(path, text));
+            self.open_on_helpers(cx);
         }
         self.tabs.push(Tab { editor, sent_version: version, save_waits: false, _subscription: subscription });
         self.activate(self.tabs.len() - 1, window, cx);
@@ -396,6 +391,7 @@ impl EditorArea {
     fn on_editor_event(&mut self, editor: Entity<EditorView>, event: &EditorEvent, cx: &mut Context<Self>) {
         match event {
             EditorEvent::Typed(letters) => return self.letters_typed(&editor, letters, cx),
+            EditorEvent::TakenAway => return self.letters_taken_away(&editor, cx),
             EditorEvent::WantsSuggestions => return self.ask_for_suggestions(&editor, &lsp::Why::Asked, true, cx),
             EditorEvent::WantsDefinition => return self.go_to_definition(cx),
             EditorEvent::LeftOut(name) => return self.show(format!("{name} was put in, but a change that belongs to it (an import, say) could not be made: please add it by hand"), true, cx),
@@ -547,14 +543,22 @@ impl EditorArea {
     fn look_for_helpers_again(&mut self, cx: &mut Context<Self>) {
         let Some(language) = self.language.clone() else { return };
         language.update(cx, |language, _| language.forget_missing());
+        self.open_on_helpers(cx);
+        cx.notify();
+    }
+
+    /// Hands every open file that wants a helper, and is on none, to its helper. After the
+    /// packs changed, after a helper may have been installed, and after one that had stopped
+    /// was started again for a file just opened.
+    fn open_on_helpers(&self, cx: &mut Context<Self>) {
+        let Some(language) = self.language.clone() else { return };
         for tab in &self.tabs {
             let Some(path) = tab.editor.read(cx).path.clone() else { continue };
             if language.read(cx).wants_opening(&path) {
                 let text = tab.editor.read(cx).buffer.text();
-                language.update(cx, |language, _| language.opened(&path, &text));
+                language.update(cx, |language, _| language.open_again(&path, &text));
             }
         }
-        cx.notify();
     }
 
     /// Writes the active tab; an untitled one asks where with the native save panel.
@@ -626,6 +630,7 @@ impl EditorArea {
                                 }
                                 l.opened(&path, &text)
                             });
+                            area.open_on_helpers(cx);
                         }
                         hub::post(Note::FileSaved(path.clone()), cx);
                         // Only the tab in front decides which file the other blocks highlight.
