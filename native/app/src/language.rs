@@ -110,6 +110,18 @@ impl Language {
         self.servers.retain(|_, client| client.is_some());
     }
 
+    /// A server has ended by itself. The files that were open on it are on no server any more,
+    /// so that they count as wanting to be opened: a new copy of the same program knows
+    /// nothing of them until it is told.
+    fn server_gone(&mut self, server: &str) {
+        self.servers.insert(server.to_string(), None);
+        self.status = format!("{} stopped", server.split(' ').next().unwrap_or(server));
+        for (path, _) in self.on_server.extract_if(|_, on| on == server) {
+            // Its unsent text is of no use: the whole text is sent when the file is opened.
+            self.pending.remove(&path);
+        }
+    }
+
     /// The command that gets the helper for `path` onto this computer, when its pack names
     /// a helper that is not running and says how to get it; with the helper's name.
     pub fn how_to_get_helper(&self, path: &Path) -> Option<(String, String)> {
@@ -152,8 +164,7 @@ impl Language {
                         // sent anything any more.
                         lsp::Event::Stopped => {
                             if this.servers.get(&server).is_some_and(Option::is_some) {
-                                this.servers.insert(server.clone(), None);
-                                this.status = format!("{} stopped", server.split(' ').next().unwrap_or(&server));
+                                this.server_gone(&server);
                                 cx.emit(LanguageEvent::Stopped);
                                 cx.notify();
                             }
@@ -441,6 +452,32 @@ mod tests {
         assert!(language.wants_opening(Path::new("/p/new.py")));
         // A file no pack covers never does.
         assert!(!language.wants_opening(Path::new("/p/notes.txt")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_helper_crashed_is_opened_anew_on_the_next_copy() {
+        let mut language = alone();
+        let (file, other) = (Path::new("/p/a.py"), Path::new("/p/b.sql"));
+        let key = "pyright-langserver --stdio".to_string();
+        // `cat` stands in for a server: it takes whatever it is sent.
+        let start = || Some(lsp::Client::start(Path::new("/bin/cat"), &[], Path::new("/"), |_| {}).unwrap());
+        language.servers.insert(key.clone(), start());
+        language.on_server.insert(file.to_path_buf(), key.clone());
+        language.on_server.insert(other.to_path_buf(), "sqls".into());
+        language.changed(file, "x = 1");
+        language.server_gone(&key);
+        assert!(!language.has_helper(file));
+        assert!(language.pending.is_empty());
+        assert_eq!(language.status(), "pyright-langserver stopped");
+        // A program ends, helpers that are not there are forgotten, and a new copy runs: it was
+        // not told of the file, so it is asked nothing about it before it is.
+        language.forget_missing();
+        language.servers.insert(key, start());
+        assert_eq!(language.ask_outline(file), Asked::NoHelper);
+        assert!(language.wants_opening(file));
+        // A file on another helper stays where it is.
+        assert!(language.on_server.contains_key(other));
     }
 
     #[test]
