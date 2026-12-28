@@ -42,7 +42,7 @@ impl ProblemsArea {
     fn on_language_event(&mut self, language: Entity<Language>, event: &LanguageEvent, cx: &mut Context<Self>) {
         match event {
             LanguageEvent::Diagnostics { path, items } => self.problems.report(path.clone(), items.clone()),
-            LanguageEvent::Stopped => {
+            LanguageEvent::Stopped { .. } => {
                 let language = language.read(cx);
                 self.problems.retain(|path| language.has_helper(path));
             }
