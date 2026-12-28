@@ -831,13 +831,20 @@ it would look the same and know much less.)
 - When the word is there in full already, taking it would change nothing. Enter is then an
   Enter: `return total` and Enter gives the next line.
 - Taking one replaces the word from its start to the cursor, or the part the helper names.
-  An import line that belongs to the name is put in with it. One Undo takes back all of it.
+  An import line that belongs to the name is put in with it, above the word or below it. One
+  Undo takes back all of it, with the cursor at the word again. (Redo leaves the cursor at an
+  import further down.) A change that belongs to the name but overlaps the word or another
+  change cannot be made; the status bar then says that it has to be added by hand.
   A snippet that comes although plain text was asked for loses its marks: `foo(${1:x})`
   becomes `foo()` with the cursor between the brackets, `foo(${1:a}, ${2:b})` becomes `foo(a, b)`.
 - The helper is asked about the text as it is on screen, and typing never waits for it. One
   question is open at a time. What is typed meanwhile narrows the answer when it comes; if the
-  helper had said that there is more, it is asked again. An answer for a word that is no
+  helper had said that there is more, it is asked again. So it is when nothing it said after a
+  sign (a "[", a space) fits the word that follows: about a word it can know more. An answer for a word that is no
   longer being typed is dropped.
+- When a helper stops by itself, the files that were open on it are opened anew on the next
+  copy of it. That is started when a program that was run has ended, and a file is open that
+  wants it.
 - The list stays inside the editor: above the line when there is no room below, further left
   at the right edge. It closes when the keyboard goes elsewhere, another tab or program comes
   to the front, the cursor is moved, or the text is scrolled.
