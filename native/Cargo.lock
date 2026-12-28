@@ -1116,6 +1116,7 @@ dependencies = [
  "files",
  "film",
  "gpui-pre",
+ "gpui-pre-apple",
  "gpui-pre-platform",
  "lsp",
  "minimap",

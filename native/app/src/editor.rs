@@ -34,7 +34,7 @@ actions!(
     ]
 );
 
-use drawn_line::{DrawnLine, LONG_LINE, letters_to_lay_out, scrolled_to_caret, spans_in};
+use drawn_line::{DrawnLine, LONG_LINE, View, lay_out_piece, scrolled_to_caret, spans_in};
 
 // What other blocks and effects need from the text view, each in a file of its own (see there).
 mod drawn_line;
@@ -1103,26 +1103,25 @@ fn runs_for(line: &str, spans: &[syntax::Span], t: &Theme) -> Vec<TextRun> {
 }
 
 impl EditorElement {
-    /// Lays out the piece of the long line `i` that is around the view.
-    fn lay_out_piece(&self, i: usize, letter_w: f32, scroll_x: f32, view_w: f32, window: &Window, cx: &App) -> DrawnLine {
+    /// Lays out the piece of the long line `i` that `shown` shows. Returns it and how far the
+    /// text is scrolled then.
+    fn lay_out_long(&self, i: usize, letter_w: f32, shown: View, window: &Window, cx: &App) -> (DrawnLine, f32) {
         let view = self.view.read(cx);
         let (buffer, theme) = (&view.buffer, cx.global::<Theme>());
         let len = buffer.line_len(i);
-        // Letters are counted in UTF-16 units: the buffer knows their number without reading
-        // the line, and an emoji, which is about two letters wide, counts as two.
-        let (line_start, line_end) = (buffer.utf16_before(Pos::new(i, 0)), buffer.utf16_before(Pos::new(i, len)));
-        let units = letters_to_lay_out(line_end - line_start, letter_w, scroll_x, view_w);
-        let (from, to) = (buffer.pos_at_utf16(line_start + units.start), buffer.pos_at_utf16(line_start + units.end));
-        let text = buffer.slice(from..to);
         let spans = match &view.pack {
             // Its colours can only be worked out from the start of the line.
             Some(pack) if len <= syntax::LONGEST_COLOURED => syntax::highlight_line(buffer.line(i), view.states.at(i), &pack.rules).0,
             _ => Vec::new(),
         };
-        let runs = runs_for(&text, &spans_in(&spans, from.col..to.col), theme);
-        let shaped = window.text_system().shape_line(SharedString::from(text), px(theme.font_size), &runs, None);
-        let place = |units: usize| px(units as f32 * letter_w);
-        DrawnLine::piece(shaped, from.col, place(buffer.utf16_before(from) - line_start), place(line_end - line_start))
+        let shape = |cols: Range<usize>| {
+            let (from, to) = (buffer.clamp(Pos::new(i, cols.start)), buffer.clamp(Pos::new(i, cols.end)));
+            let text = buffer.slice(from..to);
+            let runs = runs_for(&text, &spans_in(&spans, from.col..to.col), theme);
+            (from.col..to.col, window.text_system().shape_line(SharedString::from(text), px(theme.font_size), &runs, None))
+        };
+        let last = view.layouts.iter().find(|(line, _)| *line == i).map(|(_, drawn)| drawn);
+        lay_out_piece(len, letter_w, shown, last, shape)
     }
 }
 
@@ -1189,23 +1188,23 @@ impl Element for EditorElement {
 
         // How wide the text's part of the editor is.
         let view_w = (f32::from(bounds.size.width) - f32::from(text_x) - margin).max(1.0);
-        // The cursor moved along a long line: where it will be is worked out before the line is
-        // laid out, because only what is in view then is laid out.
-        let long_line = |view: &EditorView, line: usize| view.buffer.line_len(line) > LONG_LINE;
-        if autoscroll_x && long_line(self.view.read(cx), head.line) {
-            let view = self.view.read(cx);
-            // Where it is in the piece that was drawn last; elsewhere, about where it will be.
-            let drawn = view.layouts.iter().find(|(line, drawn)| *line == head.line && drawn.cols().contains(&head.col));
-            let x = drawn.map_or_else(|| view.buffer.snapshot().utf16_col(head) as f32 * letter_w, |(_, drawn)| f32::from(drawn.x_for_index(head.col)));
-            scroll_x = scrolled_to_caret(scroll_x, x, CARET_W, view_w, H_SCROLL_MARGIN).max(0.0);
-        }
-
         // Shape visible lines, coloured by the file's pack (plain when it has none).
         let pack = self.view.read(cx).pack.clone();
         let mut layouts = Vec::with_capacity(last.saturating_sub(first));
-        for i in first..last {
-            if long_line(self.view.read(cx), i) {
-                layouts.push((i, self.lay_out_piece(i, letter_w, scroll_x, view_w, window, cx)));
+        // The cursor's line comes first: when the cursor has moved, its line decides how far
+        // the text is scrolled, and of a long line only what is in view then is laid out.
+        let mut lines: Vec<usize> = (first..last).collect();
+        lines.sort_by_key(|line| (*line != head.line, *line));
+        // Whether it is decided how far the text is scrolled. One line decides that.
+        let mut scroll_is_settled = false;
+        for i in lines {
+            let has_moved_cursor = autoscroll_x && i == head.line;
+            if self.view.read(cx).buffer.line_len(i) > LONG_LINE {
+                let view = View { scroll_x, width: view_w, cursor: has_moved_cursor.then_some(head.col), room: H_SCROLL_MARGIN, cursor_w: CARET_W, leads: !scroll_is_settled };
+                let (piece, scrolled) = self.lay_out_long(i, letter_w, view, window, cx);
+                layouts.push((i, piece));
+                scroll_x = scrolled;
+                scroll_is_settled = true;
                 continue;
             }
             let (line, state) = {
@@ -1218,18 +1217,20 @@ impl Element for EditorElement {
             };
             let runs = runs_for(&line, &spans, cx.global::<Theme>());
             let shaped = window.text_system().shape_line(SharedString::from(line), font_size, &runs, None);
-            layouts.push((i, DrawnLine::whole(shaped)));
+            let whole = DrawnLine::whole(shaped);
+            if has_moved_cursor {
+                scroll_x = scrolled_to_caret(scroll_x, f32::from(whole.x_for_index(head.col)), CARET_W, view_w, H_SCROLL_MARGIN).max(0.0);
+                scroll_is_settled = true;
+            }
+            layouts.push((i, whole));
         }
+        layouts.sort_by_key(|(line, _)| *line);
 
-        // Horizontal scroll: after a caret move keep it in view with a margin; never scroll
-        // further than the widest visible line (or the caret) needs.
+        // Never scroll further than the widest visible line (or the caret) needs.
         let widest = layouts.iter().map(|(_, l)| f32::from(l.width())).fold(0.0, f32::max);
         let caret_x = layouts.iter().find(|(i, _)| *i == head.line).map(|(_, l)| f32::from(l.x_for_index(head.col)));
         let mut max_x = widest + H_SCROLL_MARGIN - view_w;
         if let Some(x) = caret_x {
-            if autoscroll_x {
-                scroll_x = scrolled_to_caret(scroll_x, x, CARET_W, view_w, H_SCROLL_MARGIN);
-            }
             max_x = max_x.max(x + CARET_W + H_SCROLL_MARGIN - view_w);
         }
         let scroll_x = scroll_x.clamp(0.0, max_x.max(0.0));
