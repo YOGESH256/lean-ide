@@ -1,104 +1,200 @@
-# Lean IDE
+# Lean
 
-A small, fast, opinionated desktop IDE that teaches by doing. One install, one domain pack,
-and a learner is running real code in under a minute.
+A code editor you write yourself.
 
-## Run it
+One small file says which Blocks are in the window, where they sit and how everything looks.
+Save the file and the window changes while you watch. No settings screen, no extension store,
+no restart.
+
+[![The first seconds of the film: a template file is typed, and with every save a Block appears](assets/lean-preview.webp)](https://github.com/YOGESH256/lean-ide/releases/download/film/lean-launch.mp4)
+
+**[Watch the film (60 seconds, with sound)](https://github.com/YOGESH256/lean-ide/releases/download/film/lean-launch.mp4)**
+
+Lean is native. It draws its own window with [GPUI](https://www.gpui.rs/), the toolkit of the
+Zed editor, and has no browser inside. It is early: it runs on Macs with Apple silicon, and
+[a number of things an editor should have are not built yet](#what-is-missing).
+
+## The idea in one file
+
+This is a whole template. It makes a window with a file tree on the left, the editor in the
+middle and a terminal below:
+
+```json
+{
+  "name": "Mine",
+  "layout": { "split": "column", "parts": [
+    { "split": "row", "parts": [
+      { "tabs": ["files"], "size": 200 },
+      { "tabs": ["editor"] }
+    ] },
+    { "tabs": ["terminal"], "size": 190 }
+  ] },
+  "look": { "accent": "#3b6bff" }
+}
+```
+
+Add `"search"` next to `"files"` and save: a Search Block is there. Add
+`"gradient": ["#1b1440", "#070b1f"]` to `look` and save: the window has a new background.
+Dragging a Block in the window writes the same file, so the file and the window never disagree.
+
+## Four words
+
+| Word | What it is |
+| --- | --- |
+| Block | A part of the window that does something: the editor, the file tree, a terminal. |
+| Template | One JSON file: which Blocks, where, the look, the keys, what runs on save. |
+| Pack | One JSON file that teaches the editor one language. |
+| Kit | A folder with a template, its packs and its own Blocks. Choosing a kit turns the window into another tool. |
+
+## What is in it
+
+**Blocks.** Editor, Files, Search (in all files), Outline, Problems, Minimap, Preview
+(Markdown), Docs, Changes (git), History, Notes, Open files, Output, Look, and up to four
+Terminals.
+
+**Looks.** Ten templates come built in: Code editor, Studio, Midnight, Amber, Console, Sea
+Glass, Lava, Matrix, Greenbar and Blueprint. A look can set colours, fonts, gaps and round
+corners, a gradient, a picture or a silent film behind the window or behind a single Block,
+moving backgrounds (stars, blobs, rain), a cursor trail, and a small pet that walks along the
+status bar. All of it is optional and all of it is lines in the template.
+
+**Languages.** Fourteen packs are built in: Python, JavaScript and TypeScript (with JSX and
+TSX), Rust, Go, C, C++, JSON, HTML, CSS, Markdown and shell. A pack gives colours, indenting,
+and the commands for Run and Format. If the language's helper program (its language server) is
+installed, you also get suggestions while typing, jump to definition, an outline and the
+problems in your code. The Language menu installs the helper for you.
+
+**The editor itself.** Tabs, find and replace, run with the output beside the code, format on
+save, a real terminal, and git changes with a diff. The text is kept in a rope written for
+this project: typing at the end of a file of a million lines takes about 10 milliseconds.
+
+**Kits.** Nine examples are in [`native/kits`](native/kits): an API tester, a SQLite explorer,
+music written as code, a to-do list, the tasks of a Notion database, and windows built around
+lazygit, lazysql and atac. To try one, copy its folder into `~/.lean/kits/` and choose it in
+the Kit menu. A kit that wants to run programs shows the list and asks first.
+
+## Try it
+
+### Download
+
+1. Download [Lean-mac-arm64.zip](https://github.com/YOGESH256/lean-ide/releases/latest/download/Lean-mac-arm64.zip)
+   and open it. Move `Lean.app` into Applications.
+2. Open it. macOS will refuse the first time; see the next section.
+3. Choose File, Open… and pick a folder with code in it.
+
+For Macs with Apple silicon (M1 and later). It is built and used on macOS 15; older versions
+are not tested.
+
+### Opening a downloaded Lean
+
+Lean is not yet signed with an Apple developer certificate, so macOS does not open it on the
+first try. It says that it could not check the app for harmful software.
+
+1. Try to open Lean once, and close the message.
+2. Open System Settings, Privacy & Security, and scroll down to Security.
+3. Next to "Lean was blocked", choose Open Anyway and confirm.
+
+This is needed once. If you would rather not trust a download, build it yourself: it is the
+same program.
+
+### Build it yourself
+
+You need the [Rust toolchain](https://rustup.rs) and Apple's command line tools
+(`xcode-select --install`). Full Xcode is not needed.
 
 ```sh
-pnpm install
-pnpm tauri dev        # desktop app with hot reload
-pnpm test             # unit tests, plus the packs run against real Python and Node when installed
-pnpm tauri build      # release bundle in src-tauri/target/release/bundle
-scripts/gates.sh      # release gates: installer size, cold start, idle memory
+git clone https://github.com/YOGESH256/lean-ide.git
+cd lean-ide
+native/packaging/mac/install.sh
 ```
 
-Requires Node 20+, pnpm, Rust stable, and (for the Python pack) a `python3` on PATH until
-runtimes are bundled.
+The first build takes some minutes. It puts `Lean.app` into Applications and a command named
+`lean` on your PATH:
 
-## Scope
-
-Brief v2 (`docs/BRIEF-v2.md`): a small, fast IDE for one domain at a time that holds a real project.
-Project explorer with file ops and change watching, several open files with tabs and session restore,
-quick open and project text search, run with program input, a PTY terminal, git status/diff/stage/commit,
-lessons as an entry path, data-only packs. Each pack can also bring environments, a language server,
-format on save, a test explorer and a debugger. Deferred: split editor.
-
-## Layout
-
-```
-src/core/        the shell: editor, palette, runner, output, files, packs, lessons. Knows no language.
-src/packs/       bundled packs in the data-only format (src/core/packformat.ts builds the seven slots).
-examples/        js-basics: a second pack to try "Add pack from folder…" with.
-docs/            PACK-FORMAT.md
-src-tauri/       Rust backend: files, processes with streamed output, terminal, git, search, pack storage.
-tests/           node:test unit tests; tests/packs.test.ts runs each pack through its real runtime.
-scripts/gates.sh release gates from docs/BRIEF-v2.md.
+```sh
+lean .          # this folder as the project
+lean ~/shop     # that folder
+lean notes.md   # that file, with its folder as the project
 ```
 
-## The five principles, in code
+With the downloaded app the command is inside it:
+`cp /Applications/Lean.app/Contents/Resources/lean ~/.local/bin/lean`. The Lean theorem
+prover's command has the same name; if you use it, give this one another name.
 
-1. **Opinionated over configurable.** One theme (`src/styles.css`, follows OS light/dark), one keymap, no settings screen.
-2. **Instant, always.** Runs stream from Rust as events; syntax checks are debounced short-lived processes; packs load lazily.
-3. **The palette is the interface.** Every action is a `Command` in `src/core/commands.ts`. Buttons call the same commands.
-4. **Few features, each finished.** The list is Brief v2's scope, and nothing outside it.
-5. **The core knows no language.** `Pack` in `src/core/types.ts` is the whole contract: Language, Runtime, Diagnostics, Output renderer, Commands, Lessons, Tooling.
+## Your first five minutes
 
-## Design
+1. **Open a project.** File, Open…, a folder. Next time Lean opens the same one.
+2. **Try a look.** Template menu, Lava. Then Matrix. Then Sea Glass.
+3. **Change it.** Template, Edit This Template. The file opens in the editor. Change `accent`
+   to another colour and save.
+4. **Add a Block.** In the same file, add `"minimap"` to a `tabs` list and save. Or drag a
+   Block by its tab to another edge.
+5. **Get suggestions.** Open a Python or TypeScript file. Language, Get the Helper for This
+   Language. Type a name and a dot.
 
-The visual system (tokens, layout, components, rules) is documented in `docs/DESIGN.md`.
+What you change lives in `~/.lean/`: `templates/` for templates, `packs/` for languages,
+`kits/` for kits. A file there with the name of a built-in one replaces it.
 
-## Design references
+## Language helpers
 
-Researched, not guessed. What each source contributed:
+Lean starts the helper named in the language's pack, if that program is on your PATH.
 
-- Linear (redesign post, public token dumps): three-input theme (base, hue/chroma, accent) derived in oklch; elevation from a surface ladder plus hairlines, almost no shadows; text ladder; 3px accent focus ring; `scale(0.97)` on press; 100 ms transforms, 150 ms colours; the pack switcher sits where Linear's workspace switcher sits.
-- Raycast: keycaps with a vertical gradient and hairline, 18–20px tall; compact rows; selected row is the next surface step; recents on empty query; prefix characters (`>` `/` `#`) to scope the palette.
-- Codecademy learning environment: narration pane first, code second, result third. Lessons are the left sidebar; editor takes the rest.
-- Brilliant: one concept per screen, feedback inline and immediate. Only the current step is expanded; a run writes its verdict into the step card.
-- friendly-traceback: what / why / where. The error card shows the class and plain summary, a why expander, the failing source line, and a fix.
-
-## Weight budget
-
-| Layer | Choice | Cost |
+| Language | Helper | To get it |
 | --- | --- | --- |
-| Shell | Tauri 2, OS webview | binary in the single-digit MB |
-| Editor | CodeMirror 6, only the modules used | inside the ~410 KB core bundle |
-| UI | plain TypeScript + a 1 KB signal store | no framework |
-| Pack | lazy chunk | Python pack ~90 KB, loaded on switch |
-| Runtime | per pack, not in core | 0 bytes in the installer |
+| Python | pyright | `npm install -g pyright` |
+| JavaScript, TypeScript | tsc (TypeScript 7 or later) | `npm install -g typescript` |
+| Rust | rust-analyzer | `rustup component add rust-analyzer` |
+| Go | gopls | `go install golang.org/x/tools/gopls@latest` |
+| C, C++ | clangd | comes with Apple's command line tools |
+| HTML, CSS, JSON | vscode-langservers-extracted | `npm install -g vscode-langservers-extracted` |
+| Shell | bash-language-server | `npm install -g bash-language-server` |
 
-## Release gates, measured (macOS arm64, M1, release build, 2026-09-26)
+Python, TypeScript and C have been tried in Lean with real projects. The others are wired the
+same way and are checked by tests, but have had less use. A language that is not in the list
+takes one file: Language, New Language….
 
-Targets are Brief v2's. The measurements are from before the tooling slot (language server, tests,
-debugger) was added and have not been repeated since; run `scripts/gates.sh` for current numbers.
+## Safety
 
-| Gate | Target | Measured | Status |
-| --- | --- | --- | --- |
-| Installer, excluding packs | under 20 MB | dmg 1.6 MB, .app 3.3 MB, binary 3.4 MB | pass |
-| Idle memory, main process | under 150 MB with a terminal open | 87–88 MB without a terminal | not measured with one |
-| Cold start to interactive | under 1 s | 935–1054 ms | at the limit |
-| Cold start to first visible frame | no gate | 316–365 ms | |
+- Helpers, Run and Format are ordinary programs that run as you. Lean shows them; it does not
+  fence them in.
+- A helper is only ever taken from your PATH, never from a folder inside the project you
+  opened, so a project cannot bring its own.
+- Some helpers run code of the project they look at. rust-analyzer, for one, runs a project's
+  build scripts. Lean does not ask "do you trust this folder?" yet, so open projects you trust.
+- A kit that would start programs lists every one of them and asks. Allowing it holds for the
+  kit as it is; when its files change, the question comes again.
 
-Cold-start breakdown (stderr marks, `scripts/gates.sh` prints them): process start to window + WKWebView
-created ~310 ms; WebKit content process spawn and first navigation a further ~300–500 ms with high variance;
-our HTML/CSS/JS fetch and parse ~110 ms; app init ~65 ms. About 750 ms of the total is platform cost that
-happens before any of our bytes load, so the 1 s gate leaves about 250 ms for everything of ours.
+## What is missing
 
-## Not yet done (v1 gaps)
+Lean is a few weeks old. Not built yet:
 
-- Runtimes are found on PATH. Bundling CPython per pack (python-build-standalone into
-  `<app data>/packs/<id>/runtime`) is the remaining install step; `resolve_runtime` already prefers it.
-- Packs are data-only folders (`pack.json`, `lessons.json`, `errors.json`; see `docs/PACK-FORMAT.md`),
-  not WASM. Add one from the Packs panel. Grammars load by name from a small registry in the core
-  (`python`, `javascript`, `typescript`, `jsx`, `tsx`, `plain`); a pack needing another grammar needs
-  a core release.
-- A pack's commands are arbitrary argv and the Rust side runs what the window asks for. Fine for
-  your own packs; a trust prompt and a Rust-side allowlist are needed before packs are shared.
-- Program and terminal output is held back to what the window can draw (see `src-tauri/src/stream.rs`),
-  so a program that prints a great deal runs slower than it would in a plain terminal. Showing only
-  the newest output and letting the program run at full speed would be the next step.
-- Language server and debugger messages are assembled in Rust but still parsed and routed in the
-  webview.
-- Output renderer handles text; inline matplotlib figures need a small pack-side hook.
-- Only macOS has been run. Paths are built with `/` in several places and file URIs assume a POSIX path.
+- more than one cursor, soft wrap, Vim keys, brackets that close themselves
+- a debugger, a test runner
+- replace in all files, regular expressions in search
+- an app that macOS opens without the extra step (needs an Apple developer certificate)
+- Windows and Linux: GPUI runs there, Lean has only been built and used on a Mac
+
+If one of these stops you from using it, [say so in an issue](https://github.com/YOGESH256/lean-ide/issues):
+that decides what is built next.
+
+## How it is made
+
+Everything is in [`native/`](native): a Rust workspace of small crates with no window code in
+them (the text rope, syntax colours, the language server client, the terminal, git, search),
+and one app crate that draws them with GPUI.
+
+- [`native/DESIGN.md`](native/DESIGN.md) is the whole design in plain words: what each Block
+  does, what a template and a pack may contain, what is deliberately not built.
+- `cd native && cargo test --workspace` runs about 900 tests.
+- [`native/film`](native/film) holds what the films were made with. The app can play a script
+  by itself (type, click, save), which is how the film was recorded and how changes are
+  checked without a person at the keyboard.
+
+The first version of Lean was a web view in a Tauri shell. Its code is still in `src/` and
+`src-tauri/`, and its description in [`docs/FIRST-VERSION.md`](docs/FIRST-VERSION.md). Work
+happens in `native/` now.
+
+## Licence
+
+[MIT](LICENSE). The libraries Lean is built from have licences of their own; the downloaded
+app carries all of them in `Lean.app/Contents/Resources/THIRD-PARTY-LICENSES.txt`.

@@ -3,7 +3,9 @@
 Two films show Lean. This folder holds what they were made with, so that either can be made
 again after the app has changed. The films themselves, the screen recordings they are cut
 from and the sound files are not in the repository: they are large, and a raw screen
-recording can show more than the app.
+recording can show more than the app. Two things made from the launch film are kept: the
+short silent clip at the top of the project's README (`assets/lean-preview.webp`), and the
+film itself, attached to the release named `film` on GitHub.
 
 ## The plain film (2 min 45 s)
 

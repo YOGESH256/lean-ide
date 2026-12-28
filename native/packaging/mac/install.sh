@@ -6,31 +6,13 @@
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 NATIVE=$(cd "$HERE/../.." && pwd)
-REPO=$(cd "$NATIVE/.." && pwd)
 
 echo "Building (the first time this takes some minutes) ..."
 (cd "$NATIVE" && cargo build --release -p editor)
 
 # The app is a folder with a fixed shape: the program, a description, an icon.
 APP="$NATIVE/target/Lean.app"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$NATIVE/target/release/editor" "$APP/Contents/MacOS/editor"
-cp "$HERE/Info.plist" "$APP/Contents/Info.plist"
-
-# The icon, drawn from the project's own drawing in every size macOS asks for.
-SET="$NATIVE/target/Lean.iconset"
-rm -rf "$SET"
-mkdir -p "$SET"
-swift "$HERE/svg_to_png.swift" "$REPO/assets/icon.svg" "$SET/icon_512x512@2x.png" 1024
-for size in 16 32 128 256 512; do
-  sips -z $size $size "$SET/icon_512x512@2x.png" --out "$SET/icon_${size}x${size}.png" >/dev/null
-  if [ $size -ne 512 ]; then
-    double=$((size * 2))
-    sips -z $double $double "$SET/icon_512x512@2x.png" --out "$SET/icon_${size}x${size}@2x.png" >/dev/null
-  fi
-done
-iconutil -c icns "$SET" -o "$APP/Contents/Resources/Lean.icns"
+"$HERE/bundle.sh" "$NATIVE/target/release/editor" "$APP"
 
 # Signed for this Mac only ("ad hoc"), which is what a program built here needs to start.
 codesign --force --sign - "$APP" 2>/dev/null
