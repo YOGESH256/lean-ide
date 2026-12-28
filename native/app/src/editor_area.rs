@@ -378,9 +378,9 @@ impl EditorArea {
         let path = path.map(|p| canonical(&p));
         let editor = cx.new(|cx| EditorView::new(text, path.clone(), window, cx));
         let subscription = cx.subscribe(&editor, Self::on_editor_event);
-        let version = editor.read(cx).buffer.version();
+        let (version, now) = (editor.read(cx).buffer.version(), editor.read(cx).buffer.snapshot());
         if let (Some(lang), Some(path)) = (&self.language, &path) {
-            lang.update(cx, |l, _| l.opened(path, text));
+            lang.update(cx, |l, _| l.opened(path, now));
             self.open_on_helpers(cx);
         }
         self.tabs.push(Tab { editor, sent_version: version, save_waits: false, _subscription: subscription });
@@ -404,8 +404,8 @@ impl EditorArea {
         if version != tab.sent_version {
             tab.sent_version = version;
             if let (Some(lang), Some(path)) = (&self.language, e.path.clone()) {
-                let text = e.buffer.text();
-                lang.update(cx, |l, _| l.changed(&path, &text));
+                let text = e.buffer.snapshot();
+                lang.update(cx, |l, _| l.changed(&path, text));
             }
             // An edit ends any pending "press again to discard" and clears old messages. Text
             // that came from disk is not an edit: what was just said about it must stay.
@@ -555,8 +555,8 @@ impl EditorArea {
         for tab in &self.tabs {
             let Some(path) = tab.editor.read(cx).path.clone() else { continue };
             if language.read(cx).wants_opening(&path) {
-                let text = tab.editor.read(cx).buffer.text();
-                language.update(cx, |language, _| language.open_again(&path, &text));
+                let text = tab.editor.read(cx).buffer.snapshot();
+                language.update(cx, |language, _| language.open_again(&path, text));
             }
         }
     }
@@ -620,7 +620,7 @@ impl EditorArea {
                         // save_as wrote the file, so it now canonicalises fully; keep the tab on that form.
                         let path = canonical(&path);
                         editor.update(cx, |e, _| e.path = Some(path.clone()));
-                        let text = editor.read(cx).buffer.text();
+                        let text = editor.read(cx).buffer.snapshot();
                         if let Some(lang) = &area.language {
                             lang.update(cx, |l, _| {
                                 // The file under its old name is no longer open here. Left open
@@ -628,7 +628,7 @@ impl EditorArea {
                                 if let Some(old) = old_path.as_ref().filter(|old| **old != path) {
                                     l.closed(old);
                                 }
-                                l.opened(&path, &text)
+                                l.opened(&path, text)
                             });
                             area.open_on_helpers(cx);
                         }
