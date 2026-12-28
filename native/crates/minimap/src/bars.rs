@@ -73,7 +73,12 @@ pub struct FileBars {
 impl FileBars {
     /// Whether a file of this size gets colours, and so whether its bars are kept here.
     pub fn has_colours<'a>(count: usize, line: impl Fn(usize) -> &'a str) -> bool {
-        count <= MOST_COLOURED_LINES && (0..count).map(|i| line(i).len()).sum::<usize>() <= MOST_COLOURED_BYTES
+        count <= MOST_COLOURED_LINES && Self::has_colours_with(count, (0..count).map(|i| line(i).len()).sum())
+    }
+
+    /// The same when the length of all lines together is known.
+    pub fn has_colours_with(count: usize, bytes: usize) -> bool {
+        count <= MOST_COLOURED_LINES && bytes <= MOST_COLOURED_BYTES
     }
 
     pub fn bars(&self, line: usize) -> &[Bar] {
@@ -90,6 +95,13 @@ impl FileBars {
         let most = self.lines.len().min(count) - head;
         let tail = self.lines.iter().rev().zip(marks.iter().rev()).take(most).take_while(|(old, new)| old.mark == **new).count();
 
+        self.work_out(count, head, tail, (head..count).map(line), rules)
+    }
+
+    /// The same when it is known already that the first `head` lines and the last `tail` lines
+    /// are as they were at the last call: they are not even looked at. `lines` gives the lines
+    /// of the text from line `head` on. After a letter typed in a long file, that is one line.
+    pub fn work_out<L: AsRef<str>>(&mut self, count: usize, head: usize, tail: usize, lines: impl Iterator<Item = L>, rules: Option<&Rules>) -> usize {
         let leaves = |lines: &[Line]| lines.last().map_or(LineState::Normal, |line| line.leaves);
         let old_tail_at = self.lines.len() - tail;
         // What the old lines above the unchanged bottom left open for it.
@@ -98,7 +110,8 @@ impl FileBars {
         self.lines.truncate(head);
         let mut state = leaves(&self.lines);
         let mut worked_out = 0;
-        for i in head..count {
+        for (i, line) in (head..count).zip(lines) {
+            let line = line.as_ref();
             if i >= count - tail {
                 // The same text as before, and it starts in the same state: so does
                 // everything below it, and all of it can stay.
@@ -112,10 +125,10 @@ impl FileBars {
                 }
             }
             let (spans, after) = match rules {
-                Some(rules) => syntax::highlight_line(line(i), state, rules),
+                Some(rules) => syntax::highlight_line(line, state, rules),
                 None => (Vec::new(), LineState::Normal),
             };
-            self.lines.push(Line { mark: marks[i], leaves: after, bars: line_bars(line(i), &spans) });
+            self.lines.push(Line { mark: mark_of(line), leaves: after, bars: line_bars(line, &spans) });
             state = after;
             worked_out += 1;
         }
@@ -233,6 +246,25 @@ mod tests {
                 assert_as_if_new(&bars, to);
             }
         }
+    }
+
+    #[test]
+    fn lines_known_to_be_the_same_are_not_looked_at() {
+        let mut bars = FileBars::default();
+        update(&mut bars, "a\nb\nc */\nd\ne");
+        // The second line opens a comment now: it and the one below it are worked out, and
+        // reading stops at the first line that starts as it did before.
+        let text = "a\n/* b\nc */\nd\ne";
+        let read = std::cell::Cell::new(0);
+        let lines = text.split('\n').skip(1).inspect(|_| read.set(read.get() + 1));
+        assert_eq!(bars.work_out(5, 1, 3, lines, Some(&rules())), 2);
+        assert_eq!(read.get(), 3);
+        assert_as_if_new(&bars, text);
+        // Lines gone, and a line put in at the very end.
+        assert_eq!(bars.work_out(3, 1, 2, ["d", "e"].iter(), Some(&rules())), 0);
+        assert_as_if_new(&bars, "a\nd\ne");
+        assert_eq!(bars.work_out(4, 3, 0, ["f"].iter(), Some(&rules())), 1);
+        assert_as_if_new(&bars, "a\nd\ne\nf");
     }
 
     #[test]
