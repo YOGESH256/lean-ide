@@ -1393,6 +1393,22 @@ and mixed line ends, letters of one to four bytes, one line of many pieces.
 - The program ships with a default template and a few packs built in; a file of the same name in
   `~/.lean/` replaces the built-in one.
 
+## How it is handed out
+
+- `packaging/mac/install.sh` builds Lean and installs it on the Mac it runs on: the app, and
+  the command `lean`.
+- `packaging/mac/package.sh` makes the download, one zip with `Lean.app` inside. It builds
+  the program apart from the everyday build, with the paths of the building Mac replaced by
+  made-up ones (`/home`, `/crates`, `/lean`): a plain build names the builder's home folder
+  hundreds of times, in the messages a crash would print. The script looks for the home
+  folder in the finished program and makes no zip if it finds it.
+- The app carries its own licence, the licences of every library built into it
+  (`licenses.py` collects them from what cargo has on disk), and the `lean` command.
+- The app is signed for no one in particular ("ad hoc"). That is enough to run. It is not
+  enough for macOS to open a downloaded copy without the person allowing it once in System
+  Settings; that needs an Apple developer certificate, which the project does not have.
+- Not built: a download for Intel Macs, Windows or Linux; updates from inside the app.
+
 ## Safety
 
 - A plugin, a pack's `server` and every command are ordinary programs running as you. They can
