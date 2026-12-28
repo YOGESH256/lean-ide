@@ -103,12 +103,20 @@ impl LineStates {
 
 const OPERATORS: &[u8] = b"+-*/%=<>!&|^~:";
 
+/// A line longer than this (in bytes) gets no colours, and hands on the state it started with.
+/// Nobody reads a file packed into one line for its colours, and working them out for 5 MB took
+/// a tenth of a second for every letter typed.
+pub const LONGEST_COLOURED: usize = 100_000;
+
 /// Colours one line. `state` is what the line before left open; the returned state goes to the
 /// next line. Spans are in order and do not overlap; text between spans is plain.
 pub fn highlight_line(line: &str, state: LineState, rules: &Rules) -> (Vec<Span>, LineState) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut spans = Vec::new();
+    if len > LONGEST_COLOURED {
+        return (spans, state);
+    }
     let mut i = 0;
 
     // A line that starts inside a string or comment from the line before: it is that, up to
@@ -695,5 +703,14 @@ mod tests {
         assert_eq!(kept.work_out(30, &rules, |from| text[from..].iter()), 20);
         // More than there is.
         assert_eq!(kept.work_out(500, &rules, |from| text[from..].iter()), 70);
+    }
+
+    #[test]
+    fn a_line_of_a_packed_file_has_no_colours() {
+        let coloured = "a=1;".repeat(LONGEST_COLOURED / 4);
+        assert!(!highlight_line(&coloured, LineState::Normal, &javascript()).0.is_empty());
+        let packed = coloured + "/*";
+        assert_eq!(highlight_line(&packed, LineState::Normal, &javascript()), (vec![], LineState::Normal));
+        assert_eq!(highlight_line(&packed, LineState::InBlockComment, &javascript()), (vec![], LineState::InBlockComment));
     }
 }
