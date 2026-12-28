@@ -372,3 +372,51 @@ fn names_that_came_after_a_sign_are_enough_while_one_of_them_fits() {
     suggesting.follow(&buffer, cursor);
     assert_eq!(why(&suggesting, "t", "order.t|"), None);
 }
+
+#[test]
+fn a_word_that_got_shorter_than_the_question_is_asked_about_again() {
+    // pyright picks names for the letters it is given, and calls that complete after a while.
+    for incomplete in [true, false] {
+        let mut suggesting = answered("x = ord|", found(&["ord", "Order"], incomplete));
+        let (buffer, cursor) = text("x = or|");
+        suggesting.follow(&buffer, cursor);
+        // What is there stays in view until the answer comes.
+        assert_eq!(shown(&suggesting), ["[ord]", "Order"]);
+        assert_eq!(suggesting.more_to_ask(&buffer, cursor), Some(Why::Asked));
+        suggesting.asked(8, Spot::at(&buffer, cursor), &Why::Asked, false);
+        assert_eq!(suggesting.more_to_ask(&buffer, cursor), None);
+        suggesting.answer(8, found(&["or", "ord", "Order"], incomplete), &buffer, cursor);
+        assert_eq!(shown(&suggesting), ["[or]", "ord", "Order"]);
+        assert_eq!(suggesting.more_to_ask(&buffer, cursor), None);
+    }
+    // A complete list for a shorter word still knows everything.
+    let mut suggesting = answered("x = o|", found(&["or", "ord"], false));
+    for marked in ["x = ord|", "x = or|"] {
+        let (buffer, cursor) = text(marked);
+        suggesting.follow(&buffer, cursor);
+        assert_eq!(suggesting.more_to_ask(&buffer, cursor), None, "{marked}");
+    }
+}
+
+#[test]
+fn the_list_goes_when_the_text_behind_the_cursor_changes() {
+    // The helper's range covers the whole word, also what stands behind the cursor.
+    let mut item = named("foobar");
+    item.replaces = Some(((0, 0), (0, 6)));
+    let answer = Suggestions { items: vec![item], incomplete: false };
+    assert_eq!(after_taking(&answered("foo|bar baz", answer.clone()), "foo|bar baz"), "foobar| baz");
+    // Delete was pressed three times: the range would now reach into the next word.
+    let mut suggesting = answered("foo|bar baz", answer.clone());
+    let (buffer, cursor) = text("foo|ar baz");
+    suggesting.follow(&buffer, cursor);
+    assert!(suggesting.shown().is_none());
+    // The same for a question that is still open, and at the end of a line, where Delete
+    // brings up the next one.
+    let (asked_at, then) = text("foo|bar baz");
+    suggesting.asked(1, Spot::at(&asked_at, then), &Why::Asked, false);
+    assert_eq!(suggesting.answer(1, answer.clone(), &buffer, cursor), Answered::Dropped);
+    let mut suggesting = answered("foo|\n\nend", found(&["foobar"], false));
+    let (buffer, cursor) = text("foo|\nend");
+    suggesting.follow(&buffer, cursor);
+    assert!(suggesting.shown().is_none());
+}

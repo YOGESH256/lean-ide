@@ -40,8 +40,24 @@ pub struct Names {
     jumps: Jumps,
 }
 
+impl Names {
+    /// Forgets the open question about a definition when it was asked from one of these files.
+    /// Returns whether it was.
+    fn forget_look_up_in(&mut self, files: &[PathBuf]) -> bool {
+        self.look_up.take_if(|look_up| files.contains(&look_up.from.path)).is_some()
+    }
+}
+
 impl EditorArea {
     // ---- suggestions ----
+
+    /// Letters were taken away before the cursor: what the list holds may have been picked for
+    /// the longer word, and then the helper is asked again.
+    pub(super) fn letters_taken_away(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        if let Some(why) = editor.read(cx).more_suggestions_to_ask() {
+            self.ask_for_suggestions(editor, &why, false, cx);
+        }
+    }
 
     /// Letters were typed in a tab: asks for suggestions, when there may be some.
     pub(super) fn letters_typed(&mut self, editor: &Entity<EditorView>, letters: &str, cx: &mut Context<Self>) {
@@ -78,7 +94,7 @@ impl EditorArea {
         }
     }
 
-    /// Puts away the lists of all tabs: another tab comes to the front, or a helper is gone.
+    /// Puts away the lists of all tabs: another tab comes to the front.
     pub(super) fn close_all_suggestions(&mut self, cx: &mut Context<Self>) {
         for tab in &self.tabs {
             tab.editor.update(cx, |editor, cx| editor.close_suggestions(cx));
@@ -179,10 +195,15 @@ impl EditorArea {
 
     // ---- both ----
 
-    /// A helper is gone, and what was asked of it will not be answered.
-    pub(super) fn helper_stopped(&mut self, cx: &mut Context<Self>) {
-        self.close_all_suggestions(cx);
-        if self.names.look_up.take().is_some() {
+    /// A helper is gone that these open files were on, and what was asked of it about them will
+    /// not be answered. Files on other helpers are not touched.
+    pub(super) fn helper_stopped(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if tab.editor.read(cx).path.as_ref().is_some_and(|path| files.contains(path)) {
+                tab.editor.update(cx, |editor, cx| editor.close_suggestions(cx));
+            }
+        }
+        if self.names.forget_look_up_in(files) {
             self.show(NO_HELPER, false, cx);
         }
     }
@@ -204,5 +225,22 @@ impl EditorArea {
             _ => false,
         };
         editor.update(cx, |editor, _| editor.set_can_jump(can_jump));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_question_from_a_file_of_the_stopped_helper_is_forgotten() {
+        let from = Origin { path: "/p/a.py".into(), pos: text::Pos::new(0, 0) };
+        let look_up = LookUp { id: 7, name: "total".into(), editor: EntityId::from(1), version: 0, from, name_at: text::Pos::new(0, 0) };
+        let mut names = Names { look_up: Some(look_up), ..Names::default() };
+        // The helper of a TypeScript tab stopped: the question to pyright stays open.
+        assert!(!names.forget_look_up_in(&["/p/b.ts".into()]));
+        assert!(names.look_up.is_some());
+        assert!(names.forget_look_up_in(&["/p/c.py".into(), "/p/a.py".into()]));
+        assert!(names.look_up.is_none());
     }
 }

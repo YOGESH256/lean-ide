@@ -55,7 +55,7 @@ impl EditorView {
     }
 
     /// Why the helper should be asked again after its last answer, if it should: that was about
-    /// fewer letters than there are now.
+    /// fewer or more letters than there are now.
     pub fn more_suggestions_to_ask(&self) -> Option<lsp::Why> {
         self.suggesting.more_to_ask(&self.buffer, self.buffer.clamp(self.cursor()))
     }

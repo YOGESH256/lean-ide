@@ -26,13 +26,19 @@ pub struct Spot {
     pub cursor: Pos,
     /// The cursor's column as helpers count it.
     pub utf16: usize,
+    /// How many bytes stood behind the cursor on its line, and how many lines there were. When
+    /// one of them is different later, more has changed than the word before the cursor, and
+    /// the places the helper named may be wrong.
+    behind: usize,
+    lines: usize,
 }
 
 impl Spot {
     /// The spot with the cursor at `cursor`.
     pub fn at(buffer: &Buffer, cursor: Pos) -> Self {
         let cursor = buffer.clamp(cursor);
-        Self { word: motion::word_start(buffer, cursor), cursor, utf16: lsp::byte_to_utf16(buffer.line(cursor.line), cursor.col) }
+        let line = buffer.line(cursor.line);
+        Self { word: motion::word_start(buffer, cursor), cursor, utf16: lsp::byte_to_utf16(line, cursor.col), behind: line.len() - cursor.col, lines: buffer.line_count() }
     }
 
     /// The spot in the way helpers name places.
@@ -42,8 +48,12 @@ impl Spot {
 
     /// Whether an answer about this spot still helps with the cursor at `cursor`: the same
     /// word is being typed. A word that was taken back letter by letter is over, unless the
-    /// question came before its first letter.
+    /// question came before its first letter. So is one behind which the text changed (the
+    /// Delete key).
     fn still_fits(&self, buffer: &Buffer, cursor: Pos) -> bool {
+        if buffer.line_count() != self.lines || buffer.line(cursor.line).len() - cursor.col != self.behind {
+            return false;
+        }
         motion::word_start(buffer, cursor) == self.word && (cursor > self.word || self.cursor == self.word)
     }
 }
@@ -134,6 +144,9 @@ impl Suggesting {
             // Nothing that was said after the sign fits. About a word the helper can have more
             // to say than about a sign, so it is asked once more, now about the word.
             Some(list) if list.after_sign && list.is_empty() => Some(Why::Asked),
+            // Letters were taken away again. The names were picked for the longer word, also when
+            // the helper called them complete: for the shorter one there can be more.
+            Some(list) if cursor < list.spot.cursor => Some(Why::Asked),
             Some(list) => list.incomplete.then_some(Why::MoreLetters),
         }
     }
@@ -171,10 +184,10 @@ impl Suggesting {
     }
 
     /// Why the helper should be asked once more after its answer, if it should: the answer was
-    /// about fewer letters than stand there now, and is not enough for them.
+    /// about fewer or more letters than stand there now, and is not enough for them.
     pub fn more_to_ask(&self, buffer: &Buffer, cursor: Pos) -> Option<Why> {
-        let more_letters = self.list.as_ref().is_some_and(|list| list.spot.cursor != cursor);
-        more_letters.then(|| self.why_for_word(buffer, cursor)).flatten()
+        let other_letters = self.list.as_ref().is_some_and(|list| list.spot.cursor != cursor);
+        other_letters.then(|| self.why_for_word(buffer, cursor)).flatten()
     }
 
     /// Escape: the list goes away and stays away for the word at the cursor.
