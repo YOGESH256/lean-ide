@@ -1351,6 +1351,20 @@ impl Shell {
         }
     }
 
+    /// File, New Window: another copy of the app beside this one, with an empty window (see
+    /// `second_window.rs`). This window stays as it is.
+    pub fn new_window(&mut self, cx: &mut Context<Self>) {
+        // Asking the system takes a moment and is done off the thread that draws; when it
+        // could not be done, the status bar says why.
+        let asked = cx.background_executor().spawn(async { crate::second_window::open() });
+        cx.spawn(async move |shell, cx| {
+            if let Err(err) = asked.await {
+                let _ = shell.update(cx, |shell, cx| shell.show(err, true, cx));
+            }
+        })
+        .detach();
+    }
+
     /// An "Add" line of the Kit menu: puts a kit that comes with the program among the
     /// user's kits and then chooses it, as if it had been picked from the menu. Choosing can
     /// still be refused (unsaved work, a running program) or asked about (a kit that starts

@@ -114,6 +114,14 @@ history and the language helpers all belong to it.
   asks for a folder only.) The window is built anew for it, so the same things
   stand in the way as for another kit: unsaved work, and a program that is still running.
   The status bar says which.
+- **File, New Window** (Cmd+Shift+N, `new_window` for a template's keys) opens a second
+  window, empty: no folder and one untitled tab; Open… gives it a project. One window is
+  one project, and one copy of the app has one window, so the second window is a second
+  copy of the app, started beside the first as the `lean` command does for every folder it
+  is given. Each has its own icon in the Dock and is quit by itself; neither knows of the
+  other. The new one is set off a little from the middle of the screen, so that it does
+  not hide the first exactly. Not built: a Window menu that lists the windows, moving a
+  tab from one window to another.
 - The folder that is open is noted down (`project` in `state.json`). Started from the Dock
   or the Finder, where there is no "folder the command was typed in", the app opens that
   project again; with nothing noted down it opens no folder and one untitled tab.
@@ -276,7 +284,7 @@ Floating blocks are part of the template, next to the layout:
   it: `cmd-shift-f`, `ctrl-enter`, `f5`. The template's keys come on top of the built-in ones
   and win over them. A key that types or moves in text needs `cmd`, `ctrl` or `alt` in front.
 - A command's name is either one of the shell's own (`save`, `close_tab`, `next_tab`,
-  `prev_tab`, `new_file`, `open_file`, `open_folder`, `find`, `replace`, `find_next`, `find_previous`,
+  `prev_tab`, `new_file`, `new_window`, `open_file`, `open_folder`, `find`, `replace`, `find_next`, `find_previous`,
   `find_in_files`, `go_to_definition`, `go_back`, `stop`, `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
   a pack defines). So one key does the right thing in every language.
 - `on`: when something happens, run these commands of the pack, one after the other and out of
@@ -1879,8 +1887,9 @@ machine what otherwise only a hand can try.
   that is pressed, so there a key goes before a click on something that has just appeared.
 - `{ "folder": "/Users/meera/other-project" }` makes another folder the project, without
   the panel that asks. `{ "menu": "new_language" }` chooses a line of the Template, the
-  Language or the Kit menu (`edit_template`, `new_template`, `edit_language`, `new_language`,
-  `get_helper`, `language:<name>`, `add_kit:<folder>`).
+  Language or the Kit menu, or File, New Window (`edit_template`, `new_template`,
+  `edit_language`, `new_language`, `get_helper`, `new_window`, `language:<name>`,
+  `add_kit:<folder>`).
 - `LEAN_WINDOW=1240x760` opens the window in that size (in points), for a film that is cut
   to the window.
 - The script is started once for the whole run of the app and plays to whatever is in the

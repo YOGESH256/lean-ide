@@ -34,6 +34,7 @@ mod problems;
 mod quiet;
 mod run;
 mod search;
+mod second_window;
 mod shell;
 mod sidebar;
 mod tabs;
@@ -46,7 +47,7 @@ use std::path::PathBuf;
 
 // App-level commands. The shell offers them to the blocks (Quit it answers itself, and so does
 // the app when no window is open).
-actions!(lean, [Save, Quit, CloseTab, NextTab, PrevTab, NewFile, OpenFile, OpenFolder, Run, Stop, GoToDefinition, GoBack]);
+actions!(lean, [Save, Quit, CloseTab, NextTab, PrevTab, NewFile, NewWindow, OpenFile, OpenFolder, Run, Stop, GoToDefinition, GoBack]);
 
 /// Folders and files that macOS asks the app to open: one dropped on its icon, or handed over
 /// by `open -a`. They arrive from the system at any moment, so they are queued here and the
@@ -78,8 +79,19 @@ struct Start {
 fn start() -> Start {
     let cwd = std::env::current_dir().ok();
     let cwd = cwd.map(|d| paths::canonical(&d));
-    let Some(arg) = std::env::args().nth(1).map(PathBuf::from) else {
-        return start_without_argument(cwd, config::remembered_project(config::user_dir().as_deref()));
+    start_with(std::env::args().nth(1), cwd, || config::remembered_project(config::user_dir().as_deref()))
+}
+
+/// `start`, with everything it looks up handed in: the first argument, the folder the
+/// command was typed in, and a way to ask for the project of the last run.
+fn start_with(arg: Option<String>, cwd: Option<PathBuf>, last: impl FnOnce() -> Option<PathBuf>) -> Start {
+    // A second window (File, New Window) starts with nothing: not the folder it happens to
+    // be started in, and not the project of last time, which the first window has open.
+    if arg.as_deref() == Some(second_window::EMPTY_WINDOW) {
+        return Start { root: None, tab: Some((String::new(), None)), then_open: None };
+    }
+    let Some(arg) = arg.map(PathBuf::from) else {
+        return start_without_argument(cwd, last());
     };
     // Canonical once here, so the tree, the tabs and the language server agree on every path.
     let path = paths::canonical(&std::path::absolute(&arg).unwrap_or(arg));
@@ -193,7 +205,15 @@ fn main() {
 
         // A film wants a window of a size it chose (see `demo.rs`); otherwise the usual one.
         let (width, height) = demo::window_size_from_env().unwrap_or((1100., 720.));
-        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        let mut bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        // A second window would open exactly on top of the first and look as if nothing had
+        // happened. It is set off down and to the right, by a step that differs from one
+        // new window to the next.
+        if std::env::args().nth(1).as_deref() == Some(second_window::EMPTY_WINDOW) {
+            let step = px(28. * (1 + std::process::id() % 4) as f32);
+            bounds.origin.x += step;
+            bounds.origin.y += step;
+        }
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(480.), px(320.))),
@@ -223,6 +243,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_window_starts_with_nothing() {
+        // Whatever folder it is started in and whatever was open last time: no project, one
+        // untitled tab, nothing handed over. The project of last time is not even asked for.
+        let start = start_with(Some("--new-window".to_string()), Some(PathBuf::from("/Users/meera/shop")), || panic!("the last project must not be looked up"));
+        assert_eq!((start.root, start.tab, start.then_open), (None, Some((String::new(), None)), None));
+        // Without an argument the start is as before.
+        let start = start_with(None, Some(PathBuf::from("/Users/meera/shop")), || None);
+        assert_eq!(start.root, Some(PathBuf::from("/Users/meera/shop")));
+    }
 
     #[test]
     fn a_start_from_the_dock_opens_the_project_of_last_time() {

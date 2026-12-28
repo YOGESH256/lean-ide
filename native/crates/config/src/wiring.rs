@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The commands the shell itself knows, by the names a template uses for them.
-pub const SHELL_COMMANDS: &[&str] = &["save", "close_tab", "next_tab", "prev_tab", "new_file", "open_file", "open_folder", "find", "replace", "find_next", "find_previous", "find_in_files", "go_to_definition", "go_back", "stop", "quit"];
+pub const SHELL_COMMANDS: &[&str] = &["save", "close_tab", "next_tab", "prev_tab", "new_file", "new_window", "open_file", "open_folder", "find", "replace", "find_next", "find_previous", "find_in_files", "go_to_definition", "go_back", "stop", "quit"];
 
 /// The things that can happen, by the names a template uses under `on`.
 pub const EVENTS: &[&str] = &["save"];

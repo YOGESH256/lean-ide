@@ -11,7 +11,7 @@ use crate::floating::Place;
 use crate::search::FindInFiles;
 use crate::shell::Shell;
 use crate::keys::RunNamed;
-use crate::{CloseTab, GoBack, GoToDefinition, NewFile, NextTab, OpenFile, OpenFolder, PrevTab, Quit, Run, Save, Stop, editor};
+use crate::{CloseTab, GoBack, GoToDefinition, NewFile, NewWindow, NextTab, OpenFile, OpenFolder, PrevTab, Quit, Run, Save, Stop, editor};
 use config::Choice;
 use gpui::{Action, App, Context, Menu, MenuItem, Window, actions};
 
@@ -110,6 +110,7 @@ pub fn init(cx: &mut App) {
         let folder = added.folder.clone();
         cx.defer(move |cx| with_shell(cx, move |shell, window, cx| shell.add_kit(&folder, window, cx)));
     });
+    cx.on_action(|_: &NewWindow, cx: &mut App| cx.defer(|cx| with_shell(cx, |shell, _window, cx| shell.new_window(cx))));
     cx.on_action(|_: &OpenFolder, cx: &mut App| {
         cx.defer(|cx| with_shell(cx, |shell, window, cx| shell.ask_for_folder(window, cx)));
     });
@@ -207,6 +208,7 @@ pub fn set(choices: &[Choice], current: &str, languages: &[String], blocks: &[Bl
         Menu::new("Editor").items([MenuItem::action("Quit", Quit)]),
         Menu::new("File").items([
             MenuItem::action("New", NewFile),
+            MenuItem::action("New Window", NewWindow),
             MenuItem::action("Open…", OpenFile),
             MenuItem::separator(),
             MenuItem::action("Save", Save),
