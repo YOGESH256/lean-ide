@@ -11,6 +11,9 @@ pub enum Note {
     /// Someone asks for this file to be opened, and maybe for the cursor to go to a line
     /// (counted from 1).
     OpenFile(PathBuf, Option<usize>),
+    /// The same, for an exact place, counted the way language helpers count: where a name is
+    /// defined.
+    OpenPlace(PathBuf, lsp::Place),
     /// The file being edited changed; None when no file is open.
     ActiveFile(Option<PathBuf>),
     /// This file was written to disk.

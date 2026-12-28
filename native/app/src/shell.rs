@@ -209,6 +209,10 @@ impl Shell {
                     let command = Command::OpenPath(path.clone(), *line);
                     cx.defer(move |cx| crate::menus::with_shell(cx, move |shell, window, cx| shell.hand_on(command, window, cx)));
                 }
+                Note::OpenPlace(path, place) => {
+                    let command = Command::OpenPlace(path.clone(), *place);
+                    cx.defer(move |cx| crate::menus::with_shell(cx, move |shell, window, cx| shell.hand_on(command, window, cx)));
+                }
                 Note::CommandDone => cx.defer(|cx| crate::menus::with_shell(cx, |shell, window, cx| shell.hand_on(Command::ProgramEnded, window, cx))),
                 _ => {}
             }),

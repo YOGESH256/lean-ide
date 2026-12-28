@@ -4,11 +4,13 @@
 //!
 //! `Suggesting` is what an editor keeps of all this. It is told what happens (a letter was
 //! typed, an answer came, the list was closed) and says what to do. The list itself is in
-//! `list.rs`, the change to the text in `take.rs`.
+//! `list.rs`, the change to the text in `take.rs`, its place on screen in `place.rs`.
 
 mod list;
+mod place;
 mod take;
 pub use list::{List, MOST_ROWS, Row};
+pub use place::{Placed, Room, place};
 pub use take::Change;
 
 use lsp::{Suggestions, Why};
