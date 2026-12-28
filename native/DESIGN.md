@@ -261,7 +261,7 @@ Floating blocks are part of the template, next to the layout:
   and win over them. A key that types or moves in text needs `cmd`, `ctrl` or `alt` in front.
 - A command's name is either one of the shell's own (`save`, `close_tab`, `next_tab`,
   `prev_tab`, `new_file`, `open_file`, `open_folder`, `find`, `replace`, `find_next`, `find_previous`,
-  `find_in_files`, `stop`, `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
+  `find_in_files`, `go_to_definition`, `go_back`, `stop`, `quit`) or the name of a command in the pack of the file in front (`run`, `format`, anything
   a pack defines). So one key does the right thing in every language.
 - `on`: when something happens, run these commands of the pack, one after the other and out of
   sight; only a failure is reported, and it stops the rest. Today the one event is `save`
@@ -807,6 +807,68 @@ block and not a box floating over the text, so it never covers a line that was f
   Cmd+E (look for what is selected without opening the bar); copying from the bar's lines or
   moving the cursor inside them (they are the simple one-line inputs that plugin blocks use:
   the cursor is always at the end, and the only selection is "everything").
+
+### Suggestions while typing
+
+A small list under the cursor with the names that could stand there, from the file's language
+helper (the program the pack names under `server`). It is for files whose helper is running;
+without one there is no list. (There is no second-best list made of the words in the file:
+it would look the same and know much less.)
+
+- It comes by itself after a "." and the other signs the helper asks for when it starts, and
+  from the first letter of a word on. Ctrl+Space asks for it by hand, and the status bar then
+  says when there is nothing to suggest or no helper. (macOS may take Ctrl+Space for itself, to
+  change the keyboard's language, when more than one is set up in System Settings.)
+- A row has the name, what it is (function, class, variable) and, when the helper says so,
+  a few words more at the right. At most ten rows are seen; the marked one is always among
+  them. A name that is not imported yet says "Auto-import" and where from.
+- The list narrows as letters are typed. What begins with them comes first, then what holds
+  them further on, then what has them in that order with others between (`sbt` finds
+  `subtotal`). Among equals the helper's own order counts. The best one is marked.
+- Down and Up move the mark and go round at the ends. Enter or Tab takes the marked one, and so
+  does a click on a row. Escape closes the list, and it stays closed for that word. Any other
+  key does what it always does.
+- When the word is there in full already, taking it would change nothing. Enter is then an
+  Enter: `return total` and Enter gives the next line.
+- Taking one replaces the word from its start to the cursor, or the part the helper names.
+  An import line that belongs to the name is put in with it. One Undo takes back all of it.
+  A snippet that comes although plain text was asked for loses its marks: `foo(${1:x})`
+  becomes `foo()` with the cursor between the brackets, `foo(${1:a}, ${2:b})` becomes `foo(a, b)`.
+- The helper is asked about the text as it is on screen, and typing never waits for it. One
+  question is open at a time. What is typed meanwhile narrows the answer when it comes; if the
+  helper had said that there is more, it is asked again. An answer for a word that is no
+  longer being typed is dropped.
+- The list stays inside the editor: above the line when there is no room below, further left
+  at the right edge. It closes when the keyboard goes elsewhere, another tab or program comes
+  to the front, the cursor is moved, or the text is scrolled.
+- What to ask, show and put in is worked out in `crates/suggest`, the answers are read in
+  `crates/lsp`, and the window's part is in `app/src/editor/for_suggestions.rs` and
+  `app/src/editor_area/names.rs`.
+- Not built: the help text for the marked name, the kinds as small pictures, the matching
+  letters marked in the rows, turning the wheel over the list, places to tab through in a
+  snippet, the names of a function's arguments while calling it, a switch to turn the list off.
+
+### Jump to definition
+
+From a name to the place where it is defined, and back.
+
+- Cmd+click on a name, F12, or "Go to Definition" in the Edit menu. The file opens (in the tab it
+  has, if it is open) with the cursor at the start of the name, in view. A definition outside
+  the project, in a library, opens too. With several definitions the first one is taken.
+- With Cmd held, the name under the pointer is underlined and the pointer is a hand, while the
+  helper is running. The helper is asked on the click, not while the pointer moves.
+- Ctrl+- or "Go Back" in the Edit menu returns to where the jump started, and again to where
+  the one before started. The window remembers the last fifty. A file that was closed
+  meanwhile is opened again.
+- The commands are `go_to_definition` and `go_back`; a template can give them other keys. F12
+  and Ctrl+- work while the keyboard is in the text, so that a program in the Terminal block
+  can have them for itself.
+- The status bar says "No definition found for total", "This language has no helper running",
+  or, after a second, that the helper is still looking. If the cursor or the text has changed
+  when the answer comes, there is no jump.
+- Not built: going forward again after going back; a list to choose from when there are
+  several definitions; a look at the definition without going there; finding every place
+  where a name is used. Jumps from the Outline block and to a line are not remembered.
 
 ### The Terminal block
 
@@ -1535,6 +1597,11 @@ that matter, and is tried by hand before the next begins.
     in), and the find bar in the default look and in Blueprint. Not built: fonts that a
     template brings along, soft wrapping of long lines (so a look for writing prose has to
     wait), a blur of what is behind a see-through block.
+17. Suggestions while typing, and jump to definition.
+    **Done** (step 2 of the plan that decides whether a programmer stays): see "Suggestions
+    while typing" and "Jump to definition" above. Tried against pyright, by a script in a
+    window behind the others; the look of the list, the underline and the hand have still to
+    be seen on screen. Not tried with the TypeScript helper.
 
 Missing basics are fitted in beside steps 1 to 5: scrollbar, new/rename/delete in the file
 tree, noticing files changed outside the editor. Find in file is built: see "Find and replace
@@ -1556,7 +1623,8 @@ machine what otherwise only a hand can try.
   { "say": "Typing throws sparks" },
   { "type": "print(order)\n", "every": 0.05 },
   { "key": "cmd-f" }, { "keys": ["down", "down", "enter"] },
-  { "click": [120, 48] }, { "drag": [240, 300, 340, 300], "in": 0.8 },
+  { "click": [120, 48] }, { "click": [410, 220], "hold": "cmd" },
+  { "drag": [240, 300, 340, 300], "in": 0.8 },
   { "scroll": [600, 300], "by": [0, -400] }, { "move": [600, 300] },
   { "mark": "end of part one" }, { "quit": true }
 ]
@@ -1573,8 +1641,10 @@ machine what otherwise only a hand can try.
   way, so that what lies under it reacts.
 - A script with a step that cannot be read is not played at all, and the error stream says
   which step and why: a film with a step silently left out would be a puzzle.
+- A click or a move can have keys held down with it: `"hold": "cmd"`, or `"cmd-shift"`.
 - The window has to be on screen for the steps that go by place: a window that is not drawn
-  keeps the places of its last picture.
+  keeps the places of its last picture. Behind other windows it is drawn anew only for a key
+  that is pressed, so there a key goes before a click on something that has just appeared.
 - `{ "folder": "/Users/meera/other-project" }` makes another folder the project, without
   the panel that asks. `{ "menu": "new_language" }` chooses a line of the Template or the
   Language menu (`edit_template`, `new_template`, `edit_language`, `new_language`,
