@@ -1360,19 +1360,28 @@ impl Shell {
             self.show("There is no home folder to keep kits in", true, cx);
             return;
         };
-        match config::add_built_in_kit(&user_dir, folder) {
-            Ok(choice) => {
-                // The menu changes even when the list of choices does not (the kit was
-                // there but unusable): the "Add" line has to go.
-                let (choices, _) = config::all_choices(Some(&user_dir));
-                self.template_choices = choices;
-                self.set_menus(cx);
-                self.use_template(&choice, window, cx);
+        // The menu is as old as the last look at the kits folder. A kit that was put there by
+        // hand since then is simply chosen: its "Add" line was out of date, not wrong.
+        let listed = |choice: &str| config::all_choices(Some(&user_dir)).0.iter().any(|known| known.file == choice);
+        let already = format!("kits/{folder}");
+        let added = if listed(&already) { Ok(already) } else { config::add_built_in_kit(&user_dir, folder) };
+        // Whatever happened, the menu is made from what is in the folder now: the "Add" line
+        // goes when the kit is there, and stays when it could not be added.
+        self.template_choices = config::all_choices(Some(&user_dir)).0;
+        self.set_menus(cx);
+        match added {
+            // The kit in use had been taken away and the window could not leave it yet
+            // (unsaved work, a running program). Now its folder is back, so the window stays
+            // what it is: choosing it would change nothing, as it is the choice already.
+            // Its template is read again at the next look, and is saved to again.
+            Ok(choice) if choice == self.choice && self.kit_gone => {
+                self.kit_gone = false;
+                self.template_stamp = None;
+                self.template_in_doubt = false;
+                self.show("The kit is back in the kits folder", false, cx);
             }
-            Err(err) => {
-                self.show(err, true, cx);
-                self.set_menus(cx);
-            }
+            Ok(choice) => self.use_template(&choice, window, cx),
+            Err(err) => self.show(err, true, cx),
         }
     }
 

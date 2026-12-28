@@ -55,8 +55,11 @@ todo/
   the question about its programs is asked as for a kit from anywhere (see Safety). From
   then on the folder is the person's: they can read it, change it, or delete it, which
   brings the "Add" line back. A folder that is there is never written over, also not by a
-  newer version of the program. The files are written beside the kits folder first and
-  moved in with one step, so a half-written kit is never listed or started.
+  newer version of the program. The files are written into a folder with a dot in front of
+  its name, inside the kits folder (which may be a link to another disk), and moved into
+  place with one step; a folder with a dot in front is never listed as a kit, so a
+  half-written kit is never shown or started. A kit put into the folder by hand while its
+  "Add" line was still in the menu is simply chosen by that line.
   The kits that only show someone else's terminal program (lazygit, lazysql, atac, the
   workbench) do not come along: without that program installed they are empty. They are
   in the repository's `kits/` folder for whoever wants them.

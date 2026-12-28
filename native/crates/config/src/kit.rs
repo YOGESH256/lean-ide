@@ -69,7 +69,10 @@ pub fn kit_folder(user_dir: &Path, choice: &str) -> Option<PathBuf> {
 /// The kits in `dir`: every folder in it that has a `kit.json` and a `template.json`, by name.
 /// A kit that cannot be used is left out; the second value says why, one line each.
 pub fn kits(dir: Option<&Path>) -> (Vec<Kit>, Vec<String>) {
-    let mut folders: Vec<PathBuf> = dir.and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.join("kit.json").is_file()).collect();
+    // A folder whose name begins with a dot is not a kit: it could not be named as a choice,
+    // and it is where a kit is put together before it is moved into place.
+    let hidden = |path: &PathBuf| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
+    let mut folders: Vec<PathBuf> = dir.and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| !hidden(path) && path.join("kit.json").is_file()).collect();
     folders.sort();
     let (mut found, mut problems) = (Vec::new(), Vec::new());
     for folder in folders {
@@ -106,23 +109,17 @@ pub fn all_choices(user_dir: Option<&Path>) -> (Vec<Choice>, Vec<String>) {
 /// changed and thrown away there: adding one writes its files out (`add_built_in_kit`).
 pub struct BuiltInKit {
     pub folder: &'static str,
+    /// The name shown to people; the same as in the kit's own `kit.json` (a test holds the
+    /// two together). It is written here so that the menu need not read a file to say it.
+    pub name: &'static str,
     /// Each file: its path inside the kit's folder, and its text.
     pub files: &'static [(&'static str, &'static str)],
 }
 
-impl BuiltInKit {
-    /// The name shown to people, from the kit's own `kit.json`.
-    pub fn name(&self) -> String {
-        let kit_json = self.files.iter().find(|(path, _)| *path == "kit.json").map(|(_, text)| *text).unwrap_or_default();
-        let name = serde_json::from_str::<Value>(kit_json).ok().and_then(|value| value.get("name").and_then(Value::as_str).map(|name| name.trim().to_string()));
-        name.filter(|name| !name.is_empty()).unwrap_or_else(|| self.folder.to_string())
-    }
-}
-
 /// One kit of the repository's `kits/` folder with the files named, read while building.
 macro_rules! built_in_kit {
-    ($folder:literal: $($file:literal),+ $(,)?) => {
-        BuiltInKit { folder: $folder, files: &[$(($file, include_str!(concat!("../../../kits/", $folder, "/", $file)))),+] }
+    ($folder:literal, $name:literal: $($file:literal),+ $(,)?) => {
+        BuiltInKit { folder: $folder, name: $name, files: &[$(($file, include_str!(concat!("../../../kits/", $folder, "/", $file)))),+] }
     };
 }
 
@@ -130,11 +127,11 @@ macro_rules! built_in_kit {
 /// need least to be set up first. These are the kits whose blocks are the project's own; the
 /// kits that only show someone else's terminal program are left for people to fetch.
 pub const BUILT_IN_KITS: &[BuiltInKit] = &[
-    built_in_kit!("todo": "kit.json", "template.json", "plugins/todo/plugin.json", "plugins/todo/todo.py"),
-    built_in_kit!("database": "kit.json", "template.json", "packs/sql.json", "plugins/db/plugin.json", "plugins/db/db.py"),
-    built_in_kit!("api-tester": "kit.json", "template.json", "packs/http.json", "packs/json.json", "plugins/api/plugin.json", "plugins/api/api.cjs"),
-    built_in_kit!("music": "kit.json", "template.json", "packs/song.json", "plugins/music/plugin.json", "plugins/music/music.py"),
-    built_in_kit!("notion": "kit.json", "template.json", "README.md", "plugins/notion/plugin.json", "plugins/notion/notion.py"),
+    built_in_kit!("todo", "To do": "kit.json", "template.json", "plugins/todo/plugin.json", "plugins/todo/todo.py"),
+    built_in_kit!("database", "Database explorer": "kit.json", "template.json", "packs/sql.json", "plugins/db/plugin.json", "plugins/db/db.py"),
+    built_in_kit!("api-tester", "API tester": "kit.json", "template.json", "packs/http.json", "packs/json.json", "plugins/api/plugin.json", "plugins/api/api.cjs"),
+    built_in_kit!("music", "Music by code": "kit.json", "template.json", "packs/song.json", "plugins/music/plugin.json", "plugins/music/music.py"),
+    built_in_kit!("notion", "Notion": "kit.json", "template.json", "README.md", "plugins/notion/plugin.json", "plugins/notion/notion.py"),
 ];
 
 /// The kits that come with the program and are not among the user's kits: the folder's name
@@ -142,15 +139,17 @@ pub const BUILT_IN_KITS: &[BuiltInKit] = &[
 /// anything of its folder's name is in the kits folder, whatever it holds.
 pub fn kits_to_add(user_dir: Option<&Path>) -> Vec<(String, String)> {
     let Some(kits) = user_dir.map(|dir| dir.join("kits")) else { return Vec::new() };
-    BUILT_IN_KITS.iter().filter(|kit| std::fs::symlink_metadata(kits.join(kit.folder)).is_err()).map(|kit| (kit.folder.to_string(), kit.name())).collect()
+    BUILT_IN_KITS.iter().filter(|kit| std::fs::symlink_metadata(kits.join(kit.folder)).is_err()).map(|kit| (kit.folder.to_string(), kit.name.to_string())).collect()
 }
 
 /// Puts a kit that comes with the program among the user's kits and returns its choice
 /// (`kits/todo`).
 ///
 /// What is there already is never written over: the person may have changed it. The files
-/// are written into a folder beside the kits folder first and moved in with one step, so a
-/// kit that is half written is never listed, and never started.
+/// are written into a folder with a dot in front of its name first and moved into place with
+/// one step, so a kit that is half written is never listed, and never started. That folder
+/// is made inside the kits folder: the kits folder may be a link to another disk, and a
+/// folder cannot be moved from one disk to another in one step.
 pub fn add_built_in_kit(user_dir: &Path, folder: &str) -> Result<String, String> {
     let kit = BUILT_IN_KITS.iter().find(|kit| kit.folder == folder).ok_or_else(|| format!("No kit named {folder} comes with Lean"))?;
     let kits = user_dir.join("kits");
@@ -158,10 +157,10 @@ pub fn add_built_in_kit(user_dir: &Path, folder: &str) -> Result<String, String>
     if std::fs::symlink_metadata(&target).is_ok() {
         return Err(format!("There is a kit at {} already; it was left as it is", target.display()));
     }
-    let staging = user_dir.join(format!(".adding-kit-{}-{}", kit.folder, std::process::id()));
+    let staging = kits.join(format!(".adding-{}-{}", kit.folder, std::process::id()));
     let written = (|| -> std::io::Result<()> {
-        let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&kits)?;
+        let _ = std::fs::remove_dir_all(&staging);
         for (path, text) in kit.files {
             let file = staging.join(path);
             if let Some(parent) = file.parent() {
@@ -259,13 +258,14 @@ mod tests {
     }
 
     /// Every file under `dir`, as paths from it with `/` between the parts. What the tools
-    /// leave lying around on a developer's disk is not part of a kit.
+    /// leave lying around on a developer's disk is not part of a kit: Python's cache, and
+    /// everything whose name begins with a dot.
     fn files_in(dir: &Path, from: &Path, found: &mut Vec<String>) {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).collect();
         entries.sort();
         for path in entries {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if name == "__pycache__" || name == ".DS_Store" {
+            if name == "__pycache__" || name.starts_with('.') {
                 continue;
             }
             if path.is_dir() {
@@ -293,8 +293,11 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(folder.join(path)).unwrap(), *text, "{}/{path}", kit.folder);
             }
             assert!(is_choice(&format!("kits/{}", kit.folder)), "{}", kit.folder);
+            // The name written beside the files is the name the kit gives itself.
+            let kit_json: Value = serde_json::from_str(kit.files.iter().find(|(path, _)| *path == "kit.json").unwrap().1).unwrap();
+            assert_eq!(kit_json["name"].as_str(), Some(kit.name), "{}", kit.folder);
         }
-        assert_eq!(BUILT_IN_KITS.iter().map(|kit| kit.name()).collect::<Vec<_>>(), ["To do", "Database explorer", "API tester", "Music by code", "Notion"]);
+        assert_eq!(BUILT_IN_KITS.iter().map(|kit| kit.name).collect::<Vec<_>>(), ["To do", "Database explorer", "API tester", "Music by code", "Notion"]);
     }
 
     #[test]
@@ -320,10 +323,39 @@ mod tests {
         assert_eq!(found.iter().map(|kit| (kit.name.as_str(), kit.choice())).collect::<Vec<_>>(), [("Database explorer", "kits/database".to_string())]);
         assert!(problems.is_empty());
         assert!(crate::what_runs(&dir.join("kits/database")).iter().any(|line| line.contains("python3 -u db.py")), "{:?}", crate::what_runs(&dir.join("kits/database")));
-        // It is not offered again, and nothing is left beside the kits folder.
+        // It is not offered again, and the folder it was put together in is gone.
         assert!(!kits_to_add(Some(&dir)).iter().any(|(folder, _)| folder == "database"));
-        let beside: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(beside, ["kits"]);
+        let names = |dir: &Path| -> Vec<String> { std::fs::read_dir(dir).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect() };
+        assert_eq!(names(&dir), ["kits"]);
+        assert_eq!(names(&dir.join("kits")), ["database"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_kit_is_put_together_inside_the_kits_folder_and_not_listed_meanwhile() {
+        // The kits folder is a link to a folder elsewhere (in real life: on another disk,
+        // from where nothing can be moved in with one step). The kit must be put together
+        // on the far side of the link, and nothing may be left on the near side.
+        let dir = scratch("linked");
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("home/kits")).unwrap();
+            assert_eq!(add_built_in_kit(&dir.join("home"), "todo"), Ok("kits/todo".to_string()));
+            assert!(dir.join("elsewhere/todo/plugins/todo/todo.py").is_file());
+            let near: Vec<String> = std::fs::read_dir(dir.join("home")).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+            assert_eq!(near, ["kits"]);
+        }
+        // A kit that is still being put together (or was left half done by a crash) has a
+        // dot in front of its folder's name. It is not a kit yet: not listed, not offered.
+        let half = dir.join("elsewhere/.adding-music-1");
+        std::fs::create_dir_all(&half).unwrap();
+        std::fs::write(half.join("kit.json"), r#"{ "name": "Half" }"#).unwrap();
+        std::fs::write(half.join(KIT_TEMPLATE), r#"{ "name": "x", "layout": { "tabs": ["todo"] } }"#).unwrap();
+        let (found, problems) = kits(Some(&dir.join("elsewhere")));
+        assert!(found.iter().all(|kit| kit.name != "Half"), "{found:?}");
+        assert!(problems.is_empty(), "{problems:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -352,7 +384,7 @@ mod tests {
         // Neither is offered in the menu, and no half-written folder is left behind.
         let offered: Vec<String> = kits_to_add(Some(&dir)).into_iter().map(|(folder, _)| folder).collect();
         assert_eq!(offered, ["database", "api-tester"]);
-        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().starts_with(".adding-kit")));
+        assert!(std::fs::read_dir(dir.join("kits")).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().starts_with('.')));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
