@@ -94,8 +94,20 @@ first try. It says that it could not check the app for harmful software.
 2. Open System Settings, Privacy & Security, and scroll down to Security.
 3. Next to "Lean was blocked", choose Open Anyway and confirm.
 
-This is needed once. If you would rather not trust a download, build it yourself: it is the
-same program.
+This is needed once. The button is only there for about an hour after the failed try; if it
+is missing, try to open Lean again.
+
+If you prefer a terminal, one line does the same:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Lean.app
+```
+
+It takes off the mark macOS puts on everything that was downloaded, and with it macOS's
+check of this one app. Nothing else on your Mac changes.
+
+If you would rather not trust a download at all, build it yourself: it is the same program,
+and macOS asks nothing about a program built on your own Mac.
 
 ### Build it yourself
 
