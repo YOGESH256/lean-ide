@@ -53,6 +53,8 @@ impl Spot {
 struct Question {
     id: u64,
     spot: Spot,
+    /// It was asked because a sign was typed.
+    after_sign: bool,
     /// The person asked with a key, and is told when there is nothing.
     by_hand: bool,
 }
@@ -106,13 +108,19 @@ impl Suggesting {
     /// asked now, or None when it should not. `wanted_sign`: the helper wants to be asked
     /// after what was typed.
     pub fn typed(&self, letters: &str, wanted_sign: bool, buffer: &Buffer, cursor: Pos) -> Option<Why> {
-        let word = motion::word_start(buffer, cursor);
         if wanted_sign {
             // The dot of a number ("3.") is not the dot before a name.
             let sign_at = Pos::new(cursor.line, cursor.col.saturating_sub(letters.len()));
             let before = motion::word_start(buffer, sign_at);
             return (!starts_with_digit(buffer, before)).then(|| Why::Sign(letters.to_string()));
         }
+        self.why_for_word(buffer, cursor)
+    }
+
+    /// Why the helper should be asked about the word at the cursor, or None when there is no
+    /// word, or when what is known already, or asked already, is enough.
+    fn why_for_word(&self, buffer: &Buffer, cursor: Pos) -> Option<Why> {
+        let word = motion::word_start(buffer, cursor);
         // Only a word is suggested for, and a number is none.
         if word == cursor || starts_with_digit(buffer, word) || self.closed == Some(word) {
             return None;
@@ -123,6 +131,9 @@ impl Suggesting {
         }
         match &self.list {
             None => Some(Why::Asked),
+            // Nothing that was said after the sign fits. About a word the helper can have more
+            // to say than about a sign, so it is asked once more, now about the word.
+            Some(list) if list.after_sign && list.is_empty() => Some(Why::Asked),
             Some(list) => list.incomplete.then_some(Why::MoreLetters),
         }
     }
@@ -132,9 +143,10 @@ impl Suggesting {
         self.closed = None;
     }
 
-    /// The helper was asked about `spot`; the answer will have the number `id`.
-    pub fn asked(&mut self, id: u64, spot: Spot, by_hand: bool) {
-        self.question = Some(Question { id, spot, by_hand });
+    /// The helper was asked about `spot`, for the reason `why`; the answer will have the
+    /// number `id`.
+    pub fn asked(&mut self, id: u64, spot: Spot, why: &Why, by_hand: bool) {
+        self.question = Some(Question { id, spot, after_sign: matches!(why, Why::Sign(_)), by_hand });
     }
 
     /// Whether the answer with this number is waited for here.
@@ -142,14 +154,14 @@ impl Suggesting {
         self.question.as_ref().is_some_and(|question| question.id == id)
     }
 
-    /// An answer came. When more was typed since the question, and the helper had more to say
-    /// than it did, `more_to_ask` is true afterwards.
+    /// An answer came. Afterwards `more_to_ask` says whether to ask again, because more was
+    /// typed since the question.
     pub fn answer(&mut self, id: u64, found: Suggestions, buffer: &Buffer, cursor: Pos) -> Answered {
         let Some(question) = self.question.take_if(|question| question.id == id) else { return Answered::Dropped };
         if !question.spot.still_fits(buffer, cursor) {
             return Answered::Dropped;
         }
-        let mut list = List::new(question.spot, found, buffer, cursor);
+        let mut list = List::new(question.spot, question.after_sign, found, buffer, cursor);
         if let Some(old) = &self.list {
             list.keep_mark_of(old);
         }
@@ -158,10 +170,11 @@ impl Suggesting {
         if empty { Answered::Nothing { by_hand: question.by_hand } } else { Answered::Taken }
     }
 
-    /// Whether the helper should be asked once more: its answer was about fewer letters than
-    /// stand there now, and it was not complete.
-    pub fn more_to_ask(&self, cursor: Pos) -> bool {
-        self.question.is_none() && self.list.as_ref().is_some_and(|list| list.incomplete && list.spot.cursor != cursor)
+    /// Why the helper should be asked once more after its answer, if it should: the answer was
+    /// about fewer letters than stand there now, and is not enough for them.
+    pub fn more_to_ask(&self, buffer: &Buffer, cursor: Pos) -> Option<Why> {
+        let more_letters = self.list.as_ref().is_some_and(|list| list.spot.cursor != cursor);
+        more_letters.then(|| self.why_for_word(buffer, cursor)).flatten()
     }
 
     /// Escape: the list goes away and stays away for the word at the cursor.

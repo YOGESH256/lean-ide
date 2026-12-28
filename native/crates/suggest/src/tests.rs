@@ -21,7 +21,7 @@ fn text(marked: &str) -> (Buffer, Pos) {
 fn answered(marked: &str, found: Suggestions) -> Suggesting {
     let (buffer, cursor) = text(marked);
     let mut suggesting = Suggesting::default();
-    suggesting.asked(7, Spot::at(&buffer, cursor), false);
+    suggesting.asked(7, Spot::at(&buffer, cursor), &Why::Asked, false);
     suggesting.answer(7, found, &buffer, cursor);
     suggesting
 }
@@ -36,7 +36,7 @@ fn shown(suggesting: &Suggesting) -> Vec<String> {
 fn after_taking(suggesting: &Suggesting, marked: &str) -> String {
     let (mut buffer, cursor) = text(marked);
     let change = suggesting.shown().unwrap().taken(&buffer, cursor).unwrap();
-    buffer.replace(change.range, &change.text);
+    change.make(&mut buffer);
     buffer.insert(change.cursor, "|");
     buffer.text()
 }
@@ -70,7 +70,7 @@ fn it_is_not_asked_again_for_the_same_word_unless_it_had_more_to_say() {
     // While a question is open its answer is waited for.
     let (buffer, cursor) = text("p|");
     let mut waiting = Suggesting::default();
-    waiting.asked(1, Spot::at(&buffer, cursor), false);
+    waiting.asked(1, Spot::at(&buffer, cursor), &Why::Asked, false);
     assert_eq!(why(&waiting, "r", "pr|"), None);
 }
 
@@ -107,7 +107,7 @@ fn a_list_for_a_word_ends_with_its_last_letter() {
 fn an_answer_counts_only_for_its_question_and_its_word() {
     let (buffer, cursor) = text("a = t|");
     let mut suggesting = Suggesting::default();
-    suggesting.asked(7, Spot::at(&buffer, cursor), true);
+    suggesting.asked(7, Spot::at(&buffer, cursor), &Why::Asked, true);
     assert!(suggesting.waits_for(7) && !suggesting.waits_for(6));
     assert_eq!(suggesting.answer(6, found(&["total"], false), &buffer, cursor), Answered::Dropped);
     // The same word, longer by now: the answer is narrowed to it.
@@ -115,11 +115,11 @@ fn an_answer_counts_only_for_its_question_and_its_word() {
     assert_eq!(suggesting.answer(7, found(&["total", "tax"], false), &longer, later), Answered::Taken);
     assert_eq!(shown(&suggesting), ["[total]"]);
     // The cursor is on another line when the answer comes.
-    suggesting.asked(8, Spot::at(&buffer, cursor), false);
+    suggesting.asked(8, Spot::at(&buffer, cursor), &Why::Asked, false);
     let (other, elsewhere) = text("a = t\nt|");
     assert_eq!(suggesting.answer(8, found(&["total"], false), &other, elsewhere), Answered::Dropped);
     // The list was closed while the answer was on its way.
-    suggesting.asked(9, Spot::at(&buffer, cursor), false);
+    suggesting.asked(9, Spot::at(&buffer, cursor), &Why::Asked, false);
     suggesting.close();
     assert_eq!(suggesting.answer(9, found(&["total"], false), &buffer, cursor), Answered::Dropped);
 }
@@ -129,7 +129,7 @@ fn who_asked_by_hand_is_told_that_there_is_nothing() {
     let (buffer, cursor) = text("zz|");
     let mut suggesting = Suggesting::default();
     for by_hand in [true, false] {
-        suggesting.asked(1, Spot::at(&buffer, cursor), by_hand);
+        suggesting.asked(1, Spot::at(&buffer, cursor), &Why::Asked, by_hand);
         assert_eq!(suggesting.answer(1, found(&["total"], false), &buffer, cursor), Answered::Nothing { by_hand });
     }
 }
@@ -139,15 +139,15 @@ fn an_incomplete_answer_about_fewer_letters_is_asked_for_again() {
     let (asked_at, then) = text("p|");
     let (buffer, cursor) = text("pri|");
     let mut suggesting = Suggesting::default();
-    suggesting.asked(1, Spot::at(&asked_at, then), false);
+    suggesting.asked(1, Spot::at(&asked_at, then), &Why::Asked, false);
     // An error counts as an incomplete answer with nothing in it.
     suggesting.answer(1, found(&[], true), &buffer, cursor);
-    assert!(suggesting.more_to_ask(cursor));
-    suggesting.asked(2, Spot::at(&buffer, cursor), false);
-    assert!(!suggesting.more_to_ask(cursor));
+    assert_eq!(suggesting.more_to_ask(&buffer, cursor), Some(Why::MoreLetters));
+    suggesting.asked(2, Spot::at(&buffer, cursor), &Why::Asked, false);
+    assert_eq!(suggesting.more_to_ask(&buffer, cursor), None);
     // The same letters give the same answer: that ends it.
     suggesting.answer(2, found(&["print"], true), &buffer, cursor);
-    assert!(!suggesting.more_to_ask(cursor));
+    assert_eq!(suggesting.more_to_ask(&buffer, cursor), None);
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn a_mark_that_was_moved_stays_when_a_newer_answer_comes() {
     let mut suggesting = answered("x.|", found(&["a", "b"], true));
     suggesting.shown_mut().unwrap().step(1);
     let (buffer, cursor) = text("x.|");
-    suggesting.asked(9, Spot::at(&buffer, cursor), false);
+    suggesting.asked(9, Spot::at(&buffer, cursor), &Why::Asked, false);
     suggesting.answer(9, found(&["a", "aa", "b"], true), &buffer, cursor);
     assert_eq!(shown(&suggesting), ["a", "aa", "[b]"]);
 }
@@ -267,19 +267,59 @@ fn an_import_line_comes_along_and_one_undo_takes_back_both() {
     assert_eq!(after_taking(&suggesting, before), "import os\nfrom typing import OrderedDict\nx = 1\ny = OrderedDict|");
     let (mut buffer, cursor) = text(before);
     let change = suggesting.shown().unwrap().taken(&buffer, cursor).unwrap();
-    buffer.replace(change.range, &change.text);
+    change.make(&mut buffer);
     assert_eq!(buffer.undo(), Some(cursor));
     assert_eq!(buffer.text(), "import os\nx = 1\ny = Ordered");
 }
 
-#[test]
-fn a_change_elsewhere_that_does_not_fit_is_left_out() {
-    let change = |start, end| TextChange { start, end, text: "!".into() };
+/// The answer with one suggestion, "total", and these changes elsewhere. Each is a start, an
+/// end and a text.
+fn total_with(also: &[(lsp::Place, lsp::Place, &str)]) -> Suggestions {
     let mut item = named("total");
-    // Overlapping the one before it, behind the word, and past the end of the text.
-    item.also = vec![change((0, 0), (0, 2)), change((0, 1), (0, 3)), change((2, 0), (2, 0)), change((9, 0), (9, 0))];
-    let suggesting = answered("abcd\nto|\nend", Suggestions { items: vec![item], incomplete: false });
-    assert_eq!(after_taking(&suggesting, "abcd\nto|\nend"), "!cd\ntotal|\nend");
+    item.also = also.iter().map(|(start, end, text)| TextChange { start: *start, end: *end, text: text.to_string() }).collect();
+    Suggestions { items: vec![item], incomplete: false }
+}
+
+/// What is left out when the marked suggestion is taken.
+fn left_out(suggesting: &Suggesting, marked: &str) -> bool {
+    let (buffer, cursor) = text(marked);
+    suggesting.shown().unwrap().taken(&buffer, cursor).unwrap().left_out
+}
+
+#[test]
+fn an_import_below_the_cursor_comes_along_too() {
+    let before = "x = to|\nimport os\n\nend";
+    let suggesting = answered(before, total_with(&[((2, 0), (2, 0), "import total\n")]));
+    assert_eq!(after_taking(&suggesting, before), "x = total|\nimport os\nimport total\n\nend");
+    assert!(!left_out(&suggesting, before));
+    // One Undo takes back both, with the cursor at the word and not at the import.
+    let (mut buffer, cursor) = text(before);
+    suggesting.shown().unwrap().taken(&buffer, cursor).unwrap().make(&mut buffer);
+    assert_eq!(buffer.undo(), Some(cursor));
+    assert_eq!(buffer.text(), "x = to\nimport os\n\nend");
+}
+
+#[test]
+fn changes_on_both_sides_of_the_word_are_all_made() {
+    // The comma behind the word was one letter further left when the helper named its place.
+    let also = [((3, 0), (3, 3), "END"), ((0, 0), (0, 0), "top\n"), ((2, 0), (2, 0), "two\nlines\n"), ((1, 1), (1, 2), ";")];
+    let suggesting = answered("a\nt|,\nb\nend", total_with(&also));
+    assert_eq!(after_taking(&suggesting, "a\nto|,\nb\nend"), "top\na\ntotal|;\ntwo\nlines\nb\nEND");
+    // Past the end of the text means its end.
+    let suggesting = answered("to|\nend", total_with(&[((9, 0), (9, 0), "!")]));
+    assert_eq!(after_taking(&suggesting, "to|\nend"), "total|\nend!");
+}
+
+#[test]
+fn a_change_that_overlaps_is_left_out_and_that_is_said() {
+    // Another change, or the word itself: what does fit is made all the same.
+    let before = "abcd\nto|\nend";
+    let suggesting = answered(before, total_with(&[((0, 0), (0, 2), "!"), ((0, 1), (0, 3), "?")]));
+    assert_eq!(after_taking(&suggesting, before), "!cd\ntotal|\nend");
+    assert!(left_out(&suggesting, before));
+    let suggesting = answered(before, total_with(&[((0, 4), (1, 1), "?"), ((2, 0), (2, 0), "import\n")]));
+    assert_eq!(after_taking(&suggesting, before), "abcd\ntotal|\nimport\nend");
+    assert!(left_out(&suggesting, before));
 }
 
 #[test]
@@ -289,4 +329,46 @@ fn a_word_that_is_there_in_full_changes_nothing() {
     assert!(suggesting.shown().unwrap().taken(&buffer, cursor).unwrap().changes_nothing(&buffer));
     let (buffer, cursor) = text("tot|");
     assert!(!answered("tot|", found(&["total"], false)).shown().unwrap().taken(&buffer, cursor).unwrap().changes_nothing(&buffer));
+}
+
+#[test]
+fn a_word_right_after_a_sign_is_asked_about_when_the_sign_gave_nothing() {
+    // The helper wants to be asked after a space, and has nothing to say there.
+    let (sign_text, sign_at) = text("x = |");
+    let mut suggesting = Suggesting::default();
+    suggesting.asked(1, Spot::at(&sign_text, sign_at), &Why::Sign(" ".into()), false);
+    suggesting.answer(1, found(&[], false), &sign_text, sign_at);
+    let (buffer, cursor) = text("x = f|");
+    suggesting.follow(&buffer, cursor);
+    assert_eq!(why(&suggesting, "f", "x = f|"), Some(Why::Asked));
+    // The answer about the word counts for the whole word, also when it is empty.
+    suggesting.asked(2, Spot::at(&buffer, cursor), &Why::Asked, false);
+    suggesting.answer(2, found(&[], false), &buffer, cursor);
+    let (longer, later) = text("x = fo|");
+    suggesting.follow(&longer, later);
+    assert_eq!(why(&suggesting, "o", "x = fo|"), None);
+}
+
+#[test]
+fn the_same_holds_when_the_letter_came_before_the_answer_about_the_sign() {
+    let (sign_text, sign_at) = text("x = |");
+    for (typed, again) in [("x = f|", Some(Why::Asked)), ("x = 1|", None), ("x = |", None)] {
+        let mut suggesting = Suggesting::default();
+        suggesting.asked(1, Spot::at(&sign_text, sign_at), &Why::Sign(" ".into()), false);
+        let (buffer, cursor) = text(typed);
+        suggesting.follow(&buffer, cursor);
+        suggesting.answer(1, found(&[], false), &buffer, cursor);
+        assert_eq!(suggesting.more_to_ask(&buffer, cursor), again, "{typed}");
+    }
+}
+
+#[test]
+fn names_that_came_after_a_sign_are_enough_while_one_of_them_fits() {
+    let (sign_text, sign_at) = text("order.|");
+    let mut suggesting = Suggesting::default();
+    suggesting.asked(1, Spot::at(&sign_text, sign_at), &Why::Sign(".".into()), false);
+    suggesting.answer(1, found(&["total"], false), &sign_text, sign_at);
+    let (buffer, cursor) = text("order.t|");
+    suggesting.follow(&buffer, cursor);
+    assert_eq!(why(&suggesting, "t", "order.t|"), None);
 }

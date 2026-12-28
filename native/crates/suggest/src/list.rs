@@ -13,6 +13,9 @@ pub const MOST_ROWS: usize = 10;
 pub struct List {
     /// The place they are for.
     pub(crate) spot: Spot,
+    /// They are what the helper said after a sign was typed, before the first letter of the
+    /// word. For a word it may have other names.
+    pub(crate) after_sign: bool,
     items: Vec<Suggestion>,
     /// The helper has more: it wants to be asked again when the word grows.
     pub(crate) incomplete: bool,
@@ -37,8 +40,8 @@ pub struct Row<'a> {
 }
 
 impl List {
-    pub(crate) fn new(spot: Spot, found: Suggestions, buffer: &Buffer, cursor: Pos) -> Self {
-        let mut list = Self { spot, items: found.items, incomplete: found.incomplete, fitting: Vec::new(), marked: 0, top: 0, moved: false };
+    pub(crate) fn new(spot: Spot, after_sign: bool, found: Suggestions, buffer: &Buffer, cursor: Pos) -> Self {
+        let mut list = Self { spot, after_sign, items: found.items, incomplete: found.incomplete, fitting: Vec::new(), marked: 0, top: 0, moved: false };
         list.narrow(buffer, cursor);
         list
     }

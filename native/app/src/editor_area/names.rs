@@ -58,7 +58,7 @@ impl EditorArea {
         let spot = editor.read(cx).suggestion_spot();
         let asked = self.ask_helper(editor, cx, |language, path| language.ask_suggestions(path, spot.place(), why));
         match asked {
-            Asked::Question(id) => editor.update(cx, |editor, _| editor.suggestions_asked(id, spot, by_hand)),
+            Asked::Question(id) => editor.update(cx, |editor, _| editor.suggestions_asked(id, spot, why, by_hand)),
             Asked::NotYet if by_hand => self.show(HELPER_STARTS, false, cx),
             Asked::NoHelper if by_hand => self.show(NO_HELPER, false, cx),
             Asked::NotYet | Asked::NoHelper => {}
@@ -70,9 +70,9 @@ impl EditorArea {
         let waiting = self.tabs.iter().map(|tab| &tab.editor).find(|editor| editor.read(cx).waits_for_suggestions(id));
         let Some(editor) = waiting.cloned() else { return };
         let answered = editor.update(cx, |editor, cx| editor.take_suggestions(id, found, cx));
-        // More was typed while the helper was thinking, and it had not said everything.
-        if editor.read(cx).more_suggestions_to_ask() {
-            self.ask_for_suggestions(&editor, &lsp::Why::MoreLetters, false, cx);
+        // More was typed while the helper was thinking, and what it said is not enough for that.
+        if let Some(why) = editor.read(cx).more_suggestions_to_ask() {
+            self.ask_for_suggestions(&editor, &why, false, cx);
         } else if answered == (Answered::Nothing { by_hand: true }) {
             self.show("No suggestions here", false, cx);
         }
