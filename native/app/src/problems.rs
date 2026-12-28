@@ -46,7 +46,7 @@ impl ProblemsArea {
                 let language = language.read(cx);
                 self.problems.retain(|path| language.has_helper(path));
             }
-            LanguageEvent::Outline { .. } | LanguageEvent::Help { .. } => return,
+            LanguageEvent::Outline { .. } | LanguageEvent::Help { .. } | LanguageEvent::Suggestions { .. } | LanguageEvent::Definition { .. } => return,
         }
         if std::mem::replace(&mut self.remaking, true) {
             return;

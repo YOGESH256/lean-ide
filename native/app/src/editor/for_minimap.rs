@@ -124,6 +124,7 @@ impl EditorView {
     /// Scrolls so that a place in the text (counted in lines: 10.5 is the middle of the line
     /// with ten above it) is in the middle of the view. The cursor stays where it is.
     pub fn scroll_to_middle(&mut self, place: f32, cx: &mut Context<Self>) {
+        self.scrolled_away(cx);
         self.scroll_y = middle_scroll(place, Self::line_h(cx), self.viewport_h());
         self.clamp_scroll(cx);
         cx.notify();

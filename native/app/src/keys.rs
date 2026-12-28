@@ -7,7 +7,7 @@
 use crate::editor::EditorView;
 use crate::find::{Find, FindNext, FindPrevious, Replace};
 use crate::search::FindInFiles;
-use crate::{CloseTab, NewFile, NextTab, OpenFile, OpenFolder, PrevTab, Quit, Run, Save, Stop};
+use crate::{CloseTab, GoBack, GoToDefinition, NewFile, NextTab, OpenFile, OpenFolder, PrevTab, Quit, Run, Save, Stop};
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate};
 use std::rc::Rc;
 
@@ -44,6 +44,10 @@ pub fn bind(template_keys: &[(String, String)], cx: &mut App) -> Vec<String> {
         KeyBinding::new("cmd-{", PrevTab, None),
         KeyBinding::new("cmd-shift-[", PrevTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        // Only while the keyboard is in the text: a program in the Terminal block may want
+        // these two for itself.
+        KeyBinding::new("f12", GoToDefinition, Some("Editor")),
+        KeyBinding::new("ctrl--", GoBack, Some("Editor")),
     ]);
     EditorView::bind_keys(cx);
 
@@ -80,6 +84,8 @@ fn action_for(command: &str) -> Box<dyn Action> {
         "find_next" => Box::new(FindNext),
         "find_previous" => Box::new(FindPrevious),
         "find_in_files" => Box::new(FindInFiles),
+        "go_to_definition" => Box::new(GoToDefinition),
+        "go_back" => Box::new(GoBack),
         "stop" => Box::new(Stop),
         "quit" => Box::new(Quit),
         "run" => Box::new(Run),
