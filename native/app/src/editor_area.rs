@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 mod for_blocks;
 #[allow(unused_imports)]
 pub use for_blocks::{FrontFile, OpenTab};
+// Suggestions while typing, and jumping to where a name is defined (see there).
+mod names;
 
 /// One open file: its editor and the last text version the language server was told about.
 pub struct Tab {
@@ -54,6 +56,8 @@ pub struct EditorArea {
     disk_looks: u8,
     /// The find bar: what is looked for in the file in front (see `find.rs`).
     pub(crate) find: FindBar,
+    /// What is needed for jumping to a definition and back (see `names.rs`).
+    names: names::Names,
     /// Holds the keyboard when no tab is open.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -94,8 +98,14 @@ impl EditorArea {
             let packs = cx.try_global::<PackStore>().map(|store| store.0.clone()).unwrap_or_default();
             let lang = cx.new(|cx| Language::new(root.clone(), packs, cx));
             subscriptions.push(cx.subscribe(&lang, |area, _, event: &LanguageEvent, cx| {
-                // The answers to questions are for the block that asked.
-                let LanguageEvent::Diagnostics { path, items } = event else { return };
+                let (path, items) = match event {
+                    LanguageEvent::Diagnostics { path, items } => (path, items),
+                    LanguageEvent::Suggestions { id, found } => return area.suggestions_came(*id, found.clone(), cx),
+                    LanguageEvent::Definition { id, targets } => return area.definition_came(*id, targets.clone(), cx),
+                    LanguageEvent::Stopped => return area.helper_stopped(cx),
+                    // The other answers are for the blocks that asked.
+                    LanguageEvent::Outline { .. } | LanguageEvent::Help { .. } => return,
+                };
                 if let Some(tab) = area.tabs.iter().find(|t| t.editor.read(cx).path.as_deref() == Some(path)) {
                     tab.editor.update(cx, |e, cx| {
                         let diagnostics = to_editor_diagnostics(&e.buffer, items);
@@ -104,10 +114,12 @@ impl EditorArea {
                 }
                 cx.notify();
             }));
+            // A helper is there now, or gone: that decides whether names can be clicked.
+            subscriptions.push(cx.observe(&lang, |_, _, cx| cx.notify()));
             language = Some(lang);
         }
         let find = FindBar::new(cx);
-        Self { root, language, tabs: Vec::new(), active: 0, message: None, close_armed: None, run_waits: None, disk_looks: 0, find, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        Self { root, language, tabs: Vec::new(), active: 0, message: None, close_armed: None, run_waits: None, disk_looks: 0, find, names: Default::default(), focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
     /// The language servers of the open files, for the blocks that ask them something. None
@@ -208,15 +220,14 @@ impl EditorArea {
             Command::Language(name) => self.use_language(&name, cx),
             Command::Pack(name) => self.run_pack_command(&name, window, cx),
             Command::OpenPath(path, line) => {
-                self.open_path(path.clone(), window, cx);
                 // The file is in front now, if it could be opened: go to the line asked for.
-                let path = canonical(&path);
-                if let (Some(line), Some(editor)) = (line, self.active_editor().cloned())
-                    && editor.read(cx).path.as_deref() == Some(path.as_path())
-                {
+                if let (Some(editor), Some(line)) = (self.open_in_front(&path, window, cx), line) {
                     editor.update(cx, |editor, cx| editor.go_to_line(line, cx));
                 }
             }
+            Command::OpenPlace(path, place) => self.open_place(&path, place, window, cx),
+            Command::GoToDefinition => self.go_to_definition(cx),
+            Command::GoBack => self.go_back(window, cx),
             Command::ProgramEnded => {
                 self.after_command(window, cx);
                 self.look_for_helpers_again(cx);
@@ -383,6 +394,13 @@ impl EditorArea {
 
     /// Text or cursor changed in one editor: pass real text changes on to the language server.
     fn on_editor_event(&mut self, editor: Entity<EditorView>, event: &EditorEvent, cx: &mut Context<Self>) {
+        match event {
+            EditorEvent::Typed(letters) => return self.letters_typed(&editor, letters, cx),
+            EditorEvent::WantsSuggestions => return self.ask_for_suggestions(&editor, &lsp::Why::Asked, true, cx),
+            EditorEvent::WantsDefinition => return self.go_to_definition(cx),
+            EditorEvent::LeftOut(name) => return self.show(format!("{name} was put in, but a change that belongs to it (an import, say) could not be made: please add it by hand"), true, cx),
+            EditorEvent::Changed | EditorEvent::Reloaded => {}
+        }
         let id = editor.entity_id();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.editor.entity_id() == id) else { return };
         let e = editor.read(cx);
@@ -408,6 +426,7 @@ impl EditorArea {
         let Some(tab) = self.tabs.get(ix) else { return };
         self.active = ix;
         let editor = tab.editor.clone();
+        self.close_all_suggestions(cx);
         // The find bar looks into the file in front, and only into that one.
         self.sync_find(cx);
         window.focus(&editor.focus_handle(cx), cx);
@@ -645,6 +664,7 @@ impl Focusable for EditorArea {
 
 impl Render for EditorArea {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tell_can_jump(cx);
         // The find bar is shown over a file only. What it says about the places found is
         // worked out first, because asking may search the text.
         let find_label = (self.find.is_open() && self.active_editor().is_some()).then(|| self.find_label(cx));

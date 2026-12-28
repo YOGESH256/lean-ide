@@ -274,3 +274,27 @@ fn line_and_doc_ends() {
     assert_eq!(doc_start(&buf, p(1, 3)), p(0, 0));
     assert_eq!(doc_end(&buf, p(0, 0)), p(1, 6));
 }
+
+#[test]
+fn the_word_being_typed_begins_after_the_last_sign() {
+    let buf = Buffer::new("order.sub_1(नमस्ते");
+    assert_eq!(word_start(&buf, p(0, 9)), p(0, 6));
+    assert_eq!(word_start(&buf, p(0, 6)), p(0, 6));
+    assert_eq!(word_start(&buf, p(0, 3)), p(0, 0));
+    assert_eq!(word_start(&buf, p(0, 99)), p(0, 12));
+    assert_eq!(word_start(&Buffer::new(""), p(0, 0)), p(0, 0));
+}
+
+#[test]
+fn a_name_is_found_from_inside_it_and_from_both_its_ends() {
+    let buf = Buffer::new("a = order.total + 42  ");
+    for col in 4..=9 {
+        assert_eq!(name_at(&buf, p(0, col)), Some(p(0, 4)..p(0, 9)), "{col}");
+    }
+    assert_eq!(name_at(&buf, p(0, 10)), Some(p(0, 10)..p(0, 15)));
+    // On a sign, on a number, between spaces, in an empty line: no name.
+    for col in [2, 19, 22] {
+        assert_eq!(name_at(&buf, p(0, col)), None, "{col}");
+    }
+    assert_eq!(name_at(&Buffer::new(""), p(0, 0)), None);
+}

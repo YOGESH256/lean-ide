@@ -25,6 +25,7 @@
 //!   { "type": "print(order)\n", "every": 0.05 },
 //!   { "key": "cmd-f" },
 //!   { "click": [120, 48] },
+//!   { "click": [410, 220], "hold": "cmd" },
 //!   { "drag": [240, 300, 340, 300], "in": 0.8 },
 //!   { "scroll": [600, 300], "by": [0, -400], "in": 0.6 },
 //!   { "move": [600, 300], "in": 0.5 },
@@ -32,6 +33,8 @@
 //!   { "quit": true }
 //! ]
 //! ```
+//!
+//! A click or a move can have keys held down with it: `"hold": "cmd"`, or `"cmd-shift"`.
 //!
 //! Places are in pixels from the window's top left corner. Times are in seconds.
 
@@ -70,10 +73,10 @@ pub enum Step {
     Type { text: String, every: f32 },
     /// Press keys, one after the other: "cmd-f", "escape", "down".
     Keys { keys: Vec<String>, every: f32 },
-    /// Glide the pointer to a place, taking so many seconds.
-    Move { to: (f32, f32), within: f32 },
-    /// Glide to a place and click there (twice, for `count` 2).
-    Click { at: (f32, f32), within: f32, count: usize },
+    /// Glide the pointer to a place, taking so many seconds, with these keys held down.
+    Move { to: (f32, f32), within: f32, held: Modifiers },
+    /// Glide to a place and click there (twice, for `count` 2), with these keys held down.
+    Click { at: (f32, f32), within: f32, count: usize, held: Modifiers },
     /// Glide to a place, press, glide to another with the button held, let go.
     Drag { from: (f32, f32), to: (f32, f32), within: f32 },
     /// Turn the wheel at a place by so many pixels, spread over so many seconds.
@@ -109,6 +112,12 @@ fn step_from(step: &Value) -> Result<Step, String> {
         Some(_) => number(name).filter(|n| (0.0..=600.0).contains(n)).ok_or(format!("\"{name}\" must be a number of seconds from 0 to 600")),
     };
     let place = |name: &str| numbers(name, 2).map(|at| (at[0], at[1])).ok_or(format!("\"{name}\" must be a place: [x, y]"));
+
+    // The keys held down with a click or a move: none unless the step says so.
+    let hold = || match fields.get("hold") {
+        None => Ok(Modifiers::default()),
+        Some(_) => text("hold").as_deref().and_then(held_keys).ok_or("\"hold\" must be keys that are held down, like \"cmd\" or \"cmd-shift\""),
+    };
 
     if fields.contains_key("wait") {
         return Ok(Step::Wait(seconds("wait", 0.0)?));
@@ -150,14 +159,14 @@ fn step_from(step: &Value) -> Result<Step, String> {
         return Ok(Step::Keys { keys, every: seconds("every", 0.12)? });
     }
     if fields.contains_key("move") {
-        return Ok(Step::Move { to: place("move")?, within: seconds("in", 0.5)? });
+        return Ok(Step::Move { to: place("move")?, within: seconds("in", 0.5)?, held: hold()? });
     }
     if fields.contains_key("click") {
         let count = match fields.get("count") {
             None => 1,
             Some(count) => count.as_u64().filter(|count| (1..=3).contains(count)).ok_or("\"count\" must be 1, 2 or 3")? as usize,
         };
-        return Ok(Step::Click { at: place("click")?, within: seconds("in", 0.5)?, count });
+        return Ok(Step::Click { at: place("click")?, within: seconds("in", 0.5)?, count, held: hold()? });
     }
     if fields.contains_key("drag") {
         let ends = numbers("drag", 4).ok_or("\"drag\" must be two places: [x1, y1, x2, y2]")?;
@@ -182,20 +191,33 @@ fn step_from(step: &Value) -> Result<Step, String> {
 /// A key as the toolkit wants it, from the way templates write keys: "cmd-shift-f", "escape".
 /// None when it names no key.
 pub fn keystroke(written: &str) -> Option<Keystroke> {
+    // The minus sign joins the parts and is a key itself, written last: "ctrl--".
+    let (held, key) = match written.strip_suffix("--") {
+        Some(held) => (held, "-"),
+        None => written.rsplit_once('-').unwrap_or(("", written)),
+    };
+    let is_held = ["cmd", "ctrl", "alt", "shift"].contains(&key);
+    if key.is_empty() || is_held {
+        return None;
+    }
+    let modifiers = if held.is_empty() { Modifiers::default() } else { held_keys(held)? };
+    Some(Keystroke { modifiers, key: key.to_lowercase(), key_char: None })
+}
+
+/// Keys that are held down, joined by a minus sign: "cmd", "cmd-shift". None when one of them
+/// is no such key.
+fn held_keys(written: &str) -> Option<Modifiers> {
     let mut modifiers = Modifiers::default();
-    let mut key = None;
     for part in written.split('-') {
         match part {
             "cmd" => modifiers.platform = true,
             "ctrl" => modifiers.control = true,
             "alt" => modifiers.alt = true,
             "shift" => modifiers.shift = true,
-            "" => return None,
-            name if key.is_none() => key = Some(name.to_lowercase()),
             _ => return None,
         }
     }
-    Some(Keystroke { modifiers, key: key?, key_char: None })
+    Some(modifiers)
 }
 
 /// The key that types one letter. A line end is Enter and a tab is Tab (keys, not letters),
@@ -354,30 +376,30 @@ async fn play(steps: Vec<Step>, cx: &mut AsyncWindowContext) {
                 }
                 alive
             }
-            Step::Move { to, within } => glide(to, within, false, cx).await,
-            Step::Click { at, within, count } => {
-                let mut alive = glide(at, within, false, cx).await;
+            Step::Move { to, within, held } => glide(to, within, false, held, cx).await,
+            Step::Click { at, within, count, held } => {
+                let mut alive = glide(at, within, false, held, cx).await;
                 for click in 1..=count {
                     if alive.is_err() {
                         break;
                     }
-                    alive = press(at, click, true, cx);
+                    alive = press(at, click, true, held, cx);
                     wait(0.07, cx).await;
-                    alive = alive.and(press(at, click, false, cx));
+                    alive = alive.and(press(at, click, false, held, cx));
                     wait(0.09, cx).await;
                 }
                 alive
             }
             Step::Drag { from, to, within } => {
-                let mut alive = glide(from, 0.45, false, cx).await;
-                alive = alive.and(press(from, 1, true, cx));
+                let mut alive = glide(from, 0.45, false, Modifiers::default(), cx).await;
+                alive = alive.and(press(from, 1, true, Modifiers::default(), cx));
                 wait(0.12, cx).await;
-                alive = alive.and(glide(to, within, true, cx).await);
+                alive = alive.and(glide(to, within, true, Modifiers::default(), cx).await);
                 wait(0.12, cx).await;
-                alive.and(press(to, 1, false, cx))
+                alive.and(press(to, 1, false, Modifiers::default(), cx))
             }
             Step::Scroll { at, by, within } => {
-                let mut alive = glide(at, 0.4, false, cx).await;
+                let mut alive = glide(at, 0.4, false, Modifiers::default(), cx).await;
                 let turns = ((within / GLIDE_STEP.as_secs_f32()).ceil() as usize).max(1);
                 for _ in 0..turns {
                     if alive.is_err() {
@@ -424,8 +446,8 @@ fn stage(cx: &mut AsyncWindowContext, change: impl FnOnce(&mut Stage)) -> gpui::
 }
 
 /// Moves the pointer to `to` in `within` seconds, telling the window of every place on the way
-/// (with the button held, for a drag), so that what lies under it reacts as to a real pointer.
-async fn glide(to: (f32, f32), within: f32, held: bool, cx: &mut AsyncWindowContext) -> gpui::Result<()> {
+/// (with the button held, for a drag, or with keys held), so that what lies under it reacts as to a real pointer.
+async fn glide(to: (f32, f32), within: f32, button_held: bool, modifiers: Modifiers, cx: &mut AsyncWindowContext) -> gpui::Result<()> {
     let from = cx.update(|_, cx| cx.global::<Stage>().pointer)?.unwrap_or(to);
     let moves = ((within / GLIDE_STEP.as_secs_f32()).ceil() as usize).max(1);
     for step in 1..=moves {
@@ -433,7 +455,7 @@ async fn glide(to: (f32, f32), within: f32, held: bool, cx: &mut AsyncWindowCont
         let at = (from.0 + (to.0 - from.0) * share, from.1 + (to.1 - from.1) * share);
         cx.update(|window, cx| {
             cx.global_mut::<Stage>().pointer = Some(at);
-            let event = MouseMoveEvent { position: point(px(at.0), px(at.1)), pressed_button: held.then_some(MouseButton::Left), modifiers: Modifiers::default() };
+            let event = MouseMoveEvent { position: point(px(at.0), px(at.1)), pressed_button: button_held.then_some(MouseButton::Left), modifiers };
             window.dispatch_event(PlatformInput::MouseMove(event), cx);
             window.refresh();
         })?;
@@ -444,15 +466,15 @@ async fn glide(to: (f32, f32), within: f32, held: bool, cx: &mut AsyncWindowCont
     Ok(())
 }
 
-/// Presses the button at a place, or lets it go.
-fn press(at: (f32, f32), click: usize, down: bool, cx: &mut AsyncWindowContext) -> gpui::Result<()> {
+/// Presses the button at a place, or lets it go, with these keys held down.
+fn press(at: (f32, f32), click: usize, down: bool, modifiers: Modifiers, cx: &mut AsyncWindowContext) -> gpui::Result<()> {
     cx.update(|window, cx| {
         cx.global_mut::<Stage>().pressed = down;
         let position = point(px(at.0), px(at.1));
         let event = if down {
-            PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: click, first_mouse: false })
+            PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: click, first_mouse: false })
         } else {
-            PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: click })
+            PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: click })
         };
         window.dispatch_event(event, cx);
         window.refresh();
@@ -576,7 +598,7 @@ mod tests {
         assert_eq!(steps[4], Step::Open { file: "src/orders.py".into(), line: Some(12) });
         assert_eq!(steps[6], Step::Type { text: "ab\n".into(), every: 0.05 });
         assert_eq!(steps[7], Step::Keys { keys: vec!["cmd-f".into()], every: 0.0 });
-        assert_eq!(steps[10], Step::Click { at: (120.0, 48.0), within: 0.2, count: 2 });
+        assert_eq!(steps[10], Step::Click { at: (120.0, 48.0), within: 0.2, count: 2, held: Modifiers::default() });
         assert_eq!(steps[11], Step::Drag { from: (240.0, 300.0), to: (340.0, 300.0), within: 0.8 });
         assert_eq!(steps[12], Step::Scroll { at: (600.0, 300.0), by: (0.0, -400.0), within: 0.5 });
         assert_eq!(steps[14], Step::Pointer(false));
@@ -596,11 +618,20 @@ mod tests {
             (r#"[ { "template": "../x.json" } ]"#, "step 1: \"template\" must name a template file"),
             (r#"[ { "open": "a.py", "line": 0 } ]"#, "step 1: \"line\" must be a whole number from 1"),
             (r#"[ { "scroll": [1, 2] } ]"#, "step 1: a \"scroll\" step needs \"by\""),
+            (r#"[ { "click": [1, 2], "hold": "a" } ]"#, "step 1: \"hold\" must be keys"),
             ("[ {", "the script is not valid JSON"),
         ] {
             let said = read(json).unwrap_err();
             assert!(said.starts_with(problem), "{json} gave: {said}");
         }
+    }
+
+    #[test]
+    fn a_click_and_a_move_can_have_keys_held_down() {
+        let steps = read(r#"[ { "click": [4, 5], "hold": "cmd" }, { "move": [4, 5], "hold": "cmd-shift" } ]"#).unwrap();
+        let cmd = Modifiers { platform: true, ..Modifiers::default() };
+        assert_eq!(steps[0], Step::Click { at: (4.0, 5.0), within: 0.5, count: 1, held: cmd });
+        assert_eq!(steps[1], Step::Move { to: (4.0, 5.0), within: 0.5, held: Modifiers { shift: true, ..cmd } });
     }
 
     #[test]
@@ -610,8 +641,12 @@ mod tests {
         assert_eq!((key.key.as_str(), key.key_char), ("f", None));
         assert_eq!(keystroke("escape").unwrap().key, "escape");
         assert_eq!(keystroke("ctrl-alt-Down").unwrap().key, "down");
+        // The minus key, with a key held (alone it is typed as a letter).
+        assert_eq!(keystroke("-").map(|key| key.key), None);
+        let minus = keystroke("ctrl--").unwrap();
+        assert!(minus.modifiers.control && minus.key == "-");
         // No key at all, or two.
-        for bad in ["", "cmd", "cmd-", "a-b"] {
+        for bad in ["", "cmd", "cmd-", "a-b", "a--"] {
             assert!(keystroke(bad).is_none(), "{bad}");
         }
     }

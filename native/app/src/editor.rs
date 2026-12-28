@@ -30,13 +30,16 @@ actions!(
         PageDown, SelectLeft, SelectRight, SelectUp, SelectDown, SelectLineStart, SelectLineEnd,
         SelectDocStart, SelectDocEnd, SelectWordLeft, SelectWordRight, SelectPageUp,
         SelectPageDown, SelectAll, Backspace, Delete, Newline, Tab, Undo, Redo, Copy, Cut, Paste,
+        ShowSuggestions, Escape,
     ]
 );
 
 // What other blocks and effects need from the text view, each in a file of its own (see there).
+mod for_jumps;
 mod for_language;
 pub mod for_minimap;
 mod for_motion;
+mod for_suggestions;
 
 /// Sent when the text or the cursor changes, so the window around the editor can update.
 /// A problem reported for a stretch of text, for example by the language server.
@@ -53,6 +56,14 @@ pub enum EditorEvent {
     Changed,
     /// The text was replaced by what another program wrote to the file.
     Reloaded,
+    /// These letters were typed (after `Changed`): maybe there is something to suggest.
+    Typed(String),
+    /// The person asks for suggestions with a key.
+    WantsSuggestions,
+    /// The person clicked a name to see where it is defined. The cursor is on it.
+    WantsDefinition,
+    /// This suggestion was put in, but a change elsewhere that belongs to it could not be made.
+    LeftOut(String),
 }
 
 /// What a look at the editor's file on disk found.
@@ -150,6 +161,14 @@ pub struct EditorView {
     search: Option<Search>,
     /// Whether those places are marked in the text. They are while the find bar is open.
     show_found: bool,
+    /// The list of suggestions under the cursor, and what was asked for it.
+    suggesting: suggest::Suggesting,
+    /// The language helper runs, so that a name can be clicked to see where it is defined.
+    can_jump: bool,
+    /// The name under the pointer while Cmd is held: it is underlined.
+    link: Option<Range<Pos>>,
+    /// The window was the one in front when this was last drawn.
+    was_in_front: bool,
 }
 
 impl EventEmitter<EditorEvent> for EditorView {}
@@ -193,6 +212,10 @@ impl EditorView {
             disk_seen_once: None,
             search: None,
             show_found: false,
+            suggesting: Default::default(),
+            can_jump: false,
+            link: None,
+            was_in_front: false,
         }
     }
 
@@ -238,6 +261,8 @@ impl EditorView {
             KeyBinding::new("cmd-c", Copy, c),
             KeyBinding::new("cmd-x", Cut, c),
             KeyBinding::new("cmd-v", Paste, c),
+            KeyBinding::new("ctrl-space", ShowSuggestions, c),
+            KeyBinding::new("escape", Escape, c),
         ]);
     }
 
@@ -372,6 +397,7 @@ impl EditorView {
         self.buffer.take_from_file(&on_disk);
         self.selection = Selection::at(self.buffer.clamp(head));
         self.marked = None;
+        self.close_suggestions(cx);
         self.autoscroll(cx);
         self.autoscroll_x = true;
         // Not `Changed`: nobody typed. Listeners that clear messages on an edit must not.
@@ -453,6 +479,8 @@ impl EditorView {
 
     /// Something changed: scroll to the cursor, tell listeners, repaint.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        // What was under the pointer may be somewhere else now.
+        self.link = None;
         self.autoscroll(cx);
         self.autoscroll_x = true;
         cx.emit(EditorEvent::Changed);
@@ -461,6 +489,7 @@ impl EditorView {
 
     /// Moves the head; with `select` the anchor stays, otherwise the selection collapses.
     fn move_head(&mut self, pos: Pos, select: bool, cx: &mut Context<Self>) {
+        self.close_suggestions(cx);
         let pos = self.buffer.clamp(pos);
         // A cursor move ends the current undo group, so later typing undoes separately.
         self.buffer.break_undo_group();
@@ -507,6 +536,8 @@ impl EditorView {
         self.selection = Selection::at(end);
         self.goal_col = None;
         self.marked = None;
+        // The list of suggestions goes on while the same word is being typed.
+        self.suggesting.follow(&self.buffer, end);
         self.changed(cx);
     }
 
@@ -526,8 +557,16 @@ impl EditorView {
         }
         self.motion(motion::right, false, cx)
     }
-    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) { self.vertical(-1, false, cx) }
-    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) { self.vertical(1, false, cx) }
+    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.step_suggestion(-1, cx) {
+            self.vertical(-1, false, cx)
+        }
+    }
+    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.step_suggestion(1, cx) {
+            self.vertical(1, false, cx)
+        }
+    }
     fn line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_start_smart, false, cx) }
     fn line_end(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::line_end, false, cx) }
     fn doc_start(&mut self, _: &DocStart, _: &mut Window, cx: &mut Context<Self>) { self.motion(motion::doc_start, false, cx) }
@@ -580,8 +619,12 @@ impl EditorView {
         }
     }
     /// Enter keeps the current indentation, plus one level when the text before the cursor ends
-    /// in one of the pack's `indent_after` marks (`:` in Python, `{` in JavaScript).
+    /// in one of the pack's `indent_after` marks (`:` in Python, `{` in JavaScript). While the
+    /// list of suggestions is shown it takes the marked one instead.
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        if self.take_marked(true, cx) {
+            return;
+        }
         let start = self.buffer.clamp(self.selection.range().start);
         let no_marks: &[String] = &[];
         let indent_after = self.pack.as_ref().map_or(no_marks, |p| p.indent_after.as_slice());
@@ -589,6 +632,9 @@ impl EditorView {
         self.replace(None, &text, cx)
     }
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        if self.take_marked(false, cx) {
+            return;
+        }
         let unit = self.indent_unit();
         self.replace(None, &unit, cx)
     }
@@ -601,6 +647,7 @@ impl EditorView {
     /// Takes back the last change. Also called by the find bar: its inputs have no undo of
     /// their own, so Cmd+Z there takes back the last change of the text (a Replace All, say).
     pub fn undo_step(&mut self, cx: &mut Context<Self>) {
+        self.close_suggestions(cx);
         if let Some(p) = self.buffer.undo() {
             self.selection = Selection::at(self.buffer.clamp(p));
             self.goal_col = None;
@@ -610,6 +657,7 @@ impl EditorView {
     }
     /// Makes the change again that was last taken back.
     pub fn redo_step(&mut self, cx: &mut Context<Self>) {
+        self.close_suggestions(cx);
         if let Some(p) = self.buffer.redo() {
             self.selection = Selection::at(self.buffer.clamp(p));
             self.goal_col = None;
@@ -695,6 +743,7 @@ impl EditorView {
     /// Puts the selection on a place that was found (or the cursor behind a replacement),
     /// brings it into view and tells everyone that something changed.
     fn select_found(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.close_suggestions(cx);
         // Like every move of the cursor, this ends the current undo group.
         self.buffer.break_undo_group();
         self.selection = selection;
@@ -711,6 +760,7 @@ impl EditorView {
         let head = self.selection.head;
         let count = find::replace_all(&mut self.buffer, &query, with);
         if count > 0 {
+            self.close_suggestions(cx);
             // The cursor stays on its line, as near to where it was as the new text allows.
             self.selection = Selection::at(self.buffer.clamp(head));
             self.goal_col = None;
@@ -770,6 +820,9 @@ impl EditorView {
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if self.click_name(e, cx) {
+            return;
+        }
         let pos = self.pos_for_point(e.position, cx);
         self.goal_col = None;
         match e.click_count {
@@ -804,6 +857,7 @@ impl EditorView {
                 self.move_head(pos, true, cx);
             }
         }
+        self.update_link(e.position, e.modifiers, cx);
     }
     fn on_scroll_event(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let lh = Self::line_h(cx);
@@ -815,10 +869,18 @@ impl EditorView {
         } else {
             self.scroll_y -= dy;
         }
+        self.scrolled_away(cx);
         // Clamped against line widths at the next paint.
         self.scroll_x = (self.scroll_x - dx).max(0.0);
         self.clamp_scroll(cx);
         cx.notify();
+    }
+
+    /// The text is scrolled by hand: the list of suggestions and the underlined name belong to
+    /// places that are somewhere else now.
+    fn scrolled_away(&mut self, cx: &mut Context<Self>) {
+        self.close_suggestions(cx);
+        self.link = None;
     }
 
     // ---- UTF-16 conversions for the platform input handler (whole-document offsets) ----
@@ -874,6 +936,7 @@ impl EntityInputHandler for EditorView {
     fn set_selected_text_range(&mut self, r: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
         let r = self.range_from_utf16(&r);
         self.selection = Selection { anchor: r.start, head: r.end };
+        self.close_suggestions(cx);
         cx.notify();
     }
 
@@ -897,6 +960,7 @@ impl EntityInputHandler for EditorView {
         if cx.global::<Theme>().typing_sparks {
             self.motion.typed();
         }
+        cx.emit(EditorEvent::Typed(text.to_string()));
     }
 
     fn replace_and_mark_text_in_range(
@@ -911,6 +975,8 @@ impl EntityInputHandler for EditorView {
         let start = range.clone().unwrap_or_else(|| self.selection.range()).start;
         self.replace(range, text, cx);
         self.marked = if text.is_empty() { None } else { Some(start..self.selection.head) };
+        // The letter is still being put together: Enter and the arrows belong to that.
+        self.close_suggestions(cx);
     }
 
     fn bounds_for_range(&mut self, r: Range<usize>, _bounds: Bounds<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
@@ -930,7 +996,15 @@ impl EntityInputHandler for EditorView {
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The keyboard is somewhere else now, or the person is in another program: the list of
+        // suggestions goes. (Only when the window was in front before. One that never was, as
+        // in demo mode behind other windows, is not left either.)
+        let in_front = window.is_window_active();
+        if !self.focus.is_focused(window) || (self.was_in_front && !in_front) {
+            self.close_suggestions(cx);
+        }
+        self.was_in_front = in_front;
         // The text size changed (the template's look can change while the app runs). The scroll
         // offset counts pixels, so without this the editor would jump to other lines, or past
         // the end of the file.
@@ -940,10 +1014,13 @@ impl Render for EditorView {
             self.scroll_line_h = line_h;
         }
         let theme = cx.global::<Theme>();
+        let suggestions = self.suggestion_list(theme, cx);
         div()
             .key_context("Editor")
             .track_focus(&self.focus)
-            .cursor(CursorStyle::IBeam)
+            // Over a name that can be clicked, the pointer is a hand.
+            .cursor(if self.link.is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam })
+            .relative()
             .size_full()
             .bg(theme.bg)
             .on_action(cx.listener(Self::left))
@@ -980,12 +1057,16 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::ask_for_suggestions))
+            .on_action(cx.listener(Self::escape))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll_event))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers))
             .child(EditorElement { view: cx.entity() })
+            .children(suggestions)
     }
 }
 
@@ -1179,6 +1260,9 @@ impl Element for EditorElement {
         // selection's own colour is left out, or the two tints would mix into a muddy third.
         let on_found = find::current(&found, &sel).is_some();
 
+        // The name under the pointer while Cmd is held.
+        let (link, link_c) = (self.view.read(cx).link.clone(), cx.global::<Theme>().accent);
+
         window.with_content_mask(Some(text_mask.clone()), |window| {
             for (i, shaped) in &layouts {
                 let i = *i;
@@ -1208,6 +1292,11 @@ impl Element for EditorElement {
                     }
                 }
                 let _ = shaped.paint(point(text_left, y), px(lh), gpui::TextAlign::Left, None, window, cx);
+                if let Some(name) = link.as_ref().filter(|name| name.start.line == i) {
+                    let (x0, x1) = (shaped.x_for_index(name.start.col), shaped.x_for_index(name.end.col));
+                    let style = UnderlineStyle { thickness: px(1.0), color: Some(link_c), wavy: false };
+                    window.paint_underline(point(text_left + x0, y + px(lh - 3.0)), x1 - x0, &style);
+                }
                 // Squiggles under the part of each diagnostic on this line.
                 let text = shaped.text.as_ref();
                 let len = text.len();
@@ -1304,12 +1393,18 @@ impl Element for EditorElement {
             if v.reveal_cursor || v.last_bounds.map(|b| b.size.height) != Some(bounds.size.height) {
                 v.tell_after_drawing(cx);
             }
+            let moved = v.last_bounds != Some(bounds);
             v.last_bounds = Some(bounds);
             // The first drawing of an editor whose cursor was placed before its height was
             // known (a file opened at a line): now the cursor can really be brought into view.
             if v.reveal_cursor {
                 v.reveal_cursor = false;
                 v.autoscroll(cx);
+                cx.notify();
+            }
+            // The list of suggestions was placed by the drawing before this one. When the text
+            // moved sideways since, or the editor has another size, it is placed again.
+            if v.suggesting.shown().is_some() && (v.scroll_x != scroll_x || v.text_x != text_x || moved) {
                 cx.notify();
             }
             v.text_x = text_x;

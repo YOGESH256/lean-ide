@@ -46,7 +46,7 @@ use std::path::PathBuf;
 
 // App-level commands. The shell offers them to the blocks (Quit it answers itself, and so does
 // the app when no window is open).
-actions!(lean, [Save, Quit, CloseTab, NextTab, PrevTab, NewFile, OpenFile, OpenFolder, Run, Stop]);
+actions!(lean, [Save, Quit, CloseTab, NextTab, PrevTab, NewFile, OpenFile, OpenFolder, Run, Stop, GoToDefinition, GoBack]);
 
 /// Folders and files that macOS asks the app to open: one dropped on its icon, or handed over
 /// by `open -a`. They arrive from the system at any moment, so they are queued here and the

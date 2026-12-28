@@ -164,6 +164,22 @@ impl Buffer {
         after
     }
 
+    /// Makes several replacements, one after the other, as a single undo step. Each range is
+    /// about the text as the replacements before it left it. One undo takes back all of them
+    /// and puts the cursor where the first one was made.
+    pub fn replace_in_turn(&mut self, changes: &[(Range<Pos>, String)]) {
+        self.break_undo_group();
+        let before = self.undo_list.len();
+        for (range, text) in changes {
+            self.replace(range.clone(), text);
+            self.break_undo_group();
+        }
+        // (With nothing undone or redone in between, everything from here on is new.)
+        if let Some(group) = self.undo_list.get(before).map(|edit| edit.group) {
+            self.undo_list[before..].iter_mut().for_each(|edit| edit.group = group);
+        }
+    }
+
     /// Remembers the current text as the saved one. Also ends the current undo group, so undo
     /// can always come back to exactly this text.
     pub fn mark_saved(&mut self) {
@@ -414,6 +430,30 @@ fn split_lines(text: &str) -> (Vec<String>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacements_made_in_turn_are_one_undo_step() {
+        let mut buffer = Buffer::new("one\ntwo");
+        buffer.insert(Pos::new(0, 3), "!");
+        buffer.replace_in_turn(&[(Pos::new(0, 0)..Pos::new(0, 3), "1".into()), (Pos::new(1, 0)..Pos::new(1, 3), "2".into()), (Pos::new(1, 1)..Pos::new(1, 1), "?".into())]);
+        assert_eq!(buffer.text(), "1!\n2?");
+        // The cursor goes to the first one.
+        assert_eq!(buffer.undo(), Some(Pos::new(0, 3)));
+        assert_eq!(buffer.text(), "one!\ntwo");
+        buffer.redo();
+        assert_eq!(buffer.text(), "1!\n2?");
+        // What was done before, and what is typed after, are steps of their own.
+        buffer.insert(Pos::new(0, 0), "a");
+        buffer.undo();
+        assert_eq!(buffer.text(), "1!\n2?");
+        buffer.undo();
+        buffer.undo();
+        assert_eq!(buffer.text(), "one\ntwo");
+        // Nothing to do is no step.
+        let steps = buffer.history_len();
+        buffer.replace_in_turn(&[]);
+        assert_eq!(buffer.history_len(), steps);
+    }
 
     #[test]
     fn the_file_keeps_the_line_end_most_lines_have() {

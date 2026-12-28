@@ -5,12 +5,17 @@
 //! notifications; a reader thread assembles the server's messages, answers its requests and turns
 //! `textDocument/publishDiagnostics` into `Event::Diagnostics` for the app.
 //!
-//! The app can also ask something (`ask_outline`, `ask_help`). Asking returns at once with a
+//! The app can also ask something (`ask_outline`, `ask_help`, `ask_suggestions`,
+//! `ask_definition`). Asking returns at once with a
 //! number; the answer comes later as an event with the same number.
 
+mod completion;
+mod definition;
 mod help;
 mod outline;
 mod problems;
+pub use completion::{Suggestion, Suggestions, TextChange, Why, read_suggestions, strip_snippet};
+pub use definition::{Target, read_definition};
 pub use help::{Help, read_help};
 pub use outline::{Kind, Place, Symbol, entry_at, outline_from_text, read_symbols};
 pub use problems::{ProblemRow, Problems};
@@ -66,6 +71,11 @@ pub enum Event {
     Outline { id: u64, symbols: Vec<Symbol> },
     /// The answer to `ask_help`. Empty when nothing is known about that place.
     Help { id: u64, parts: Vec<Help> },
+    /// The answer to `ask_suggestions`. When the server could not answer (the text changed
+    /// while it was thinking, say) it is empty and says that it is not complete.
+    Suggestions { id: u64, found: Suggestions },
+    /// The answer to `ask_definition`. Empty when the server found nothing.
+    Definition { id: u64, targets: Vec<Target> },
     /// The server's output has ended: the server is gone (it was stopped, or it could not
     /// run at all, such as a script whose own interpreter is not found).
     Stopped,
@@ -83,6 +93,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(2);
 enum Question {
     Outline,
     Help,
+    Suggestions,
+    Definition,
 }
 
 impl Question {
@@ -90,6 +102,8 @@ impl Question {
         match self {
             Question::Outline => "textDocument/documentSymbol",
             Question::Help => "textDocument/hover",
+            Question::Suggestions => "textDocument/completion",
+            Question::Definition => "textDocument/definition",
         }
     }
 
@@ -101,6 +115,12 @@ impl Question {
         match self {
             Question::Outline => Event::Outline { id, symbols: read_symbols(result) },
             Question::Help => Event::Help { id, parts: read_help(result) },
+            Question::Suggestions => {
+                let mut found = read_suggestions(result);
+                found.incomplete |= reply.get("error").is_some();
+                Event::Suggestions { id, found }
+            }
+            Question::Definition => Event::Definition { id, targets: read_definition(result) },
         }
     }
 }
@@ -119,6 +139,9 @@ struct Writer {
     queue: Vec<Value>,
     /// The questions that are not answered yet, by their number.
     asked: HashMap<u64, Question>,
+    /// The signs after which the server wants to be asked for suggestions (a "." mostly). It
+    /// names them when it starts; empty until then.
+    signs: Vec<String>,
 }
 
 impl Writer {
@@ -161,8 +184,11 @@ impl Writer {
         id
     }
 
-    /// The server answered `initialize`: say `initialized`, then send what waited.
-    fn become_ready(&mut self) {
+    /// The server answered `initialize`: note what it says about itself, say `initialized`,
+    /// then send what waited.
+    fn become_ready(&mut self, answer: &Value) {
+        let signs = answer["capabilities"]["completionProvider"]["triggerCharacters"].as_array();
+        self.signs = signs.map(|signs| signs.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
         self.write(&json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
         // Editors follow up with their settings. We have none to give, but some servers (pyright
         // 1.1.401, for one) check nothing until this notice has come.
@@ -216,7 +242,7 @@ impl Client {
         }
         let stdout = child.stdout.take().expect("stdout is piped");
 
-        let writer = Arc::new(Mutex::new(Writer { out: Some(out), ready: false, queue: Vec::new(), asked: HashMap::new() }));
+        let writer = Arc::new(Mutex::new(Writer { out: Some(out), ready: false, queue: Vec::new(), asked: HashMap::new(), signs: Vec::new() }));
         let root_uri = path_to_uri(root);
         let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         writer.lock().unwrap().write(&json!({
@@ -233,6 +259,12 @@ impl Client {
                         "publishDiagnostics": { "relatedInformation": false },
                         "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                         "hover": { "contentFormat": ["markdown", "plaintext"] },
+                        // Suggestions as plain text: this editor has no places to tab through.
+                        "completion": {
+                            "contextSupport": true,
+                            "completionItem": { "snippetSupport": false, "insertReplaceSupport": true, "labelDetailsSupport": true },
+                        },
+                        "definition": { "linkSupport": true },
                     },
                     "workspace": { "configuration": true, "workspaceFolders": true },
                 },
@@ -285,15 +317,40 @@ impl Client {
 
     /// Asks what is known about a place in an open file. The answer comes as `Event::Help` with
     /// the number returned here. A second question of this kind takes the first one back.
-    pub fn ask_help(&self, path: &Path, (line, utf16): Place) -> u64 {
-        let params = json!({ "textDocument": { "uri": path_to_uri(path) }, "position": { "line": line, "character": utf16 } });
-        self.writer.lock().unwrap().ask(Question::Help, params)
+    pub fn ask_help(&self, path: &Path, place: Place) -> u64 {
+        self.writer.lock().unwrap().ask(Question::Help, at_place(path, place))
+    }
+
+    /// Asks which words could stand at a place in an open file. The answer comes as
+    /// `Event::Suggestions` with the number returned here. A second question of this kind
+    /// takes the first one back.
+    pub fn ask_suggestions(&self, path: &Path, place: Place, why: &Why) -> u64 {
+        let mut params = at_place(path, place);
+        params["context"] = why.context();
+        self.writer.lock().unwrap().ask(Question::Suggestions, params)
+    }
+
+    /// Asks where the name at a place in an open file is defined. The answer comes as
+    /// `Event::Definition` with the number returned here. A second question of this kind takes
+    /// the first one back.
+    pub fn ask_definition(&self, path: &Path, place: Place) -> u64 {
+        self.writer.lock().unwrap().ask(Question::Definition, at_place(path, place))
+    }
+
+    /// Whether the server wants to be asked for suggestions after this sign was typed.
+    pub fn wants_asking_after(&self, sign: &str) -> bool {
+        self.writer.lock().unwrap().signs.iter().any(|known| known == sign)
     }
 
     fn notify(&self, method: &str, params: Value) {
         let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params });
         self.writer.lock().unwrap().send_or_queue(msg);
     }
+}
+
+/// What a question about a place in a file is sent with.
+fn at_place(path: &Path, (line, utf16): Place) -> Value {
+    json!({ "textDocument": { "uri": path_to_uri(path) }, "position": { "line": line, "character": utf16 } })
 }
 
 impl Drop for Client {
@@ -364,7 +421,7 @@ fn handle(msg: &Value, writer: &Mutex<Writer>, on_event: &impl Fn(Event)) {
         (Some(id), None) => {
             let Some(id) = id.as_u64() else { return };
             if id == INIT_ID {
-                writer.lock().unwrap().become_ready();
+                writer.lock().unwrap().become_ready(&msg["result"]);
                 return;
             }
             // Taken out first, in a statement of its own, so that the lock is free again while

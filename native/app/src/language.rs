@@ -5,8 +5,9 @@
 //! task on the UI thread picks them up every 50 ms and emits them as `LanguageEvent`s. The same
 //! task sends typed changes to the server, at most once per 150 ms per file.
 //!
-//! The blocks that ask a server something (Outline, Docs) do it through `ask_outline` and
-//! `ask_help`: they get a number at once and hear the answer later as an event.
+//! Whoever asks a server something (Outline, Docs, the editor for its suggestions and for the
+//! place where a name is defined) does it through one of the `ask_...` functions: they give a
+//! number at once, and the answer comes later as an event with that number.
 
 use crate::editor::Diagnostic;
 use config::Packs;
@@ -29,6 +30,10 @@ pub enum LanguageEvent {
     Outline { id: u64, symbols: Vec<lsp::Symbol> },
     /// The answer to the question with this number (see `Language::ask_help`).
     Help { id: u64, parts: Vec<lsp::Help> },
+    /// The answer to the question with this number (see `Language::ask_suggestions`).
+    Suggestions { id: u64, found: lsp::Suggestions },
+    /// The answer to the question with this number (see `Language::ask_definition`).
+    Definition { id: u64, targets: Vec<lsp::Target> },
     /// A server is gone. What it said about its files will never be taken back by it.
     Stopped,
 }
@@ -105,6 +110,18 @@ impl Language {
         self.servers.retain(|_, client| client.is_some());
     }
 
+    /// A server has ended by itself. The files that were open on it are on no server any more,
+    /// so that they count as wanting to be opened: a new copy of the same program knows
+    /// nothing of them until it is told.
+    fn server_gone(&mut self, server: &str) {
+        self.servers.insert(server.to_string(), None);
+        self.status = format!("{} stopped", server.split(' ').next().unwrap_or(server));
+        for (path, _) in self.on_server.extract_if(|_, on| on == server) {
+            // Its unsent text is of no use: the whole text is sent when the file is opened.
+            self.pending.remove(&path);
+        }
+    }
+
     /// The command that gets the helper for `path` onto this computer, when its pack names
     /// a helper that is not running and says how to get it; with the helper's name.
     pub fn how_to_get_helper(&self, path: &Path) -> Option<(String, String)> {
@@ -141,12 +158,13 @@ impl Language {
                         }
                         lsp::Event::Outline { id, symbols } => cx.emit(LanguageEvent::Outline { id, symbols }),
                         lsp::Event::Help { id, parts } => cx.emit(LanguageEvent::Help { id, parts }),
+                        lsp::Event::Suggestions { id, found } => cx.emit(LanguageEvent::Suggestions { id, found }),
+                        lsp::Event::Definition { id, targets } => cx.emit(LanguageEvent::Definition { id, targets }),
                         // A server that is gone is said to be gone, not "running", and is not
                         // sent anything any more.
                         lsp::Event::Stopped => {
                             if this.servers.get(&server).is_some_and(Option::is_some) {
-                                this.servers.insert(server.clone(), None);
-                                this.status = format!("{} stopped", server.split(' ').next().unwrap_or(&server));
+                                this.server_gone(&server);
                                 cx.emit(LanguageEvent::Stopped);
                                 cx.notify();
                             }
@@ -224,6 +242,21 @@ impl Language {
     /// Asks the server of `path` what it knows about a place in the file.
     pub fn ask_help(&mut self, path: &Path, place: lsp::Place) -> Asked {
         self.ask(path, |client| client.ask_help(path, place))
+    }
+
+    /// Asks the server of `path` which words could stand at a place in the file.
+    pub fn ask_suggestions(&mut self, path: &Path, place: lsp::Place, why: &lsp::Why) -> Asked {
+        self.ask(path, |client| client.ask_suggestions(path, place, why))
+    }
+
+    /// Asks the server of `path` where the name at a place in the file is defined.
+    pub fn ask_definition(&mut self, path: &Path, place: lsp::Place) -> Asked {
+        self.ask(path, |client| client.ask_definition(path, place))
+    }
+
+    /// Whether the server of `path` wants to be asked for suggestions after this sign.
+    pub fn wants_asking_after(&mut self, path: &Path, sign: &str) -> bool {
+        self.server_for(path).is_some_and(|client| client.wants_asking_after(sign))
     }
 
     fn ask(&mut self, path: &Path, question: impl FnOnce(&lsp::Client) -> u64) -> Asked {
@@ -421,6 +454,32 @@ mod tests {
         assert!(!language.wants_opening(Path::new("/p/notes.txt")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_helper_crashed_is_opened_anew_on_the_next_copy() {
+        let mut language = alone();
+        let (file, other) = (Path::new("/p/a.py"), Path::new("/p/b.sql"));
+        let key = "pyright-langserver --stdio".to_string();
+        // `cat` stands in for a server: it takes whatever it is sent.
+        let start = || Some(lsp::Client::start(Path::new("/bin/cat"), &[], Path::new("/"), |_| {}).unwrap());
+        language.servers.insert(key.clone(), start());
+        language.on_server.insert(file.to_path_buf(), key.clone());
+        language.on_server.insert(other.to_path_buf(), "sqls".into());
+        language.changed(file, "x = 1");
+        language.server_gone(&key);
+        assert!(!language.has_helper(file));
+        assert!(language.pending.is_empty());
+        assert_eq!(language.status(), "pyright-langserver stopped");
+        // A program ends, helpers that are not there are forgotten, and a new copy runs: it was
+        // not told of the file, so it is asked nothing about it before it is.
+        language.forget_missing();
+        language.servers.insert(key, start());
+        assert_eq!(language.ask_outline(file), Asked::NoHelper);
+        assert!(language.wants_opening(file));
+        // A file on another helper stays where it is.
+        assert!(language.on_server.contains_key(other));
+    }
+
     #[test]
     fn a_question_about_a_file_without_a_server_says_so_at_once() {
         let mut language = alone();
@@ -428,6 +487,9 @@ mod tests {
         // Python has a server in its pack, but none is running.
         assert_eq!(language.ask_help(Path::new("/a.py"), (0, 0)), Asked::NoHelper);
         assert!(!language.has_helper(Path::new("/a.py")));
+        assert_eq!(language.ask_suggestions(Path::new("/a.py"), (0, 0), &lsp::Why::Asked), Asked::NoHelper);
+        assert_eq!(language.ask_definition(Path::new("/a.py"), (0, 0)), Asked::NoHelper);
+        assert!(!language.wants_asking_after(Path::new("/a.py"), "."));
     }
 
     #[test]

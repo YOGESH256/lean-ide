@@ -188,7 +188,7 @@ fn byte_columns_become_utf16_columns() {
 /// A writer without a server behind it, and what would have been sent to the server.
 fn writer_alone(ready: bool) -> (Mutex<Writer>, std::sync::mpsc::Receiver<Vec<u8>>) {
     let (out, sent) = channel();
-    (Mutex::new(Writer { out: Some(out), ready, queue: Vec::new(), asked: HashMap::new() }), sent)
+    (Mutex::new(Writer { out: Some(out), ready, queue: Vec::new(), asked: HashMap::new(), signs: Vec::new() }), sent)
 }
 
 /// The messages sent so far, each as its method and its id (of a question taken back: that one's).
@@ -290,4 +290,69 @@ fn real_pyright_answers_questions_about_a_file() {
     let names: Vec<(String, usize)> = names.expect("an outline within 20 s").into_iter().map(|symbol| (symbol.name, symbol.depth)).collect();
     assert_eq!(names, [("Shape".to_string(), 0), ("area".to_string(), 1)]);
     assert_eq!(parts.expect("help within 20 s"), [Help::Code("(class) Shape".into()), Help::Text("A shape.".into())]);
+}
+
+#[test]
+fn answers_about_suggestions_and_definitions_come_as_their_own_events() {
+    let (writer, _sent) = writer_alone(true);
+    let words = writer.lock().unwrap().ask(Question::Suggestions, json!({}));
+    let place = writer.lock().unwrap().ask(Question::Definition, json!({}));
+    let events = heard(&writer, json!({ "id": words, "result": [{ "label": "total" }] }));
+    assert!(matches!(&events[..], [Event::Suggestions { id, found }] if *id == words && found.items.len() == 1 && !found.incomplete));
+    let events = heard(&writer, json!({ "id": place, "result": null }));
+    assert!(matches!(&events[..], [Event::Definition { id, targets }] if *id == place && targets.is_empty()));
+    // An error is not "there is nothing": it is worth asking again once more was typed.
+    let words = writer.lock().unwrap().ask(Question::Suggestions, json!({}));
+    let events = heard(&writer, json!({ "id": words, "error": { "code": -32801, "message": "content modified" } }));
+    assert!(matches!(&events[..], [Event::Suggestions { found, .. }] if found.items.is_empty() && found.incomplete));
+}
+
+#[test]
+fn the_signs_to_ask_after_are_the_ones_the_server_names_when_it_starts() {
+    let (writer, _sent) = writer_alone(false);
+    heard(&writer, json!({ "id": INIT_ID, "result": { "capabilities": { "completionProvider": { "triggerCharacters": [".", "["] } } } }));
+    assert_eq!(writer.lock().unwrap().signs, [".", "["]);
+    // A server that suggests nothing names none.
+    let (writer, _sent) = writer_alone(false);
+    heard(&writer, json!({ "id": INIT_ID, "result": { "capabilities": {} } }));
+    assert!(writer.lock().unwrap().signs.is_empty());
+}
+
+#[test]
+fn real_pyright_suggests_names_and_finds_a_definition() {
+    let Some(server) = real_server() else {
+        println!("skipped: no pyright-langserver (set PYRIGHT_LANGSERVER or put it on the PATH)");
+        return;
+    };
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("lsp-names-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.canonicalize().unwrap();
+    std::fs::write(root.join("shop.py"), "class Order:\n    def subtotal(self):\n        return 1\n").unwrap();
+    let file = root.join("main.py");
+    let text = "from shop import Order\norder = Order()\norder.subtotal()\norder.sub\n";
+    std::fs::write(&file, text).unwrap();
+    let (tx, rx) = channel();
+    let mut client = Client::start(&server, &["--stdio".to_string()], &root, move |event| {
+        let _ = tx.send(event);
+    })
+    .expect("server starts");
+    client.open(&file, text, "python");
+    let (words, place) = (client.ask_suggestions(&file, (3, 9), &Why::Asked), client.ask_definition(&file, (2, 8)));
+    let (mut found, mut targets) = (None, None);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while found.is_none() || targets.is_none() {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Event::Suggestions { id, found: answer }) if id == words => found = Some(answer),
+            Ok(Event::Definition { id, targets: answer }) if id == place => targets = Some(answer),
+            Ok(Event::Stopped) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    let after_dot = client.wants_asking_after(".");
+    drop(client);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(found.expect("suggestions within 20 s").items.iter().any(|item| item.text == "subtotal" && item.kind == "method"));
+    assert_eq!(targets.expect("a definition within 20 s"), [Target { path: root.join("shop.py"), place: (1, 8) }]);
+    assert!(after_dot);
 }

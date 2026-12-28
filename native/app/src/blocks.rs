@@ -40,6 +40,12 @@ pub enum Command {
     Pack(String),
     /// Another block asks for this file to be opened, at this line when one is named.
     OpenPath(PathBuf, Option<usize>),
+    /// Open this file with the cursor at a place in it, counted the way language helpers
+    /// count: the end of a jump to a definition.
+    OpenPlace(PathBuf, lsp::Place),
+    /// Go to where the name at the cursor is defined, and back to where such a jump started.
+    GoToDefinition,
+    GoBack,
     /// A program that was run has ended: it may have changed files, and what waited for it
     /// can go on.
     ProgramEnded,
