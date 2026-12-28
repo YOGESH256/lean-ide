@@ -1,0 +1,8 @@
+{
+  "name": "Markdown",
+  "id": "markdown",
+  "files": [".md", ".markdown"],
+
+  "strings": ["`"],
+  "indent": 2
+}

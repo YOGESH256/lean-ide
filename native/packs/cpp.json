@@ -1,0 +1,42 @@
+{
+  "name": "C++",
+  "id": "cpp",
+  "files": [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx"],
+
+  "comment": "//",
+  "block_comment": ["/*", "*/"],
+  "strings": ["\"", "'"],
+  "decorator": "#",
+  "defines": ["struct", "enum", "union", "class", "namespace"],
+
+  "keywords": [
+    "auto", "break", "case", "const", "continue", "default", "do", "else", "enum", "extern",
+    "for", "goto", "if", "inline", "register", "restrict", "return", "sizeof", "static",
+    "struct", "switch", "typedef", "union", "volatile", "while",
+    "class", "namespace", "template", "typename", "public", "private", "protected", "virtual",
+    "override", "final", "new", "delete", "this", "try", "catch", "throw", "using", "operator",
+    "friend", "explicit", "constexpr", "noexcept", "nullptr", "decltype", "concept",
+    "requires", "co_await", "co_return", "co_yield", "mutable", "static_cast",
+    "dynamic_cast", "const_cast", "reinterpret_cast"
+  ],
+  "builtins": [
+    "void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "bool",
+    "size_t", "ssize_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t",
+    "uint32_t", "uint64_t", "NULL", "true", "false", "printf", "fprintf", "sprintf", "snprintf",
+    "scanf", "malloc", "calloc", "realloc", "free", "memcpy", "memset", "strlen", "strcmp",
+    "strcpy", "FILE", "stdin", "stdout", "stderr",
+    "std", "string", "vector", "map", "set", "unordered_map", "unordered_set", "array",
+    "optional", "variant", "tuple", "pair", "unique_ptr", "shared_ptr", "make_unique",
+    "make_shared", "move", "cout", "cerr", "cin", "endl", "wchar_t", "char8_t", "char16_t",
+    "char32_t"
+  ],
+
+  "indent": 4,
+  "indent_after": ["{", "("],
+
+  "server": "clangd",
+  "server_install": "xcode-select --install",
+  "commands": {
+    "format": "clang-format -i {file}"
+  }
+}

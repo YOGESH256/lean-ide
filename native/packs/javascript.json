@@ -28,8 +28,8 @@
   "indent": 2,
   "indent_after": ["{", "(", "[", "=>"],
 
-  "server": "typescript-language-server --stdio",
-  "server_install": "npm install -g typescript-language-server typescript",
+  "server": "tsc --lsp --stdio",
+  "server_install": "npm install -g typescript",
   "commands": {
     "run": "node {file}",
     "format": "prettier --write {file}"

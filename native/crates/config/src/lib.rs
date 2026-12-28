@@ -202,6 +202,15 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("javascript-jsx.json", include_str!("../../../packs/javascript-jsx.json")),
     ("typescript.json", include_str!("../../../packs/typescript.json")),
     ("typescript-tsx.json", include_str!("../../../packs/typescript-tsx.json")),
+    ("rust.json", include_str!("../../../packs/rust.json")),
+    ("go.json", include_str!("../../../packs/go.json")),
+    ("c.json", include_str!("../../../packs/c.json")),
+    ("cpp.json", include_str!("../../../packs/cpp.json")),
+    ("json.json", include_str!("../../../packs/json.json")),
+    ("html.json", include_str!("../../../packs/html.json")),
+    ("css.json", include_str!("../../../packs/css.json")),
+    ("markdown.json", include_str!("../../../packs/markdown.json")),
+    ("shell.json", include_str!("../../../packs/shell.json")),
 ];
 
 /// All packs the editor knows, built-in ones and the user's.
@@ -381,7 +390,7 @@ mod tests {
         assert_eq!(python.commands.get("run").map(String::as_str), Some("python3 -u {file}"));
         assert_eq!(python.indent_after, vec![":"]);
         // Files no pack covers are plain text.
-        assert!(packs.for_path(Path::new("/x/README.md")).is_none());
+        assert!(packs.for_path(Path::new("/x/README.unknown")).is_none());
         assert!(packs.for_path(Path::new("/x/py")).is_none());
     }
 
@@ -415,7 +424,16 @@ mod tests {
         let (packs, problems) = Packs::load_from(&[]);
         assert!(problems.is_empty(), "{problems:?}");
         for pack in packs.all().iter().filter(|pack| pack.server.is_some()) {
-            assert!(pack.server_install.as_deref().is_some_and(|line| line.starts_with("npm install")), "{} has no way to get its helper", pack.name);
+            assert!(pack.server_install.is_some(), "{} has no way to get its helper", pack.name);
+        }
+        // Each file ending belongs to one built-in language only.
+        let mut endings: Vec<&String> = packs.all().iter().flat_map(|pack| pack.files.iter()).collect();
+        let count = endings.len();
+        endings.sort();
+        endings.dedup();
+        assert_eq!(endings.len(), count, "two built-in packs cover the same file ending");
+        for (file, name) in [("main.rs", "Rust"), ("main.go", "Go"), ("a.c", "C"), ("a.hpp", "C++"), ("x.json", "JSON"), ("index.html", "HTML"), ("site.css", "CSS"), ("README.md", "Markdown"), ("run.sh", "Shell")] {
+            assert_eq!(packs.for_path(Path::new(file)).map(|pack| pack.name.clone()).as_deref(), Some(name), "{file}");
         }
         let python = Packs::built_in("python").expect("the Python pack is built in");
         assert_eq!(python.0, "python.json");
